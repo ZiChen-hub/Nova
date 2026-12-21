@@ -1,0 +1,14 @@
+[package]
+name = "nova-setup"
+version = "0.1.0"
+edition = "2021"
+description = "Instalador (porte em Rust de src/setup)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaSetup"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

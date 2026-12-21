@@ -1,0 +1,14 @@
+[package]
+name = "nova-cantos"
+version = "0.1.0"
+edition = "2021"
+description = "Raio dos cantos do DWM no tema do Nova (roda como administrador pela tarefa agendada Nova Cantos)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaCantos"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

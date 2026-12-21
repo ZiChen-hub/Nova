@@ -1,0 +1,16 @@
+[package]
+name = "nova-janelas"
+version = "0.1.0"
+edition = "2021"
+description = "NovaWindow.dll: a barra de titulo do Mac nas janelas dos outros programas (porte em Rust de src/janelas)"
+publish = false
+build = "../recursos/build.rs"
+
+[lib]
+name = "NovaWindow"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+comum = { package = "nova-comum", path = "../comum" }
+windows-core = "0.58"

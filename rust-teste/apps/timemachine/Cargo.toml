@@ -1,0 +1,14 @@
+[package]
+name = "nova-timemachine"
+version = "0.1.0"
+edition = "2021"
+description = "Time Machine (porte em Rust de src\timemachine)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaTimeMachine"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

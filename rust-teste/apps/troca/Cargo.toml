@@ -1,0 +1,14 @@
+[package]
+name = "nova-troca"
+version = "0.1.0"
+edition = "2021"
+description = "NovaTroca: o BETA-TEST (troca entre o Nova do C++ e a edição em Rust, a volta segura e o vigia do Shell em Rust)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaTroca"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

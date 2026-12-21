@@ -1,0 +1,14 @@
+[package]
+name = "nova-relogio"
+version = "0.1.0"
+edition = "2021"
+description = "Relógio (porte em Rust de src/relogio)"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "NovaClock"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

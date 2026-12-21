@@ -1,0 +1,29 @@
+[package]
+name = "nova-barra-teste"
+version = "0.1.0"
+edition = "2021"
+description = "Prova de conceito: a barra de menus do Nova em Rust (Direct2D + DirectWrite)"
+publish = false
+
+[[bin]]
+name = "barra-teste"
+path = "src/main.rs"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "Foundation_Numerics", # Matrix3x2 das propriedades dos pincéis (sem ela somem CreateSolidColorBrush etc.)
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+]

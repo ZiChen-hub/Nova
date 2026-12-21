@@ -1,0 +1,44 @@
+WacOS Source-Available License
+Copyright (c) 2026 renzyxx. All rights reserved.
+
+This license applies to WacOS (this repository, its source code, build scripts, installer and the
+release packages built from it), except for the third-party material listed at the end.
+
+The source code is published so people can see how WacOS works, check that it is safe, build it and
+help improve it. It is NOT open source.
+
+1. YOU MAY
+   a. read and study the source code;
+   b. build it and run WacOS (built by you or downloaded from the official releases at
+      https://github.com/renzyxx/WacOS) on your own computers, for personal, non-commercial use;
+   c. fork this repository on GitHub, as GitHub's Terms of Service allow, only to propose changes
+      back to this project (pull requests). Contributions you send are licensed to the author under
+      the same terms as this project, so they can be included in WacOS.
+
+2. YOU MAY NOT, without prior written permission from the author:
+   a. copy, reuse or adapt any part of the source code (whole files, functions, algorithms written
+      here, shaders, assets or configuration) in another project, product or app, open source or not;
+   b. redistribute WacOS, in source or binary form, modified or not, including re-uploads, mirrors,
+      repacks, "lite"/"modded" builds or bundles with other software;
+   c. sell WacOS or use it, or any part of it, in a commercial product or service;
+   d. remove or change the copyright notices or this license.
+
+3. NO WARRANTY
+   WacOS is provided "as is", without warranty of any kind. The author is not liable for any damage
+   or data loss arising from its use.
+
+4. TERMINATION
+   Any use outside these terms ends your permission automatically. Infringing copies may be removed
+   through copyright takedown requests (for example, GitHub DMCA).
+
+5. EARLIER VERSIONS
+   Some earlier snapshots of this repository were published under other licenses. This license
+   applies to every version published from build-17 (November 20, 2026) onwards.
+
+For permission requests (collaborations, ports, commercial use), open an issue or contact the author
+on GitHub: https://github.com/renzyxx
+
+THIRD-PARTY MATERIAL (not covered by this license)
+- Apple's icons, fonts, sounds, cursors and wallpapers, and the third-party icon and cursor packs
+  bundled in the release package, belong to their owners and are included for personal use only.
+  Apple, macOS, Finder and related names are trademarks of Apple Inc. WacOS is not affiliated with Apple.

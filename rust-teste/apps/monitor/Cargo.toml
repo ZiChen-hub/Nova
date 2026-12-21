@@ -1,0 +1,14 @@
+[package]
+name = "nova-monitor"
+version = "0.1.0"
+edition = "2021"
+description = "Monitor de Atividade (porte em Rust de src/monitor)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaActivityMonitor"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

@@ -1,0 +1,14 @@
+[package]
+name = "nova-captura"
+version = "0.1.0"
+edition = "2021"
+description = "Captura de Tela (porte em Rust de src/captura)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaScreenshot"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

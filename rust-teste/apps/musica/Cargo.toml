@@ -1,0 +1,14 @@
+[package]
+name = "nova-musica"
+version = "0.1.0"
+edition = "2021"
+description = "Música (porte em Rust de src/musica)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaMusic"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

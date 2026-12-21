@@ -1,0 +1,26 @@
+[package]
+name = "nova-gancho"
+version = "0.1.0"
+edition = "2021"
+description = "A carregadora NovaGancho.dll / NovaGancho32.dll (o gancho do Windows), sem a biblioteca padrão e sem a CRT"
+publish = false
+build = "build.rs"
+
+# x86_64 -> NovaGancho.dll; i686 -> NovaGancho.dll também, que o build-rust.ps1 copia como NovaGancho32.dll
+# (o recursos.rs liga o NovaGancho32.res no alvo de 32 bits, como faz com a NovaWindow32)
+[lib]
+name = "NovaGancho"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+# windows-sys: só declarações (sem COM, sem alocação), serve em no_std
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+]

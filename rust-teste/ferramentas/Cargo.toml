@@ -1,0 +1,41 @@
+[package]
+name = "nova-ferramentas"
+version = "0.1.0"
+edition = "2021"
+description = "Ferramentas de teste (porte em Rust de src/tools): DialogoTeste, BandejaTeste, MenuTeste, perfil, svg2png"
+publish = false
+build = "../recursos/build.rs"
+
+[[bin]]
+name = "DialogoTeste"
+path = "src/bin/dialogo_teste.rs"
+
+[[bin]]
+name = "BandejaTeste"
+path = "src/bin/bandeja_teste.rs"
+
+[[bin]]
+name = "MenuTeste"
+path = "src/bin/menu_teste.rs"
+
+# controles do Windows no visual do Mac (janelas/src/controles*.rs): abre um diálogo e uma janela com todos os controles,
+# carrega a NovaWindow.dll e grava fotos (PrintWindow) por tema. O nome começa com Nova: o Shell não injeta a DLL nele
+[[bin]]
+name = "NovaControlesTeste"
+path = "src/bin/controles_teste.rs"
+
+# vidro do rust-glass sem tela: o caminho do vidro real (superfície da composição + tela montada) num BMP
+[[bin]]
+name = "NovaLiquidoTeste"
+path = "src/bin/liquido_teste.rs"
+
+[[bin]]
+name = "perfil"
+path = "src/bin/perfil.rs"
+
+[[bin]]
+name = "svg2png"
+path = "src/bin/svg2png.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../comum" }

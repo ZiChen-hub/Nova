@@ -1,0 +1,23 @@
+# O Nova em Rust (a única edição desde que o C++ saiu do repositório; a história do C++ fica na tag cpp-final).
+# build-rust.ps1 compila tudo e monta o pacote. Entre as crates:
+#   shell, janelas, dialogo, apps/* -> os programas e as DLLs que entram nos apps dos outros
+#   gancho -> a carregadora NovaGancho.dll / NovaGancho32.dll do gancho do Windows (no_std, sem CRT, determinística)
+[workspace]
+resolver = "2"
+members = ["barra", "gancho", "comum", "shell", "dialogo", "janelas", "ferramentas", "apps/*"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+panic = "abort"
+
+# A NovaWindow.dll roda dentro dos programas dos outros: com panic = "unwind" o `guarda` (janelas/src/lib.rs)
+# segura qualquer pânico na entrada em vez de derrubar o programa. O build-rust.ps1 compila a DLL com este perfil.
+[profile.dll]
+inherits = "release"
+panic = "unwind"

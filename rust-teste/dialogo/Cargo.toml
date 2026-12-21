@@ -1,0 +1,16 @@
+[package]
+name = "nova-dialogo"
+version = "0.1.0"
+edition = "2021"
+description = "DialogoMac.dll: a janela de Abrir/Salvar do Windows trocada pelo Finder (porte em Rust de src/dialogo)"
+publish = false
+build = "../recursos/build.rs"
+
+[lib]
+name = "DialogoMac"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+comum = { package = "nova-comum", path = "../comum" }
+windows-core = "0.58"

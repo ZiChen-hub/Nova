@@ -1,0 +1,15 @@
+[package]
+name = "nova-quicktime"
+version = "0.1.0"
+edition = "2021"
+description = "QuickTime Player (porte em Rust de src/quicktime)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaQuickTime"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }
+windows-core = "0.58"
