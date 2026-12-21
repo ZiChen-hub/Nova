@@ -1,5 +1,5 @@
-// base dos papéis interativos do WacOS: tela cheia, 60 quadros/s no máximo (a tela pode ter 174 Hz), mouse e clique
-// (o WacOS repassa o mouse que passa pelo vazio da mesa para a página)
+// base dos papéis interativos do Nova: tela cheia, 60 quadros/s no máximo (a tela pode ter 174 Hz), mouse e clique
+// (o Nova repassa o mouse que passa pelo vazio da mesa para a página)
 const W = { c: document.createElement('canvas'), mx: -1, my: -1, temMouse: false, cliques: [] };
 document.body.appendChild(W.c);
 W.g = W.c.getContext('2d');

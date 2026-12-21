@@ -145,7 +145,7 @@ BEGIN
     BLOCK "$bloco"
     BEGIN
       VALUE "CompanyName", "Nova"
-      VALUE "Comments", "Nova (personal build based on WacOS, https://github.com/renzyxx/WacOS)"
+      VALUE "Comments", "Nova - macOS-style desktop for Windows"
       VALUE "LegalCopyright", "Copyright (c) 2026 renzyxx. All rights reserved."
       VALUE "FileDescription", "$descricao"
       VALUE "FileVersion", "1.0.0.0"

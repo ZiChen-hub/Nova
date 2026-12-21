@@ -71,7 +71,7 @@ lens and stretches with acceleration), `widgets/press.rs` (press effect, rubber 
 half-resolution interior, backdrop statistics); the Settings sliders/switches, the kit controls, the Control
 Center, the Dock, the app menus, Spotlight, the Finder view switcher, tooltips and toasts use them following
 `widgets/slider.rs`, `toggle.rs`, `segmented.rs`, `tab_bar.rs`, `button.rs`, `menu.rs`, `progress.rs` and `toast.rs`.
-rust-glass is dual-licensed under MIT or Apache-2.0; WacOS uses it under the MIT license:
+rust-glass is dual-licensed under MIT or Apache-2.0; Nova uses it under the MIT license:
 
 ```
 MIT License

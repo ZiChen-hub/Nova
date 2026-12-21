@@ -42,3 +42,8 @@ THIRD-PARTY MATERIAL (not covered by this license)
 - Apple's icons, fonts, sounds, cursors and wallpapers, and the third-party icon and cursor packs
   bundled in the release package, belong to their owners and are included for personal use only.
   Apple, macOS, Finder and related names are trademarks of Apple Inc. WacOS is not affiliated with Apple.
+
+NOVA NOTICE
+Nova (this repository, github.com/ZiChen-hub/Nova) is a personal, non-commercial modification of
+WacOS. The WacOS license above, including the copyright notices, remains in full force and applies
+to Nova and to every modified file. The original WacOS terms are not changed or waived by this note.

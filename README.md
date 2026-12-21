@@ -1,109 +1,62 @@
 <div align="center">
 
-<img src="docs/logo-256.png" alt="WacOS logo" width="128" height="128">
+<img src="docs/logo-256.png" alt="Nova logo" width="128" height="128">
 
-# WacOS
+# Nova
 
-**macOS on top of Windows 11: menu bar, Dock, Finder, Spotlight, Control Center and Liquid Glass, in native Rust.**
+**Windows 11 上的 macOS 风格桌面环境，原生 Rust 实现。**
 
-[![Stars](https://img.shields.io/github/stars/renzyxreal/WacOS?style=flat&logo=github&label=Stars)](https://github.com/renzyxreal/WacOS/stargazers)
-[![Downloads](https://img.shields.io/github/downloads/renzyxreal/WacOS/total?style=flat&logo=github&label=Downloads)](https://github.com/renzyxreal/WacOS/releases)
-[![Forks](https://img.shields.io/github/forks/renzyxreal/WacOS?style=flat&logo=github&label=Forks)](https://github.com/renzyxreal/WacOS/forks)
-[![Latest build](https://img.shields.io/github/v/release/renzyxreal/WacOS?style=flat&label=Build)](https://github.com/renzyxreal/WacOS/releases/latest)
-[![Also on GitLab](https://img.shields.io/badge/also_on-GitLab-FC6D26?style=flat&logo=gitlab&logoColor=white)](https://gitlab.com/renzyx/WacOS)
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=flat&logo=windows11&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-native-B7410E?style=flat&logo=rust&logoColor=white)
+[![Latest release](https://img.shields.io/github/v/release/ZiChen-hub/Nova?style=flat&label=release)](https://github.com/ZiChen-hub/Nova/releases/latest)
 
-[![Download WacOS](https://img.shields.io/badge/DOWNLOAD-WacOS_for_Windows_11-0A84FF?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/renzyxreal/WacOS/releases/latest)
-[![Join the WacOS Discord](https://img.shields.io/badge/DISCORD-Join_us-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/bDVydgSKPv)
-[![Buy me a coffee](https://img.shields.io/badge/BUY_ME_A_COFFEE-renzyx-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/renzyx)
+[![Download Nova](https://img.shields.io/badge/DOWNLOAD-Nova_for_Windows_11-0A84FF?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/ZiChen-hub/Nova/releases/latest)
 
 </div>
 
-![WacOS in its five themes](docs/screenshots/themes.png)
+## 什么是 Nova
 
-<p align="center"><sub>System 1, Leopard, Sequoia, Tahoe and Golden Gate. Pick one in System Settings &gt; Appearance &gt; Theme.</sub></p>
+Nova 是基于 WacOS 源码的个人自用、非商业修改版，把 Windows 11 的桌面交互替换成 macOS 风格：菜单栏、Dock、Finder、Spotlight、控制中心、通知中心、Mission Control、Launchpad、灵动岛、窗口标题栏，以及一整套内置应用。它运行在 Windows 之上，原有程序、游戏和驱动不受影响。
 
-## What it is
+- **主题**：macOS 27 Golden Gate、macOS Tahoe（Liquid Glass）、macOS Sequoia、Mac OS X Leopard、System 1。
+- **原生 Rust**：Win32 + Direct2D + DirectComposition，不用 Electron，不依赖 WebView 外壳，空闲时 CPU 占用约 1%。
+- **内置应用**：Finder、系统设置、备忘录、日历、音乐、照片、预览、终端、天气、地图、Safari、计算器、时钟、提醒事项、文本编辑、Activity Monitor、Time Machine 等。
+- **本修改版已做**：全量更名为 Nova 并换用原创 logo/图标；修复系统自带中文输入法在完整模式下无法输入的问题；更新源改为本仓库 `ZiChen-hub/Nova`；采用 `vX.Y` 版本号与全自动静默更新。
 
-WacOS replaces what you see on Windows 11 with the Mac: the menu bar, the Dock, Finder, Spotlight, Control Center,
-Liquid Glass and a set of Mac apps. It runs on top of Windows, so all your apps, games and drivers keep working.
+## 安装
 
-https://github.com/user-attachments/assets/02e58b90-9ccb-4b63-852a-8c0ebd2c3375
+1. 到 [Releases](https://github.com/ZiChen-hub/Nova/releases/latest) 下载最新 `Nova-vX.Y.zip` 并解压。
+2. 运行 `NovaSetup.exe`（或 `instalar.cmd`），选择安装模式。
+3. 在 **系统设置 > 外观 > 主题** 选择主题。
 
-## Highlights
+安装位置 `%LOCALAPPDATA%\Programs\Nova`，设置保存在 `%APPDATA%\Shell\ajustes.txt`；仅安装给当前用户，无需管理员权限。退出快捷键 `Ctrl+Alt+Shift+F12`，紧急退出并恢复 Explorer 为 `Ctrl+Alt+Shift+F11`。卸载可再次运行 `NovaSetup.exe`，或在 Windows「设置 > 应用 > 已安装的应用」中卸载 Nova。
 
-- **Themes:** macOS 27 Golden Gate, macOS Tahoe, macOS Sequoia, Mac OS X Leopard and the 1984 System 1. Switching never touches your wallpaper.
-- **Real Liquid Glass**, with live refraction over whatever is behind it.
-- **Dock, Spotlight, Control Center**, Notification Center, Mission Control, Launchpad and an optional Dynamic Island.
-- **Mac title bars, alerts and Open/Save panels** in place of the Windows ones, on your other apps too.
-- **Built-in apps:** Finder, System Settings, Notes, Calendar, Music, Photos, Preview, Terminal, Weather, Maps and more.
-- **Siri with AI**, using the service you choose with your own key, or a model running on your PC.
-- **Native Rust and lightweight:** no Electron, no web views, about 1% of one CPU core at rest.
+## 自动更新
 
-**New in build 72:** the System 1 theme, liquid spring animations, dynamic wallpapers, Photo Booth, Mac alerts for
-every Windows box and SF Symbols in every app. Safari is coming in a later build.
+- Nova 启动约 90 秒后检查一次，之后每 6 小时检查一次 `api.github.com/repos/ZiChen-hub/Nova/releases/latest`。
+- 发现新版本后下载资产 `Nova-vX.Y.zip`，校验 Release 资产自带的 SHA-256，解压并运行包内 `instalar.ps1 -Atualizar -Silencioso`，静默替换程序、图标、声音与工具，**用户设置保留**。
+- `%APPDATA%\Shell\ajustes.txt` 中：`avisar_atualizacao=1` 开启更新提醒，`atualizacao_automatica=1` 开启全自动静默安装。
+- 安全校验失败（缺少 SHA-256、包内 `bin\versao.txt` 第一行与 tag 不一致、缺少 `instalar.ps1` 等）会拒绝安装。
+- 手动检查：**系统设置 > 通用 > 软件更新**，或运行 `powershell -ExecutionPolicy Bypass -File tools\atualizar-github.ps1 -Verificar`。
 
-## Install
+## 版本规则
 
-1. Download `WacOS-build-<N>.zip` from the [latest release](https://github.com/renzyxreal/WacOS/releases/latest) and extract it.
-2. Open **`WacOSSetup.exe`** and choose the full WacOS, only the apps, or only the Mac title bars.
-3. Pick a theme in **System Settings > Appearance > Theme**.
+从 `v1.0` 开始，格式为 `vMAJOR.MINOR`。一次修改修复 N 个 bug：
 
-To switch back to Windows, uninstall from **Settings > Apps > Installed apps > WacOS** (or open `WacOSSetup.exe`
-again). Quit anytime with `Ctrl+Alt+Shift+F12`; `Ctrl+Alt+Shift+F11` is the emergency exit that brings Explorer back.
+- N < 5：版本号 `+0.1 × N`（例：v1.0 修 2 个 → v1.2）
+- N ≥ 5：版本号 `+0.2 × N`（例：v1.0 修 5 个 → v2.0）
 
-## Is it safe?
+每次发版保持三处一致：Git tag `vX.Y`、Release 资产名 `Nova-vX.Y.zip`、包内 `bin\versao.txt` 第一行为 `vX.Y`。
 
-The full source is in this repository, there's no telemetry or account, and it installs for your user only, with no
-services, drivers or administrator rights. The title bar code never loads into games or anything with anti-cheat, and
-antivirus warnings are heuristic false positives from what a shell has to do (start at sign-in, keyboard hooks).
+## 源码结构
 
-## Contributing
+- `rust-teste/` — Rust 工作区：`shell/`（桌面主程序 NovaShell）、`comum/`（公共库与多语言资源）、`apps/`（Finder、系统设置、Safari 等内置应用）、`janelas/`（第三方窗口标题栏注入 DLL）、`gancho/`、`dialogo/`、`barra/`、`recursos/`、`ferramentas/`
+- `instalador/` — 安装 / 更新 / 卸载脚本（`instalar.ps1` 等）
+- `tools/` — 构建、打包、资源与更新脚本（`recursos.ps1`、`atualizar-github.ps1` 等）
+- `icones/` — 图标资源；`docs/logo.png`、`docs/logo-256.png` — Nova logo
 
-Pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) (it also covers building), and come say hi on
-[Discord](https://discord.gg/bDVydgSKPv).
+## 许可与声明
 
-## Community
+Nova 是基于 WacOS 的个人自用、非商业修改版。原项目采用 source-available 许可（非开源），版权归原作者 © 2026 renzyxx 所有；完整条款见 [LICENSE](LICENSE)（原文保留并附 Nova 说明）。请勿公开再分发、镜像、重打包或用于商业用途。第三方组件与素材的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
-<a href="https://www.star-history.com/?repos=renzyxreal%2FWacOS&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=renzyxreal/WacOS&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=renzyxreal/WacOS&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=renzyxreal/WacOS&type=date&legend=top-left" />
- </picture>
-</a>
-
-## Support
-
-WacOS is free and made in my spare time. If you like it, a coffee helps a lot and keeps the updates coming ☕
-
-<a href="https://buymeacoffee.com/renzyx"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"></a>
-
-Starring the repository and sharing it also helps.
-
-## License
-
-**WacOS is source-available, not open source.** Copyright (c) 2026 renzyxx, all rights reserved.
-See [LICENSE](LICENSE) for the full terms.
-
-- ✅ You can read the code, build it and run WacOS on your own PCs for personal use, and send pull requests.
-- ❌ You can't copy the code (or parts of it) into another project, redistribute WacOS (re-uploads, mirrors,
-  repacks, modded builds) or use it commercially without written permission.
-
-Want to use something from WacOS in your own project, or port it? Open an issue and ask first.
-
-Apple's icons, fonts, sounds and wallpapers, and the third-party icon and cursor packs bundled in the release package,
-are not covered by the license: they belong to their owners and are included for personal use only.
-
-**Mac lock screen (experimental, `tools\authux`):** built on [AuthUX](https://github.com/world-windows-federation/AuthUX)
-by the World Windows Federation and its contributors (wiktorwiktor12, Amrsatrio, rounk-ctrl, AM_Erizur, aubymori,
-CatmanFan, LuisYeah1234-hub, Isabella Lulamoon, __haeppy), itself based on the
-[ConsoleLogon](https://github.com/world-windows-federation/ConsoleLogon) decompilation. It is a separate program under
-**GPL-3.0**, not covered by the WacOS license; its source code (with the Mac-style changes) is attached to each release
-that includes it. Thank you to everyone who made it possible.
-
-## Note
-
-Apple, macOS, Finder and related names and icons belong to Apple Inc. This is a personal, non-commercial project
-and is not affiliated with Apple. The bundled icons, fonts and sounds are for personal use only.
+Apple、macOS、Finder 及相关名称与图标归 Apple Inc. 所有；本项目与 Apple 无关。随包附带的图标、字体和声音仅供个人使用。

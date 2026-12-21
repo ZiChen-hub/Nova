@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- Manifesto dos .exe do WacOS em Rust: sem elevação (asInvoker), DPI por monitor (PerMonitorV2, o mesmo que o
+<!-- Manifesto dos .exe do Nova em Rust: sem elevação (asInvoker), DPI por monitor (PerMonitorV2, o mesmo que o
      SetProcessDpiAwarenessContext de cada app), Windows 10/11 e UTF-8 como página de código. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

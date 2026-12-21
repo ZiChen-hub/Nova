@@ -13,12 +13,8 @@ dist/
 função)
 notes.md
 
-# kept out of GitHub: another project (audio files) and third-party binaries kept for study
+# kept out of GitHub: another project (audio files)
 vocal-test/
-docs/vm-barra/
-docs/**/*.dll
-docs/**/*.exe
-docs/nativo-fontes-*.zip
 
 # macOS 27 icons (Apple, exported by zagnut531): personal use, rebuilt by tools/icones-goldengate.py
 icones/goldengate/
@@ -31,10 +27,10 @@ cursor/Leopard/
 # Python bytecode of the tools
 __pycache__/
 
-# test screenshots of the login screen and the VMs: they show personal data (name, city, chats)
-docs/.png
-docs/authux-*.png
-docs/vm-*.png
+# local leftovers in docs (old screenshots/logs kept on disk only)
+docs/*
+!docs/logo.png
+!docs/logo-256.png
 
 # build output
 rust-teste/target/

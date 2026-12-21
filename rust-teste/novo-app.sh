@@ -3,7 +3,7 @@
 mkdir -p apps/$1/src
 cat > apps/$1/Cargo.toml <<EOT
 [package]
-name = "wacos-$1"
+name = "nova-$1"
 version = "0.1.0"
 edition = "2021"
 description = "$3 (porte em Rust de src/$1)"
@@ -14,5 +14,5 @@ name = "$2"
 path = "src/main.rs"
 
 [dependencies]
-comum = { package = "wacos-comum", path = "../../comum" }
+comum = { package = "nova-comum", path = "../../comum" }
 EOT
