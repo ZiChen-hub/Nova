@@ -1,7 +1,7 @@
 // Traduções que entraram no main depois do ponto do porte (4d4a898..88055ba), lidas pelo build.rs junto com src/comum
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"GitLab’ı yeniden denetle." },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova oturum açılışında ve 6 saatte bir GitLab’ı denetler, yeni sürüm çıkınca bildirim gösterir." },
+{ L"Confere de novo no GitHub.", L"GitHub’ı yeniden denetle." },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova oturum açılışında ve 6 saatte bir GitHub’ı denetler, yeni sürüm çıkınca bildirim gösterir." },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"Diğer uygulamalar yandaki şeritte durur; öne getirmek veya gruplamak için bir küçük resme tıklayın ya da sürükleyin." },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"İpucu: aynı adlı 2 duvar kâğıdı ekleyin, biri koyu biri açık (adında \"dark\" ve \"light\" ya da \"white\" olsun; ör. plaj-dark.jpg ve plaj-light.jpg)." },
 { L"Deslizar entre Espaços e apps com o gesto", L"Hareketlerle Spaces ve uygulamalar arasında kaydır" },
@@ -86,7 +86,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• Windows çalışıyorsa: Başlat menüsü > AuthUX > Windows varsayılan oturum açma ekranı veya bu seçeneği kapatın." },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• Giriş yapamıyorsanız: giriş ekranında Shift + Yeniden başlat > Sorun giderme > Komut İstemi > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"Yalnızca Windows 11 24H2/25H2 (64 bit) üzerinde çalışır; büyük bir Windows güncellemesi bozabilir. Bilgisayar BitLocker kullanıyorsa önce kurtarma anahtarını hazır bulundurun." },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"World Windows Federation ve katkıda bulunanların açık kaynak projesi AuthUX (GPL-3.0, ConsoleLogon tabanlı) üzerine kuruludur. Kaynak kodu GitLab’daki her Nova sürümüyle birlikte gelir." },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"World Windows Federation ve katkıda bulunanların açık kaynak projesi AuthUX (GPL-3.0, ConsoleLogon tabanlı) üzerine kuruludur. Kaynak kodu GitHub’daki her Nova sürümüyle birlikte gelir." },
 { L"Fundo da tela de bloqueio", L"Kilit ekranı arka planı" },
 { L"Escolher Imagem…", L"Görüntü Seç…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"Görüntü Mac kilit ve giriş ekranında (AuthUX) görünür. Windows yönetici izni ister." },
@@ -836,7 +836,7 @@
 { L"usuários autenticados", L"kimliği doğrulanmış kullanıcılar" },
 { L"sem chave", L"anahtar yok" },
 { L"Espaço", L"Boşluk" },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitLab'da yeni bir sürüm çıktığında Nova onu ayarlarınızı koruyarak kendisi indirip yükler. Uygulamak için kapanıp yeniden açılır." },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitHub'da yeni bir sürüm çıktığında Nova onu ayarlarınızı koruyarak kendisi indirip yükler. Uygulamak için kapanıp yeniden açılır." },
 { L"Não ouvi nada. Fale de novo com Win+J.", L"Hiçbir şey duymadım. Win+J ile tekrar deneyin." },
 { L"Pronto.", L"Tamam." },
 { L"Abrindo", L"Açılıyor" },

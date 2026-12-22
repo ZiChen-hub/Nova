@@ -2804,7 +2804,7 @@ pub fn trackpad() -> Page {
 // ================= Experimental: o que ainda está em teste, num lugar só (pedido do usuário, 23/11/2026)
 pub fn experimental() -> Page {
     let mut p = Page::default();
-    p.groups.push(plain(hero(0xE945, C_ORANGE, "Experimental", "Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitLab do Nova.")));
+    p.groups.push(plain(hero(0xE945, C_ORANGE, "Experimental", "Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitHub do Nova.")));
     // a barra de título do Mac nos programas do Windows (NovaWindow.dll): ligada por padrão; desligar reinicia o Shell
     let tit = toggle("Barra de título do Mac em todos os apps", || setting("janelas_mac", "1") != "0", |v| {
         set_setting("janelas_mac", if v { "1" } else { "0" });
@@ -2972,40 +2972,8 @@ pub fn experimental() -> Page {
             }, ""),
             button("Voltar ao fundo padrão", "Usar o Padrão", || papel_bloqueio(None), ""),
         ];
-        p.groups.push(g(vec![lock, note(&atalhos_authux()), note(&tr("Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab."))], "Tela de Bloqueio", ""));
+        p.groups.push(g(vec![lock, note(&atalhos_authux()), note(&tr("Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub."))], "Tela de Bloqueio", ""));
         p.groups.push(g(fundo, "", ""));
-    }
-    // BETA-TEST (27/11/2026): trocar entre o Nova do C++ e a edição em Rust (NovaTroca.exe). Aqui é a edição em Rust:
-    // a opção aparece ligada, e desligá-la volta para o C++ (só se o C++ estiver instalado)
-    let cpp = format!("{}\\Programs\\Nova\\bin\\NovaShell.exe", std::env::var("LOCALAPPDATA").unwrap_or_default());
-    if !comum::edicao::UNICA && std::path::Path::new(&cpp).exists() {  // na edição única não há outra para onde voltar
-        let beta = toggle(
-            "Usar a edição em Rust",
-            || true,
-            |on| {
-                if on {
-                    return;
-                }
-                let r = app2d::message_box(
-                    &tr("O Nova em Rust vai fechar e o Nova de sempre abre no lugar dele, com os mesmos ajustes. Ele também passa a abrir no login."),
-                    &tr("Voltar para o Nova de sempre?"),
-                    MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
-                );
-                if r != IDOK {
-                    rebuild();
-                    return;
-                }
-                let troca = format!("{}\\NovaTroca.exe", crate::paginas::bin_dir());
-                let _ = std::process::Command::new(&troca).arg("--para-cpp").spawn();
-            },
-            "Versão nova do Nova, reescrita em Rust: mais leve e em teste. Desligue para voltar ao Nova de sempre. Se ela não abrir direito, ou fechar sozinha duas vezes em 10 minutos, o Nova de sempre volta sozinho.",
-        );
-        let mut linhas = vec![beta];
-        let ultima = std::fs::read_to_string(std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Shell").join("beta.txt")).unwrap_or_default();
-        if let Some(m) = ultima.lines().find_map(|l| l.strip_prefix("ultima_volta=")).filter(|m| !m.is_empty() && *m != "pedido do usuário") {
-            linhas.push(note(&format!("{} {}.", tr("Da última vez, o Nova voltou sozinho para a versão de sempre:"), tr(m))));
-        }
-        p.groups.push(g(linhas, "BETA-TEST", ""));
     }
     p
 }

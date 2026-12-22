@@ -1,7 +1,7 @@
 // Traduções que entraram no main depois do ponto do porte (4d4a898..88055ba), lidas pelo build.rs junto com src/comum
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"再次检查 GitLab。" },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova 会在登录时以及每 6 小时检查一次 GitLab，有新版本时显示通知。" },
+{ L"Confere de novo no GitHub.", L"再次检查 GitHub。" },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova 会在登录时以及每 6 小时检查一次 GitHub，有新版本时显示通知。" },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"其他应用会排在侧边栏中；点按或拖移缩略图即可调出应用或将其分组。" },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"提示：添加 2 张同名壁纸，一张深色、一张浅色（名称中包含 \"dark\" 和 \"light\" 或 \"white\"，例如 beach-dark.jpg 和 beach-light.jpg）。" },
 { L"Deslizar entre Espaços e apps com o gesto", L"用手势在空间和应用间轻扫" },
@@ -59,7 +59,7 @@
 { L"Desligado (nunca aparece)", L"关闭(从不显示)" },
 // PR #232 (bcfac64): chinês simplificado
 { L"Instalar atualizações automaticamente", L"自动安装更新" },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitLab 上有新版本时，Nova 会自动下载并安装，并保留你的设置。它会关闭并重新打开以完成更新。" },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitHub 上有新版本时，Nova 会自动下载并安装，并保留你的设置。它会关闭并重新打开以完成更新。" },
 { L"está sendo instalada automaticamente. O Nova fecha e abre de novo para aplicar.", L"正在自动安装。Nova 会关闭并重新打开以完成更新。" },
 { L"Mission Control", L"调度中心" },
 { L"Launchpad", L"启动台" },
@@ -253,7 +253,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• Windows 正常时：开始菜单 > AuthUX > Windows 默认登录屏幕，或关闭此选项。" },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• 无法登录时：在登录屏幕上按 Shift + 重启 > 疑难解答 > 命令提示符 > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"仅适用于 Windows 11 24H2/25H2（64 位）；Windows 大版本更新可能使其失效。如果电脑使用 BitLocker，请先准备好恢复密钥。" },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"基于 AuthUX——World Windows Federation 及其贡献者的开源项目（GPL-3.0，基于 ConsoleLogon）。源代码随 GitLab 上的每个 Nova 版本一起提供。" },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"基于 AuthUX——World Windows Federation 及其贡献者的开源项目（GPL-3.0，基于 ConsoleLogon）。源代码随 GitHub 上的每个 Nova 版本一起提供。" },
 { L"Fundo da tela de bloqueio", L"锁定屏幕背景" },
 { L"Escolher Imagem…", L"选择图像…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"图像会显示在 Mac 锁定和登录屏幕 (AuthUX) 上。Windows 会请求管理员权限。" },

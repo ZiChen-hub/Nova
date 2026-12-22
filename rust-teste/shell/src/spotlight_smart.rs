@@ -894,9 +894,9 @@ mod tests {
 
     #[test]
     fn direct_url_and_existing_path() {
-        let u1 = eval_url("github.com/renzyxreal/Nova").unwrap();
+        let u1 = eval_url("github.com/ZiChen-hub/Nova").unwrap();
         assert_eq!(u1.kind, AnswerKind::DirectUrl);
-        assert_eq!(u1.value, "https://github.com/renzyxreal/Nova");
+        assert_eq!(u1.value, "https://github.com/ZiChen-hub/Nova");
 
         let u2 = eval_url("localhost:3000/test").unwrap();
         assert_eq!(u2.value, "http://localhost:3000/test");

@@ -28,14 +28,13 @@ $progs = 'NovaShell.exe', 'NovaFinder.exe', 'NovaSettings.exe', 'NovaActivityMon
          'DialogoMac.dll', 'DialogoMac32.dll'
 if ($SemSistema) { $progs = $progs | Where-Object { $_ -notlike 'DialogoMac*' } }
 $progs += 'versao.txt'  # a versão (o GitHub Actions grava; o atualizador compara)
-if (Test-Path "$bin\NovaTroca.exe") { $progs += 'NovaTroca.exe' }  # BETA-TEST: troca para a edição em Rust (vem do publicar.ps1)
 foreach ($p in $progs) {
     if (Test-Path "$bin\$p") { Copy-Item "$bin\$p" "$pkg\bin\$p" } else { Write-Host "faltando: bin\$p" }
 }
 # -Bin (Rust, build-72): o build-rust.ps1 já decide quais apps entram (o -SemSafari tira o Safari); vão todos os
 # Nova*.exe de lá (o Photo Booth e os próximos apps sem precisar desta lista) e os papéis de parede dinâmicos (bin\papeis)
 if ($Bin) {
-    Get-ChildItem $bin -Filter 'Nova*.exe' | Where-Object { $_.Name -notin 'NovaSetup.exe', 'NovaTroca.exe' -and -not (Test-Path "$pkg\bin\$($_.Name)") } |
+    Get-ChildItem $bin -Filter 'Nova*.exe' | Where-Object { $_.Name -ne 'NovaSetup.exe' -and -not (Test-Path "$pkg\bin\$($_.Name)") } |
         ForEach-Object { Copy-Item $_.FullName "$pkg\bin\$($_.Name)"; Write-Host "app: $($_.Name)" }
     if (Test-Path "$bin\papeis") { robocopy "$bin\papeis" "$pkg\bin\papeis" /E /NFL /NDL /NJH /NJS /NP | Out-Null }
 }
@@ -56,8 +55,16 @@ if ($AuthUX -and (Test-Path (Join-Path $AuthUX 'instalar.ps1'))) {
 New-Item -ItemType Directory -Force "$pkg\tools" | Out-Null
 foreach ($s in 'icones-sistema.ps1', 'icones-sistema-extra.ps1', 'dialogo-desligar.ps1', 'musica-registrar.ps1', 'quicktime-registrar.ps1', 'atualizar-github.ps1', 'baixar-apple.ps1') { Copy-Item "$PSScriptRoot\$s" "$pkg\tools\$s" }
 if (-not $SemSistema) {
+    $icDir = Join-Path $binCpp 'icones-sistema'
+    if (-not (Test-Path $icDir)) {
+        if (Get-Command python -ErrorAction SilentlyContinue) {
+            & python -I (Join-Path $PSScriptRoot 'icones-sistema.py') | Out-Null
+        }
+    }
     New-Item -ItemType Directory -Force "$pkg\bin\icones-sistema" | Out-Null
-    Get-ChildItem "$binCpp\icones-sistema" -File | Where-Object { $_.Extension -in '.ico', '.ps1' } | Copy-Item -Destination "$pkg\bin\icones-sistema"
+    if (Test-Path $icDir) {
+        Get-ChildItem $icDir -File | Where-Object { $_.Extension -in '.ico', '.ps1' } | Copy-Item -Destination "$pkg\bin\icones-sistema"
+    } else { Write-Host 'AVISO: bin\icones-sistema não encontrado (instale o Python/Pillow ou rode tools\icones-sistema.py)' }
     Copy-Item "$PSScriptRoot\dialogo-ligar.ps1" "$pkg\tools\dialogo-ligar.ps1"
 }
 

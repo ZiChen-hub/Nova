@@ -287,7 +287,7 @@
 { L"O Windows aprende as suas palavras para sugerir e reconhecer melhor o que você digita e escreve à mão", L"Windows 會學習你的用詞，以更好地建議和識別你輸入和手寫的內容" },
 { L"Pesquisa e Fala", L"搜尋與語音" },
 { L" (principal)", L" (主顯示器)" },
-{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitLab do Nova.", L"仍在測試中的功能。它們可能會變化或存在問題：開啟即可試用，並在 Nova 的 GitLab 上告訴我們你的想法。" },
+{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitHub do Nova.", L"仍在測試中的功能。它們可能會變化或存在問題：開啟即可試用，並在 Nova 的 GitHub 上告訴我們你的想法。" },
 { L"Som de alerta", L"提示聲" },
 { L"Volume de alerta", L"提示聲音量" },
 { L"Tocar som ao ligar", L"啟動時播放聲音" },

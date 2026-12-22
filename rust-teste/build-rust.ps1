@@ -6,7 +6,7 @@
 # NovaGancho32.dll (alvo i686); 4) copia para dist.
 # -Unica (01/12/2026, o usuário decidiu publicar só o Rust): compila como a edição única (comum::edicao::UNICA:
 # Programs\Nova, tarefa "Nova", atualiza pelo GitHub), numa pasta de compilação à parte (target-unica, para não
-# misturar com o beta), saída em dist\Nova-Unica\bin, sem o NovaTroca. Com -Zip sai o pacote da release.
+# misturar com o beta), saída em dist\Nova-Unica\bin. Com -Zip sai o pacote da release.
 param([switch]$SemRecursos, [switch]$Debug, [switch]$Zip, [string]$Versao, [switch]$Unica, [switch]$Arm64, [switch]$SemSafari)
 $ErrorActionPreference = 'Stop'
 $aqui = $PSScriptRoot
@@ -81,9 +81,9 @@ $d64 = if ($alvo) { Join-Path $tgt "$alvo\$sdll" } else { Join-Path $tgt $sdll }
 $t32 = Join-Path $tgt "i686-pc-windows-msvc\$sdll"
 $bin = Join-Path $dist 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
-# fora da release (-Unica): o NovaTroca (não há outra edição para trocar) e os apps que ainda não estão prontos.
+# fora da release (-Unica): os apps que ainda não estão prontos.
 # O Safari voltou ao pacote em 18/12/2026 (pronto para a build 72, pedido do usuário); a janela de teste dos controles fica fora.
-$foraDaRelease = @('NovaTroca.exe', 'NovaKitGallery.exe', 'NovaControlesTeste.exe', 'NovaLiquidoTeste.exe')
+$foraDaRelease = @('NovaKitGallery.exe', 'NovaControlesTeste.exe', 'NovaLiquidoTeste.exe')
 # -SemSafari (19/12/2026): a build 72 sai sem o Safari (o usuário ainda não liberou); a instalação do PC continua com ele.
 if ($SemSafari) { $foraDaRelease += 'NovaSafari.exe' }
 Get-ChildItem $t64 -Filter 'Nova*.exe' | Where-Object { -not ($Unica -and $foraDaRelease -contains $_.Name) } | Copy-Item -Destination $bin -Force
@@ -149,7 +149,7 @@ $sha = (git -C $repo rev-parse --short HEAD).Trim()
 # -Versao build-N (a release em que o zip vai): o Ajustes da edição em Rust compara com a mais nova do GitHub (issue #326)
 $ver = if ($Versao) { $Versao } else { "rust-$sha" }
 Set-Content -Encoding utf8 (Join-Path $bin 'versao.txt') @($ver, $sha, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
-# -Zip: o pacote como asset da release (Nova-Rust.zip, o que o NovaTroca --instalar baixa); as ferramentas de teste ficam de fora
+# -Zip: o pacote como asset da release (Nova-Rust.zip); as ferramentas de teste ficam de fora
 if ($Zip) {
     $z = Join-Path (Split-Path $dist -Parent) 'Nova-Rust.zip'
     Remove-Item $z -ErrorAction SilentlyContinue

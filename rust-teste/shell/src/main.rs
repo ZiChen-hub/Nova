@@ -1,4 +1,4 @@
-//! NovaShell (porte em Rust de src\shell): barra de menus, Dock e painéis no estilo do macOS. Em construção: ver PORTE.md.
+//! NovaShell: barra de menus, Dock e painéis no estilo do macOS.
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]
 

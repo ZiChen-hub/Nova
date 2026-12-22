@@ -1687,49 +1687,12 @@ fn json_str(j: &str, key: &str, from: usize) -> Option<(String, usize)> {
     }
     Some((out.trim_start_matches('\u{FEFF}').to_string(), q))
 }
-// The checked-in manifest points to GitLab. Only use its checksum for the identically
-// named GitHub release artifact. Never follow a URL supplied by this fallback.
-fn raw_release(j: &str, installed: &str) -> Option<(String, String, u64)> {
-    let tag = json_str(j, "tag_name", 0)?.0;
-    let digits = tag.strip_prefix("build-")?;
-    if digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let build = digits.parse::<u64>().ok()?;
-    if installed.strip_prefix("build-").and_then(|s| s.parse::<u64>().ok()).is_some_and(|n| n > build) {
-        return None;
-    }
-    let (src, sha, size) = select_release_zip(j, "https://gitlab.com/renzyx/Nova/-/raw/downloads/")?;
-    if src != format!("https://gitlab.com/renzyx/Nova/-/raw/downloads/Nova-{tag}.zip")
-        || sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some((format!("https://github.com/ZiChen-hub/Nova/releases/download/{tag}/Nova-{tag}.zip"), sha, size))
-}
-
-#[test]
-fn raw_release_pins_package_and_rejects_stale_manifests() {
-    let j = r#"{"tag_name":"build-70","assets":[{"browser_download_url":"https://gitlab.com/renzyx/Nova/-/raw/downloads/Nova-build-70.zip","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":42}]}"#;
-    let (url, sha, size) = raw_release(j, "build-69").unwrap();
-    assert_eq!(url, "https://github.com/ZiChen-hub/Nova/releases/download/build-70/Nova-build-70.zip");
-    assert_eq!((sha, size), ("a".repeat(64), 42));
-    assert!(raw_release(j, "build-71").is_none());
-    for bad in ["build-70/..", "build-", "build-1.0"] {
-        assert!(raw_release(&j.replace("build-70", bad), "").is_none());
-    }
-    assert!(raw_release(&j.replace("sha256:", "bad:"), "").is_none());
-    assert!(raw_release(&j.replace("Nova-build", "AuthUX-build"), "").is_none());
-}
-
 fn check_github() {
     if !comum::edicao::ATUALIZA_PELO_GITHUB {
-        // edição em Rust: as releases do GitHub são do C++; instala só do pacote local (build-rust.ps1)
+        // edição em Rust fora da edição única: atualiza só pelo pacote local (build-rust.ps1)
         return;
     }
-    // 05/12/2026: duas fontes, nesta ordem: a release mais nova do GitHub (ZiChen-hub/Nova) e, se o GitHub não
-    // responder ou não tiver release, o atualizacao.json do GitLab (mesmo formato da API de releases do GitHub:
-    // tag_name, published_at, body e assets[].browser_download_url/digest/size). Cada fonte só pode mandar baixar
-    // do próprio projeto (GitLab #3: a conta antiga renzyxx foi suspensa e nunca é usada).
+    // A release mais nova do GitHub (ZiChen-hub/Nova). O pacote só pode vir do próprio projeto.
     const FONTES: [(&str, &str, &str); 1] = [
         ("api.github.com", "/repos/ZiChen-hub/Nova/releases/latest", "https://github.com/ZiChen-hub/Nova/releases/download/"),
     ];
@@ -1747,7 +1710,7 @@ fn check_github() {
     let mut err = String::new();
     if j.is_empty() {
         let api = HTTP_CODE.load(Ordering::SeqCst);
-        err = if api > 0 { cf!(t("O GitHub e o GitLab recusaram a consulta (HTTP %lu). Tente de novo em alguns minutos.", "GitHub and GitLab refused the request (HTTP %lu). Try again in a few minutes."), api as i32) } else { t("Não deu para falar com o GitHub nem com o GitLab. Confira a internet e tente de novo.", "Couldn't reach GitHub or GitLab. Check your connection and try again.") };
+        err = if api > 0 { cf!(t("O GitHub recusou a consulta (HTTP %lu). Tente de novo em alguns minutos.", "GitHub refused the request (HTTP %lu). Try again in a few minutes."), api as i32) } else { t("Não deu para falar com o GitHub. Confira a internet e tente de novo.", "Couldn't reach GitHub. Check your connection and try again.") };
         *REL.lock().unwrap() = Some((r, err));
         return;
     }
@@ -1762,11 +1725,7 @@ fn check_github() {
             r.notes.push(tt);
         }
     }
-    let package = if origem.is_empty() {
-        raw_release(&j, &version_of(&p().dest))
-    } else {
-        select_release_zip(&j, origem)
-    };
+    let package = select_release_zip(&j, origem);
     if let Some((url, sha, size)) = package {
         r.url = url;
         r.sha = sha;
@@ -1989,16 +1948,16 @@ mod tests {
     #[test]
     fn prefers_nova_zip_over_authux_source_zip() {
         let json = r#"{
-          "tag_name": "build-68",
+          "tag_name": "v1.0",
           "body": "mentions \"assets\" in release notes",
           "assets": [
-            {"name":"AuthUX-source-35f6109.tar.gz","uploader":{"login":"renzyxreal"},"size":1198567,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","browser_download_url":"https://github.com/ZiChen-hub/Nova/releases/download/build-68/AuthUX-source-35f6109.tar.gz"},
-            {"name":"AuthUX-source-35f6109.zip","uploader":{"login":"renzyxreal"},"size":1310788,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","browser_download_url":"https://github.com/ZiChen-hub/Nova/releases/download/build-68/AuthUX-source-35f6109.zip"},
-            {"name":"Nova-build-68.zip","uploader":{"login":"renzyxreal"},"size":203658407,"digest":"sha256:b73af2a5d4ceef9f097b983f7c3f7187ce2a9af2dcc903ebdf4915aebf8b0328","browser_download_url":"https://github.com/ZiChen-hub/Nova/releases/download/build-68/Nova-build-68.zip"}
+            {"name":"AuthUX-source-35f6109.tar.gz","uploader":{"login":"ZiChen-hub"},"size":1198567,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","browser_download_url":"https://github.com/ZiChen-hub/Nova/releases/download/v1.0/AuthUX-source-35f6109.tar.gz"},
+            {"name":"AuthUX-source-35f6109.zip","uploader":{"login":"ZiChen-hub"},"size":1310788,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","browser_download_url":"https://github.com/ZiChen-hub/Nova/releases/download/v1.0/AuthUX-source-35f6109.zip"},
+            {"name":"Nova-v1.0.zip","uploader":{"login":"ZiChen-hub"},"size":203658407,"digest":"sha256:b73af2a5d4ceef9f097b983f7c3f7187ce2a9af2dcc903ebdf4915aebf8b0328","browser_download_url":"https://github.com/ZiChen-hub/Nova/releases/download/v1.0/Nova-v1.0.zip"}
           ]
         }"#;
         let (url, sha, size) = select_release_zip(json, ORIG).expect("should select Nova zip");
-        assert!(url.ends_with("/Nova-build-68.zip"));
+        assert!(url.ends_with("/Nova-v1.0.zip"));
         assert_eq!(sha, "b73af2a5d4ceef9f097b983f7c3f7187ce2a9af2dcc903ebdf4915aebf8b0328");
         assert_eq!(size, 203658407);
     }
@@ -2234,7 +2193,7 @@ fn do_update() {
     });
     if ok.is_empty() {
         let code = HTTP_CODE.load(Ordering::SeqCst);
-        fail(&if code > 0 && code != 200 { cf!(t("O download falhou (HTTP %lu). Tente de novo.", "The download failed (HTTP %lu). Try again."), code as i32) } else { t("O download falhou (sem conexão com o GitLab). Tente de novo.", "The download failed (couldn't reach GitLab). Try again.") });
+        fail(&if code > 0 && code != 200 { cf!(t("O download falhou (HTTP %lu). Tente de novo.", "The download failed (HTTP %lu). Try again."), code as i32) } else { t("O download falhou (sem conexão com o GitHub). Tente de novo.", "The download failed (couldn't reach GitHub). Try again.") });
         shell_delete(&tmp);
         done(false);
         return;

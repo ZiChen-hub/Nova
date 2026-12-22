@@ -1553,7 +1553,7 @@ pub fn foto(tela_w: f32, tela_h: f32, texto: &str) {
     }
     if st.sugs.is_empty() && texto.is_empty() {
         // sem histórico (outro usuário, ou o registro virtualizado do teste): um de exemplo
-        st.sugs = ["cmd", "notepad", "regedit", "https://github.com/renzyxreal/Nova"].iter().map(|t| Sug { texto: t.to_string(), tipo: if e_site(t) { Tipo::Site } else { Tipo::Historico }, img: None }).collect();
+        st.sugs = ["cmd", "notepad", "regedit", "https://github.com/ZiChen-hub/Nova"].iter().map(|t| Sug { texto: t.to_string(), tipo: if e_site(t) { Tipo::Site } else { Tipo::Historico }, img: None }).collect();
     }
     if !st.sugs.is_empty() {
         st.sel = 0;

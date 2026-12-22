@@ -3621,10 +3621,6 @@ pub fn rodar(args: &[String]) -> i32 {
         SetTimer(g_msg, 1, 1000, None);
         SetTimer(g_msg, 2, 200, None);
         log!("pronto: {} apps no Dock", apps::list().len());
-        // BETA-TEST (NovaTroca --iniciar): o aviso de "subiu bem"; sem ele em 90 s o vigia volta para o C++
-        if !shell::foto() {
-            let _ = std::fs::write(std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Shell").join("beta-ok.txt"), std::process::id().to_string());
-        }
         boot::done();
         crate::novidades::ao_iniciar(); // uma vez por versão, alguns segundos depois de subir
         mesa::run_startup_apps();

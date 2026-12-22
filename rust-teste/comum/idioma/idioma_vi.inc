@@ -1,8 +1,8 @@
 // Traduções que entraram depois do ponto do porte, lidas pelo build.rs junto com src/comum
 ﻿// Traduções que entraram depois do ponto do porte, lidas pelo build.rs junto com src/comum
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"Kiểm tra lại trên GitLab." },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova kiểm tra GitLab khi đăng nhập và mỗi 6 giờ, rồi hiện thông báo khi có phiên bản mới." },
+{ L"Confere de novo no GitHub.", L"Kiểm tra lại trên GitHub." },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova kiểm tra GitHub khi đăng nhập và mỗi 6 giờ, rồi hiện thông báo khi có phiên bản mới." },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"Các ứng dụng khác nằm ở dải bên cạnh; bấm hoặc kéo hình thu nhỏ để đưa ra trước hoặc nhóm ứng dụng." },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"Mẹo: thêm 2 hình nền cùng tên, một tối và một sáng (tên có \"dark\" và \"light\" hoặc \"white\", ví dụ beach-dark.jpg và beach-light.jpg)." },
 { L"Deslizar entre Espaços e apps com o gesto", L"Vuốt giữa các Space và ứng dụng bằng cử chỉ" },
@@ -52,7 +52,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• Khi Windows vẫn chạy: menu Start > AuthUX > Màn hình đăng nhập mặc định của Windows, hoặc tắt tùy chọn này." },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• Nếu không đăng nhập được: Shift + Khởi động lại ở màn hình đăng nhập > Khắc phục sự cố > Dấu nhắc lệnh > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"Chỉ chạy trên Windows 11 24H2/25H2 (64-bit); một bản cập nhật lớn của Windows có thể làm hỏng. Nếu máy dùng BitLocker, hãy chuẩn bị sẵn khóa khôi phục trước." },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"Dựa trên AuthUX, dự án mã nguồn mở của World Windows Federation và các cộng tác viên (GPL-3.0), xây dựng từ ConsoleLogon. Mã nguồn đi kèm mỗi phiên bản Nova trên GitLab." },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"Dựa trên AuthUX, dự án mã nguồn mở của World Windows Federation và các cộng tác viên (GPL-3.0), xây dựng từ ConsoleLogon. Mã nguồn đi kèm mỗi phiên bản Nova trên GitHub." },
 { L"Fundo da tela de bloqueio", L"Nền màn hình khóa" },
 { L"Escolher Imagem…", L"Chọn ảnh…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"Ảnh hiện trên màn hình khóa và đăng nhập của Mac (AuthUX). Windows sẽ hỏi quyền quản trị." },
@@ -1135,7 +1135,7 @@
 { L"Próxima música", L"Bài hát tiếp theo" },
 { L"Qual a capital da Austrália?", L"Thủ đô của Úc là gì?" },
 { L"Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes.", L"Khi ứng dụng không gửi ảnh bìa bài hát, đảo sẽ tìm theo tên bản nhạc và nghệ sĩ trên iTunes." },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"Khi có phiên bản mới trên GitLab, Nova tự tải về và cài đặt, giữ nguyên cài đặt của bạn. Nó sẽ đóng và mở lại để áp dụng." },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"Khi có phiên bản mới trên GitHub, Nova tự tải về và cài đặt, giữ nguyên cài đặt của bạn. Nó sẽ đóng và mở lại để áp dụng." },
 { L"Raposa", L"Cáo" },
 { L"Recentes:", L"Gần đây:" },
 { L"Reconhecimento do Windows", L"Nhận dạng giọng nói của Windows" },

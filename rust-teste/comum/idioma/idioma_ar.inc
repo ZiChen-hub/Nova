@@ -1,7 +1,7 @@
 // Árabe (ar): as traduções que entraram depois do ponto do porte (lidas por comum/build.rs por cima de src\comum\idioma_ar.inc)
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"التحقق من GitLab مرة أخرى." },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"يتحقق Nova من GitLab عند تسجيل الدخول وكل 6 ساعات، ويعرض إشعارًا عند صدور إصدار جديد." },
+{ L"Confere de novo no GitHub.", L"التحقق من GitHub مرة أخرى." },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"يتحقق Nova من GitHub عند تسجيل الدخول وكل 6 ساعات، ويعرض إشعارًا عند صدور إصدار جديد." },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"تبقى التطبيقات الأخرى في شريط جانبي؛ انقر أو اسحب صورة مصغرة لإظهار التطبيقات أو تجميعها." },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"تلميح: أضف خلفيتين بالاسم نفسه، إحداهما داكنة والأخرى فاتحة (مع \"dark\" و\"light\" أو \"white\" في الاسم، مثل beach-dark.jpg و beach-light.jpg)." },
 { L"Deslizar entre Espaços e apps com o gesto", L"التمرير بين المساحات والتطبيقات بالإيماءات" },
@@ -23,7 +23,7 @@
 { L"sem crédito na conta", L"لا يوجد رصيد في الحساب" },
 { L"limite de pedidos", L"تم بلوغ حد الطلبات" },
 { L"Instalar atualizações automaticamente", L"تثبيت التحديثات تلقائيًا" },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"عند صدور إصدار جديد على GitLab، يقوم Nova بتنزيله وتثبيته بنفسه مع الاحتفاظ بإعداداتك. يُغلق ثم يُفتح من جديد لتطبيقه." },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"عند صدور إصدار جديد على GitHub، يقوم Nova بتنزيله وتثبيته بنفسه مع الاحتفاظ بإعداداتك. يُغلق ثم يُفتح من جديد لتطبيقه." },
 { L"está sendo instalada automaticamente. O Nova fecha e abre de novo para aplicar.", L"يُثبَّت تلقائيًا. يُغلق Nova ثم يُفتح من جديد لتطبيقه." },
 { L"Altura da barra de menus", L"ارتفاع شريط القوائم" },
 { L"Menor", L"أصغر" },
@@ -279,7 +279,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• مع عمل Windows: قائمة ابدأ > AuthUX > شاشة تسجيل الدخول الافتراضية في Windows، أو أوقف هذا الخيار." },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• إذا تعذّر تسجيل الدخول: Shift + إعادة التشغيل في شاشة تسجيل الدخول > استكشاف الأخطاء وإصلاحها > موجه الأوامر > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"تعمل فقط على Windows 11 24H2/25H2 (64 بت)؛ قد يعطلها تحديث كبير لـ Windows. إذا كان الكمبيوتر يستخدم BitLocker، فاحتفظ بمفتاح الاسترداد في متناول يدك أولًا." },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"مبنية على AuthUX، وهو مشروع مفتوح المصدر من World Windows Federation والمساهمين فيه (GPL-3.0)، يعتمد على ConsoleLogon. تأتي شفرته المصدرية مع كل إصدار من Nova على GitLab." },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"مبنية على AuthUX، وهو مشروع مفتوح المصدر من World Windows Federation والمساهمين فيه (GPL-3.0)، يعتمد على ConsoleLogon. تأتي شفرته المصدرية مع كل إصدار من Nova على GitHub." },
 { L"Fundo da tela de bloqueio", L"خلفية شاشة القفل" },
 { L"Escolher Imagem…", L"اختيار صورة…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"تظهر الصورة على شاشة القفل وتسجيل الدخول بنمط Mac (AuthUX). يطلب Windows إذن المسؤول." },

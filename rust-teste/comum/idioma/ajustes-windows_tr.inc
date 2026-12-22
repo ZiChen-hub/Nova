@@ -259,7 +259,7 @@
 { L"O Windows aprende as suas palavras para sugerir e reconhecer melhor o que você digita e escreve à mão", L"Windows, yazdıklarınızı ve el yazınızı daha iyi önermek ve tanımak için kelimelerinizi öğrenir" },
 { L"Pesquisa e Fala", L"Arama ve Konuşma" },
 { L" (principal)", L" (ana)" },
-{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitLab do Nova.", L"Hâlâ test edilen özellikler. Değişebilir veya hata içerebilir: denemek için açın ve düşüncelerinizi Nova GitLab'da bize bildirin." },
+{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitHub do Nova.", L"Hâlâ test edilen özellikler. Değişebilir veya hata içerebilir: denemek için açın ve düşüncelerinizi Nova GitHub'da bize bildirin." },
 { L"Som de alerta", L"Uyarı sesi" },
 { L"Volume de alerta", L"Uyarı ses düzeyi" },
 { L"Tocar som ao ligar", L"Başlangıçta ses çal" },

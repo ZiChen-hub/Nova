@@ -1,7 +1,7 @@
 // Traduções que entraram no main depois do ponto do porte (4d4a898..88055ba), lidas pelo build.rs junto com src/comum
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"Check GitLab again." },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova checks GitLab at sign-in and every 6 hours, and shows a notification when a new version is out." },
+{ L"Confere de novo no GitHub.", L"Check GitHub again." },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova checks GitHub at sign-in and every 6 hours, and shows a notification when a new version is out." },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"Other apps stay in a strip on the side; click or drag a thumbnail to bring apps forward or group them." },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"Tip: add 2 wallpapers with the same name, one dark and one light (with \"dark\" and \"light\" or \"white\" in the name, e.g. beach-dark.jpg and beach-light.jpg)." },
 { L"Deslizar entre Espaços e apps com o gesto", L"Swipe between Spaces and apps with gestures" },
@@ -24,7 +24,7 @@
 { L"sem crédito na conta", L"no credit on the account" },
 { L"limite de pedidos", L"request limit reached" },
 { L"Instalar atualizações automaticamente", L"Install updates automatically" },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"When a new version is out on GitLab, Nova downloads and installs it by itself, keeping your settings. It closes and reopens to apply." },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"When a new version is out on GitHub, Nova downloads and installs it by itself, keeping your settings. It closes and reopens to apply." },
 { L"está sendo instalada automaticamente. O Nova fecha e abre de novo para aplicar.", L"is being installed automatically. Nova closes and reopens to apply." },
 { L"Altura da barra de menus", L"Menu bar height" },
 { L"Menor", L"Smaller" },
@@ -288,7 +288,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• With Windows working: Start menu > AuthUX > Windows default logon screen, or turn this option off." },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• If you can’t sign in: Shift + Restart on the login screen > Troubleshoot > Command Prompt > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"Only works on Windows 11 24H2/25H2 (64-bit); a major Windows update can break it. If the PC uses BitLocker, have the recovery key at hand first." },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"Built on AuthUX, an open-source project by the World Windows Federation and its contributors (GPL-3.0), based on ConsoleLogon. Its source code comes with each Nova release on GitLab." },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"Built on AuthUX, an open-source project by the World Windows Federation and its contributors (GPL-3.0), based on ConsoleLogon. Its source code comes with each Nova release on GitHub." },
 { L"Fundo da tela de bloqueio", L"Lock screen background" },
 { L"Escolher Imagem…", L"Choose Image…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"The image shows on the Mac lock and login screen (AuthUX). Windows asks for administrator permission." },

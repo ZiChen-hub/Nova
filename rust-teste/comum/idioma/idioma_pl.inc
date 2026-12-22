@@ -1,7 +1,7 @@
 // Traduções que entraram no main depois do ponto do porte (4d4a898..88055ba), lidas pelo build.rs junto com src/comum
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"Sprawdź ponownie w GitLab." },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova sprawdza GitLab przy logowaniu i co 6 godzin i pokazuje powiadomienie, gdy pojawi się nowa wersja." },
+{ L"Confere de novo no GitHub.", L"Sprawdź ponownie w GitHub." },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova sprawdza GitHub przy logowaniu i co 6 godzin i pokazuje powiadomienie, gdy pojawi się nowa wersja." },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"Pozostałe aplikacje są na pasku z boku; kliknij lub przeciągnij miniaturę, aby je przywołać lub zgrupować." },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"Wskazówka: dodaj 2 tapety o tej samej nazwie, ciemną i jasną (z \"dark\" i \"light\" lub \"white\" w nazwie, np. plaza-dark.jpg i plaza-light.jpg)." },
 { L"Deslizar entre Espaços e apps com o gesto", L"Przełączaj Spaces i aplikacje gestami" },
@@ -88,7 +88,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• Gdy Windows działa: menu Start > AuthUX > Domyślny ekran logowania Windows albo wyłącz tę opcję." },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• Gdy nie da się zalogować: Shift + Uruchom ponownie na ekranie logowania > Rozwiąż problemy > Wiersz polecenia > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"Działa tylko w Windows 11 24H2/25H2 (64-bit); duża aktualizacja Windows może to zepsuć. Jeśli komputer używa BitLockera, najpierw przygotuj klucz odzyskiwania." },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"Oparte na AuthUX, projekcie open source World Windows Federation i jej współtwórców (GPL-3.0), bazującym na ConsoleLogon. Kod źródłowy jest dołączony do każdej wersji Nova na GitLabie." },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"Oparte na AuthUX, projekcie open source World Windows Federation i jej współtwórców (GPL-3.0), bazującym na ConsoleLogon. Kod źródłowy jest dołączony do każdej wersji Nova na GitHubie." },
 { L"Fundo da tela de bloqueio", L"Tło ekranu blokady" },
 { L"Escolher Imagem…", L"Wybierz obraz…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"Obraz pojawi się na ekranie blokady i logowania Maca (AuthUX). Windows poprosi o uprawnienia administratora." },
@@ -1180,7 +1180,7 @@
 { L"Próxima música", L"Następny utwór" },
 { L"Qual a capital da Austrália?", L"Jaka jest stolica Australii?" },
 { L"Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes.", L"Gdy aplikacja nie przesyła okładki utworu, wyspa szuka jej po tytule i wykonawcy w wyszukiwarce iTunes." },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"Gdy w GitLab pojawi się nowa wersja, Nova sam ją pobiera i instaluje, zachowując Twoje ustawienia. Aby ją zastosować, zamyka się i otwiera ponownie." },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"Gdy w GitHub pojawi się nowa wersja, Nova sam ją pobiera i instaluje, zachowując Twoje ustawienia. Aby ją zastosować, zamyka się i otwiera ponownie." },
 { L"Raposa", L"Lis" },
 { L"Recentes:", L"Ostatnie:" },
 { L"Reconhecimento do Windows", L"Rozpoznawanie mowy Windows" },

@@ -300,7 +300,7 @@ fn http(host: &str, caminho: &str) -> Option<Vec<u8>> {
 
 fn http_json(host: &str, caminho: &str, body: Option<&[u8]>) -> Option<Vec<u8>> {
     unsafe {
-        let ag = wz("Nova/1.0 (https://github.com/renzyxreal/Nova)");
+        let ag = wz("Nova/1.0 (https://github.com/ZiChen-hub/Nova)");
         let ses = WinHttpOpen(pc(&ag), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
         if ses.is_null() {
             log!("letra: WinHttpOpen falhou");

@@ -1,7 +1,7 @@
 // Traduções que entraram no main depois do ponto do porte (4d4a898..88055ba), lidas pelo build.rs junto com src/comum
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"GitLab을 다시 확인합니다." },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova는 로그인할 때와 6시간마다 GitLab을 확인하고, 새 버전이 나오면 알림을 표시합니다." },
+{ L"Confere de novo no GitHub.", L"GitHub을 다시 확인합니다." },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Nova는 로그인할 때와 6시간마다 GitHub을 확인하고, 새 버전이 나오면 알림을 표시합니다." },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"다른 앱은 옆의 스트립에 있습니다. 축소판을 클릭하거나 드래그하여 앱을 앞으로 가져오거나 그룹으로 묶으세요." },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"팁: 이름이 같은 배경화면 2개(어두운 것과 밝은 것)를 추가하세요. 이름에 \"dark\"와 \"light\" 또는 \"white\"를 넣습니다(예: beach-dark.jpg, beach-light.jpg)." },
 { L"Deslizar entre Espaços e apps com o gesto", L"제스처로 Space와 앱 사이 쓸어 넘기기" },
@@ -88,7 +88,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• Windows가 작동하면: 시작 메뉴 > AuthUX > Windows 기본 로그온 화면, 또는 이 옵션을 끕니다." },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• 로그인할 수 없으면: 로그인 화면에서 Shift + 다시 시작 > 문제 해결 > 명령 프롬프트 > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"Windows 11 24H2/25H2(64비트)에서만 작동하며, 큰 Windows 업데이트 후 고장 날 수 있습니다. PC에서 BitLocker를 쓰면 먼저 복구 키를 준비하세요." },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"World Windows Federation과 기여자들의 오픈 소스 프로젝트 AuthUX(GPL-3.0, ConsoleLogon 기반)를 사용합니다. 소스 코드는 GitLab의 각 Nova 릴리스에 함께 제공됩니다." },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"World Windows Federation과 기여자들의 오픈 소스 프로젝트 AuthUX(GPL-3.0, ConsoleLogon 기반)를 사용합니다. 소스 코드는 GitHub의 각 Nova 릴리스에 함께 제공됩니다." },
 { L"Fundo da tela de bloqueio", L"잠금 화면 배경" },
 { L"Escolher Imagem…", L"이미지 선택…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"이미지가 Mac 잠금 및 로그인 화면(AuthUX)에 표시됩니다. Windows가 관리자 권한을 요청합니다." },
@@ -1180,7 +1180,7 @@
 { L"Próxima música", L"다음 곡" },
 { L"Qual a capital da Austrália?", L"호주의 수도는 어디야?" },
 { L"Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes.", L"앱이 곡의 커버를 보내지 않으면 아일랜드가 트랙 이름과 아티스트 이름으로 iTunes 검색에서 찾습니다." },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitLab에 새 버전이 나오면 Nova가 설정을 유지한 채 자동으로 다운로드하고 설치합니다. 적용하기 위해 종료했다가 다시 열립니다." },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitHub에 새 버전이 나오면 Nova가 설정을 유지한 채 자동으로 다운로드하고 설치합니다. 적용하기 위해 종료했다가 다시 열립니다." },
 { L"Raposa", L"여우" },
 { L"Recentes:", L"최근 항목:" },
 { L"Reconhecimento do Windows", L"Windows 음성 인식" },

@@ -1,7 +1,7 @@
 // Traduções que entraram no main depois do ponto do porte (4d4a898..88055ba), lidas pelo build.rs junto com src/comum
 // textos que ainda apareciam em português (Ajustes, Finder, Time Machine e voz)
-{ L"Confere de novo no GitLab.", L"GitLabをもう一度確認します。" },
-{ L"O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Novaはサインイン時と6時間ごとにGitLabを確認し、新しいバージョンが出ると通知を表示します。" },
+{ L"Confere de novo no GitHub.", L"GitHubをもう一度確認します。" },
+{ L"O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova.", L"Novaはサインイン時と6時間ごとにGitHubを確認し、新しいバージョンが出ると通知を表示します。" },
 { L"Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps.", L"ほかのアプリは横のストリップに並びます。サムネールをクリックまたはドラッグすると、アプリを手前に出したりグループにしたりできます。" },
 { L"Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.", L"ヒント: 同じ名前の壁紙を2枚（暗いものと明るいもの）追加します。名前に \"dark\" と \"light\" または \"white\" を入れます（例: beach-dark.jpg と beach-light.jpg）。" },
 { L"Deslizar entre Espaços e apps com o gesto", L"ジェスチャで操作スペースとアプリを切り替える" },
@@ -88,7 +88,7 @@
 { L"• Com o Windows funcionando: Menu Iniciar > AuthUX > Tela de logon padrão do Windows, ou desligue esta opção.", L"• Windowsが動いている場合：スタートメニュー > AuthUX > Windowsの標準ログオン画面、またはこのオプションをオフにします。" },
 { L"• Sem conseguir entrar: Shift + Reiniciar na tela de login > Solução de problemas > Prompt de Comando > C:\\AuthUX-backup\\restaurar.cmd", L"• サインインできない場合：ログイン画面でShift + 再起動 > トラブルシューティング > コマンドプロンプト > C:\\AuthUX-backup\\restaurar.cmd" },
 { L"Só funciona no Windows 11 24H2/25H2 (64 bits); uma atualização grande do Windows pode quebrar. Se o PC usa BitLocker, tenha a chave de recuperação à mão antes.", L"Windows 11 24H2/25H2（64ビット）専用です。Windowsの大型アップデートで動かなくなることがあります。BitLockerを使っている場合は、先に回復キーを用意してください。" },
-{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitLab.", L"World Windows Federationとその貢献者によるオープンソースプロジェクトAuthUX（GPL-3.0、ConsoleLogonがベース）を使っています。ソースコードはGitLabのNovaの各リリースに同梱されています。" },
+{ L"Feita sobre o AuthUX, projeto de código aberto da World Windows Federation e seus contribuidores (GPL-3.0), baseado no ConsoleLogon. O código-fonte vem junto de cada versão do Nova no GitHub.", L"World Windows Federationとその貢献者によるオープンソースプロジェクトAuthUX（GPL-3.0、ConsoleLogonがベース）を使っています。ソースコードはGitHubのNovaの各リリースに同梱されています。" },
 { L"Fundo da tela de bloqueio", L"ロック画面の背景" },
 { L"Escolher Imagem…", L"イメージを選択…" },
 { L"A imagem aparece na tela de bloqueio e de login do Mac (AuthUX). O Windows pede permissão de administrador.", L"画像はMacのロック画面とログイン画面（AuthUX）に表示されます。管理者の許可を求められます。" },
@@ -1180,7 +1180,7 @@
 { L"Próxima música", L"次の曲" },
 { L"Qual a capital da Austrália?", L"オーストラリアの首都はどこ?" },
 { L"Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes.", L"アプリが曲のカバーを送らない場合、アイランドはトラック名とアーティスト名でiTunesを検索します。" },
-{ L"Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitLabで新しいバージョンが公開されると、Novaは設定を保持したまま自動的にダウンロードしてインストールします。適用するために終了して再度開きます。" },
+{ L"Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar.", L"GitHubで新しいバージョンが公開されると、Novaは設定を保持したまま自動的にダウンロードしてインストールします。適用するために終了して再度開きます。" },
 { L"Raposa", L"キツネ" },
 { L"Recentes:", L"最近使った項目:" },
 { L"Reconhecimento do Windows", L"Windowsの音声認識" },

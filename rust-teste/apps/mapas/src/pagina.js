@@ -1,13 +1,13 @@
-// Mapas do WacOS: o que entra em maps.apple.com antes do script da página (AddScriptToExecuteOnDocumentCreated).
+// Mapas do Nova: o que entra em maps.apple.com antes do script da página (AddScriptToExecuteOnDocumentCreated).
 // Troca a coluna de ícones do site pela barra lateral do Maps do macOS (vidro, busca, Lugares, Recentes, Termos), põe o
 // cartão do site flutuando ao lado dela, junta os botões do mapa numa coluna no alto à direita e mostra o tempo do
-// centro do mapa no canto. window.__wacos (posto pelo app antes deste arquivo): modo 'tahoe' | 'golden' | 'plano',
+// centro do mapa no canto. window.__nova (posto pelo app antes deste arquivo): modo 'tahoe' | 'golden' | 'plano',
 // luzes (semáforos da DLL por cima) e dir (os semáforos no canto direito: 84 x 52 pt em vez dos primeiros 84 x 52 da
 // esquerda) e os textos traduzidos.
 (() => {
-  if (window.top !== window || window.__wacosPronto) return;
-  window.__wacosPronto = true;
-  const C = window.__wacos || { modo: 'tahoe', luzes: true, t: {} };
+  if (window.top !== window || window.__novaPronto) return;
+  window.__novaPronto = true;
+  const C = window.__nova || { modo: 'tahoe', luzes: true, t: {} };
   const T = (k, d) => (C.t && C.t[k]) || d;
   const SYM = 'https://maps.apple.com/static/maps-app-web-client/images/symbols/';
   const LATERAL = 220;
@@ -39,7 +39,7 @@
   body.mw-dark { --w-liq-cor: rgba(60,62,70,.34); --w-liq-brilho: linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,.02) 55%, rgba(255,255,255,.07));
           --w-liq-sombra: inset 0 1px .5px rgba(255,255,255,.32), inset 0 -.5px .5px rgba(255,255,255,.12), 0 0 0 .5px rgba(255,255,255,.12), 0 8px 24px rgba(0,0,0,.35);
           --w-grupo: rgba(0,0,0,.30); --w-grupo-linha: rgba(255,255,255,.08); }
-  .wacos-liquido, .mw-controls-container, .mw-zoom-controls, .mw-compass {
+  .nova-liquido, .mw-controls-container, .mw-zoom-controls, .mw-compass {
     background-color: var(--w-liq-cor) !important; background-image: var(--w-liq-brilho) !important;
     backdrop-filter: blur(14px) saturate(190%) brightness(1.04) !important; -webkit-backdrop-filter: blur(14px) saturate(190%) brightness(1.04) !important;
     box-shadow: var(--w-liq-sombra) !important; }
@@ -48,11 +48,11 @@
   .mw-controls-container > button, .mw-zoom-controls > button { background: transparent !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; color: var(--w-fg) !important; }
   .mw-controls-container > button .sc-symbol, .mw-zoom-controls > button .sc-symbol { background-color: var(--w-fg) !important; }
   .mw-compass { border-radius: 50% !important; }
-  html.wacos-golden { --w-gap: 0px; --w-card-gap: 8px; }
+  html.nova-golden { --w-gap: 0px; --w-card-gap: 8px; }
   /* o botão da lateral na linha dos semáforos (centro a 26 pt do topo da janela) */
-  html.wacos-golden #wacos-side .w-topo { height: 46px; padding-top: 8px; }
-  html.wacos-plano #wacos-side .w-topo { height: 44px; padding-top: 8px; }
-  html.wacos-golden #wacos-side { border-radius: 0; box-shadow: .5px 0 0 var(--w-line); }
+  html.nova-golden #nova-side .w-topo { height: 46px; padding-top: 8px; }
+  html.nova-plano #nova-side .w-topo { height: 44px; padding-top: 8px; }
+  html.nova-golden #nova-side { border-radius: 0; box-shadow: .5px 0 0 var(--w-line); }
 
   /* o que saiu da página: a coluna de ícones, o botão dela, os links legais (vão para o rodapé da lateral) */
   #shell-nav, .nav-expand-button, .mw-legal-links { display: none !important; }
@@ -67,7 +67,7 @@
     left: calc(var(--w-gap) + var(--w-side) + var(--w-card-gap)) !important; top: var(--w-card-gap) !important;
     height: calc(100% - 2 * var(--w-card-gap)) !important; width: 420px !important; transition: left .25s ease;
   }
-  html.wacos-sem-lateral #shell-tray-card-container { left: var(--w-card-gap) !important; top: calc(52px + var(--w-card-gap)) !important;
+  html.nova-sem-lateral #shell-tray-card-container { left: var(--w-card-gap) !important; top: calc(52px + var(--w-card-gap)) !important;
     height: calc(100% - 52px - 2 * var(--w-card-gap)) !important; }
   #shell-tray-card-container .mw-card { left: 0 !important; width: 100% !important; height: 100% !important; border-radius: 18px !important;
     overflow: hidden !important; box-shadow: var(--w-shadow) !important; }
@@ -78,29 +78,29 @@
   .mw-zoom-controls { top: 140px !important; bottom: auto !important; right: 10px !important; }
   .mw-top-right-controls-container .mw-compass { margin-top: 84px !important; }
 
-  #wacos-side, #wacos-mini, #wacos-card, #wacos-tempo, #wacos-menu, #wacos-acoes {
+  #nova-side, #nova-mini, #nova-card, #nova-tempo, #nova-menu, #nova-acoes {
     font: 13px/1.25 -apple-system, "SF Pro Text", "SF Pro", system-ui, "Segoe UI", sans-serif; color: var(--w-fg);
     -webkit-font-smoothing: antialiased; box-sizing: border-box; }
-  #wacos-side *, #wacos-card *, #wacos-menu * { box-sizing: border-box; }
-  .wacos-vidro { background: var(--w-glass); backdrop-filter: blur(40px) saturate(180%); -webkit-backdrop-filter: blur(40px) saturate(180%); box-shadow: var(--w-shadow); }
-  .wacos-sym { display: inline-block; width: 16px; height: 16px; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; flex: none; }
+  #nova-side *, #nova-card *, #nova-menu * { box-sizing: border-box; }
+  .nova-vidro { background: var(--w-glass); backdrop-filter: blur(40px) saturate(180%); -webkit-backdrop-filter: blur(40px) saturate(180%); box-shadow: var(--w-shadow); }
+  .nova-sym { display: inline-block; width: 16px; height: 16px; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; flex: none; }
 
-  #wacos-side { position: fixed; z-index: 30; left: var(--w-gap); top: var(--w-gap); bottom: var(--w-gap); width: var(--w-side);
+  #nova-side { position: fixed; z-index: 30; left: var(--w-gap); top: var(--w-gap); bottom: var(--w-gap); width: var(--w-side);
     border-radius: 18px; display: flex; flex-direction: column; transition: transform .28s cubic-bezier(.3,.7,.2,1), opacity .2s; }
-  html.wacos-sem-lateral #wacos-side { transform: translateX(calc(-100% - 20px)); opacity: 0; pointer-events: none; }
+  html.nova-sem-lateral #nova-side { transform: translateX(calc(-100% - 20px)); opacity: 0; pointer-events: none; }
   /* topo da lateral: os semáforos (centro a 26 pt) à esquerda e o botão da lateral à direita; a busca começa em 48 pt
      no Tahoe (lateral solta, macOS 26) e em 42 pt no Golden Gate (lateral colada, macOS 27) */
-  #wacos-side .w-topo { height: 38px; flex: none; display: flex; align-items: flex-start; justify-content: flex-end; padding: 2px 9px 0; -webkit-app-region: drag; app-region: drag; }
+  #nova-side .w-topo { height: 38px; flex: none; display: flex; align-items: flex-start; justify-content: flex-end; padding: 2px 9px 0; -webkit-app-region: drag; app-region: drag; }
   .w-botao { -webkit-app-region: no-drag; app-region: no-drag; width: 30px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--w-fg2);
     display: grid; place-items: center; cursor: default; padding: 0; }
   .w-botao:hover { background: var(--w-hover); color: var(--w-fg); }
-  .w-botao .wacos-sym { width: 18px; height: 18px; }
-  html.wacos-golden .w-botao.w-redondo { width: 36px; height: 36px; border-radius: 18px; color: var(--w-fg);
+  .w-botao .nova-sym { width: 18px; height: 18px; }
+  html.nova-golden .w-botao.w-redondo { width: 36px; height: 36px; border-radius: 18px; color: var(--w-fg);
     background-color: var(--w-liq-cor); background-image: var(--w-liq-brilho); box-shadow: var(--w-liq-sombra);
     backdrop-filter: blur(14px) saturate(190%); -webkit-backdrop-filter: blur(14px) saturate(190%); }
 
   .w-busca { margin: 0 12px 10px; height: 34px; flex: none; border-radius: 17px; background: var(--w-field); display: flex; align-items: center; gap: 6px; padding: 0 10px; }
-  .w-busca .wacos-sym { width: 14px; height: 14px; color: var(--w-fg2); }
+  .w-busca .nova-sym { width: 14px; height: 14px; color: var(--w-fg2); }
   .w-busca input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--w-fg); font: inherit; font-size: 13px; padding: 0; }
   .w-busca input::placeholder { color: var(--w-fg2); }
   .w-busca .w-limpar { width: 16px; height: 16px; border: 0; padding: 0; background: transparent; color: var(--w-fg2); display: none; }
@@ -112,56 +112,56 @@
   .w-item { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px; border-radius: 8px; cursor: default; white-space: nowrap; }
   .w-item:hover { background: var(--w-hover); }
   .w-item.w-sel { background: var(--w-sel); }
-  .w-item .wacos-sym { width: 17px; height: 17px; color: var(--w-acc); }
-  html.wacos-tahoe .w-item .wacos-sym { color: var(--w-fg2); }
+  .w-item .nova-sym { width: 17px; height: 17px; color: var(--w-acc); }
+  html.nova-tahoe .w-item .nova-sym { color: var(--w-fg2); }
   .w-item .w-txt { overflow: hidden; text-overflow: ellipsis; }
   .w-lugar { height: 44px; }
   .w-lugar .w-bola { width: 28px; height: 28px; border-radius: 14px; background: #ff3b30; color: #fff; display: grid; place-items: center; flex: none; }
-  .w-lugar .w-bola .wacos-sym { color: #fff; width: 14px; height: 14px; }
+  .w-lugar .w-bola .nova-sym { color: #fff; width: 14px; height: 14px; }
   .w-lugar .w-sub { font-size: 11px; color: var(--w-fg2); overflow: hidden; text-overflow: ellipsis; }
   .w-link { margin: 4px 8px; color: var(--w-acc); cursor: default; font-size: 13px; }
   .w-vazio { margin: 2px 8px; color: var(--w-fg2); font-size: 12px; }
   .w-rodape { flex: none; padding: 10px 18px 14px; font-size: 11px; color: var(--w-fg2); cursor: default; }
   .w-rodape:hover { color: var(--w-fg); }
 
-  #wacos-mini { position: fixed; z-index: 30; top: 8px; left: ${C.luzes && !C.dir ? 84 : 10}px; display: none; -webkit-app-region: no-drag; }
-  html.wacos-sem-lateral #wacos-mini { display: block; }
-  #wacos-mini .w-botao { width: 36px; height: 36px; border-radius: 18px; color: var(--w-fg); }
-  #wacos-arrasto { position: fixed; z-index: 29; top: 0; left: 0; right: 60px; height: 44px; display: none; -webkit-app-region: drag; app-region: drag; }
-  html.wacos-sem-lateral #wacos-arrasto { display: ${C.luzes ? 'block' : 'none'}; }
+  #nova-mini { position: fixed; z-index: 30; top: 8px; left: ${C.luzes && !C.dir ? 84 : 10}px; display: none; -webkit-app-region: no-drag; }
+  html.nova-sem-lateral #nova-mini { display: block; }
+  #nova-mini .w-botao { width: 36px; height: 36px; border-radius: 18px; color: var(--w-fg); }
+  #nova-arrasto { position: fixed; z-index: 29; top: 0; left: 0; right: 60px; height: 44px; display: none; -webkit-app-region: drag; app-region: drag; }
+  html.nova-sem-lateral #nova-arrasto { display: ${C.luzes ? 'block' : 'none'}; }
 
-  #wacos-card { position: fixed; z-index: 1000; left: calc(var(--w-gap) + var(--w-side) + var(--w-card-gap)); top: var(--w-card-gap); bottom: var(--w-card-gap); width: 420px;
+  #nova-card { position: fixed; z-index: 1000; left: calc(var(--w-gap) + var(--w-side) + var(--w-card-gap)); top: var(--w-card-gap); bottom: var(--w-card-gap); width: 420px;
     border-radius: 18px; display: none; flex-direction: column; overflow: hidden; }
-  #wacos-card.w-aberto { display: flex; }
+  #nova-card.w-aberto { display: flex; }
   /* com a nossa lista aberta, o cartão do site sai de trás dela */
-  html.wacos-lista #shell-tray-card-container { visibility: hidden !important; }
-  #wacos-card h2 { font-size: 22px; font-weight: 700; margin: 18px 52px 10px 18px; }
-  #wacos-card .w-fechar { position: absolute; right: 16px; top: 16px; width: 30px; height: 30px; border-radius: 15px; background: var(--w-field); color: var(--w-fg); }
-  #wacos-card .w-fechar .wacos-sym { width: 12px; height: 12px; }
-  #wacos-card .w-rolagem { padding: 0 10px 14px; }
+  html.nova-lista #shell-tray-card-container { visibility: hidden !important; }
+  #nova-card h2 { font-size: 22px; font-weight: 700; margin: 18px 52px 10px 18px; }
+  #nova-card .w-fechar { position: absolute; right: 16px; top: 16px; width: 30px; height: 30px; border-radius: 15px; background: var(--w-field); color: var(--w-fg); }
+  #nova-card .w-fechar .nova-sym { width: 12px; height: 12px; }
+  #nova-card .w-rolagem { padding: 0 10px 14px; }
 
-  #wacos-acoes { position: absolute; z-index: 5; left: 50%; bottom: 14px; transform: translateX(-50%); display: none; gap: 4px; padding: 4px; border-radius: 22px; }
-  #wacos-acoes.w-aberto { display: flex; }
-  #wacos-acoes .w-botao { width: 38px; height: 34px; border-radius: 17px; color: var(--w-fg); }
-  #wacos-acoes .w-botao.w-ligado { color: var(--w-acc); }
+  #nova-acoes { position: absolute; z-index: 5; left: 50%; bottom: 14px; transform: translateX(-50%); display: none; gap: 4px; padding: 4px; border-radius: 22px; }
+  #nova-acoes.w-aberto { display: flex; }
+  #nova-acoes .w-botao { width: 38px; height: 34px; border-radius: 17px; color: var(--w-fg); }
+  #nova-acoes .w-botao.w-ligado { color: var(--w-acc); }
 
-  #wacos-tempo { position: fixed; z-index: 20; right: 10px; bottom: 10px; border-radius: 12px; padding: 6px 10px 5px; display: none; cursor: default; text-align: left; }
-  #wacos-tempo.w-aberto { display: block; }
-  #wacos-tempo .w-t { display: flex; align-items: center; gap: 5px; font-size: 17px; font-weight: 600; }
-  #wacos-tempo svg { width: 20px; height: 20px; }
-  #wacos-tempo .w-aqi { font-size: 10px; font-weight: 600; color: var(--w-fg2); display: flex; align-items: center; gap: 4px; }
-  #wacos-tempo .w-aqi i { width: 6px; height: 6px; border-radius: 3px; display: inline-block; }
+  #nova-tempo { position: fixed; z-index: 20; right: 10px; bottom: 10px; border-radius: 12px; padding: 6px 10px 5px; display: none; cursor: default; text-align: left; }
+  #nova-tempo.w-aberto { display: block; }
+  #nova-tempo .w-t { display: flex; align-items: center; gap: 5px; font-size: 17px; font-weight: 600; }
+  #nova-tempo svg { width: 20px; height: 20px; }
+  #nova-tempo .w-aqi { font-size: 10px; font-weight: 600; color: var(--w-fg2); display: flex; align-items: center; gap: 4px; }
+  #nova-tempo .w-aqi i { width: 6px; height: 6px; border-radius: 3px; display: inline-block; }
 
   /* sugestões enquanto digita: no lugar da lista da lateral (o cartão do site sai de vista) */
   #w-sugestoes { flex: 1; overflow: auto; padding: 0 10px 8px; display: none; }
-  html.wacos-sugerindo #w-sugestoes { display: block; }
-  html.wacos-sugerindo #wacos-side .w-rolagem { display: none; }
-  html.wacos-sugerindo #shell-tray-card-container { visibility: hidden !important; }
+  html.nova-sugerindo #w-sugestoes { display: block; }
+  html.nova-sugerindo #nova-side .w-rolagem { display: none; }
+  html.nova-sugerindo #shell-tray-card-container { visibility: hidden !important; }
   .w-sug { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border-radius: 8px; cursor: default; }
   .w-sug:hover, .w-sug.w-sel { background: var(--w-sel); }
   .w-ic { width: 28px; height: 28px; border-radius: 14px; flex: none; display: grid; place-items: center; overflow: hidden; background: var(--w-field); color: var(--w-fg2); }
   .w-ic img { width: 28px; height: 28px; display: block; }
-  .w-ic .wacos-sym { width: 13px; height: 13px; }
+  .w-ic .nova-sym { width: 13px; height: 13px; }
   .w-col { min-width: 0; flex: 1; }
   .w-t1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .w-t2 { font-size: 11px; color: var(--w-fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -169,27 +169,27 @@
   .w-lugar .w-bola img { width: 28px; height: 28px; border-radius: 14px; display: block; }
 
   /* a conta, no alto da coluna de botões (macOS 26/27) */
-  #wacos-conta { position: fixed; z-index: 20; top: 10px; right: ${C.luzes && C.dir ? 94 : 10}px; width: 36px; height: 36px; border-radius: 18px; border: 0; padding: 0;
+  #nova-conta { position: fixed; z-index: 20; top: 10px; right: ${C.luzes && C.dir ? 94 : 10}px; width: 36px; height: 36px; border-radius: 18px; border: 0; padding: 0;
     display: grid; place-items: center; color: var(--w-fg2); cursor: default; overflow: hidden; }
-  #wacos-conta .wacos-sym { width: 17px; height: 17px; }
-  #wacos-conta img { width: 30px; height: 30px; border-radius: 15px; object-fit: cover; display: block; }
-  #wacos-conta:hover { color: var(--w-fg); }
+  #nova-conta .nova-sym { width: 17px; height: 17px; }
+  #nova-conta img { width: 30px; height: 30px; border-radius: 15px; object-fit: cover; display: block; }
+  #nova-conta:hover { color: var(--w-fg); }
 
-  #wacos-perfil { position: fixed; z-index: 1002; top: 10px; right: ${C.luzes && C.dir ? 138 : 54}px; width: 256px; border-radius: 26px; padding: 22px 14px 14px;
+  #nova-perfil { position: fixed; z-index: 1002; top: 10px; right: ${C.luzes && C.dir ? 138 : 54}px; width: 256px; border-radius: 26px; padding: 22px 14px 14px;
     display: none; flex-direction: column; align-items: center; transform-origin: top right; }
-  #wacos-perfil.w-aberto { display: flex; animation: w-abre .18s cubic-bezier(.3,.7,.2,1); }
+  #nova-perfil.w-aberto { display: flex; animation: w-abre .18s cubic-bezier(.3,.7,.2,1); }
   @keyframes w-abre { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
-  #wacos-perfil .w-foto { width: 84px; height: 84px; border-radius: 42px; object-fit: cover; display: block; box-shadow: 0 0 0 .5px rgba(0,0,0,.2); }
-  #wacos-perfil .w-semfoto { width: 84px; height: 84px; border-radius: 42px; background: linear-gradient(180deg, #a9aab0, #85868c); color: #fff; display: grid; place-items: center; }
-  #wacos-perfil .w-semfoto .wacos-sym { width: 44px; height: 44px; }
-  #wacos-perfil .w-nome { margin-top: 12px; font-size: 19px; font-weight: 700; text-align: center; }
-  #wacos-perfil .w-mail { margin-top: 2px; font-size: 11px; color: var(--w-fg2); text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  #nova-perfil .w-foto { width: 84px; height: 84px; border-radius: 42px; object-fit: cover; display: block; box-shadow: 0 0 0 .5px rgba(0,0,0,.2); }
+  #nova-perfil .w-semfoto { width: 84px; height: 84px; border-radius: 42px; background: linear-gradient(180deg, #a9aab0, #85868c); color: #fff; display: grid; place-items: center; }
+  #nova-perfil .w-semfoto .nova-sym { width: 44px; height: 44px; }
+  #nova-perfil .w-nome { margin-top: 12px; font-size: 19px; font-weight: 700; text-align: center; }
+  #nova-perfil .w-mail { margin-top: 2px; font-size: 11px; color: var(--w-fg2); text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .w-grupo { width: 100%; margin-top: 20px; border-radius: 16px; background: var(--w-grupo); overflow: hidden; }
   .w-linha { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; cursor: default; position: relative; }
   .w-linha + .w-linha::before { content: ''; position: absolute; top: 0; left: 48px; right: 0; height: .5px; background: var(--w-grupo-linha); }
   .w-linha:hover { background: var(--w-hover); }
   .w-linha .w-ic2 { width: 26px; height: 26px; border-radius: 13px; display: grid; place-items: center; color: #fff; flex: none; }
-  .w-linha .w-ic2 .wacos-sym, .w-linha .w-ic2 svg { width: 14px; height: 14px; }
+  .w-linha .w-ic2 .nova-sym, .w-linha .w-ic2 svg { width: 14px; height: 14px; }
   .w-linha .w-txt { flex: 1; font-size: 13px; font-weight: 500; }
   .w-linha .w-seta { width: 9px; height: 13px; color: var(--w-fg2); }
 
@@ -207,14 +207,14 @@
   .w-sw.w-on { background: #34c759; }
   .w-sw.w-on::after { transform: translateX(16px); }
 
-  #wacos-menu { position: fixed; z-index: 1001; min-width: 150px; padding: 5px; border-radius: 10px; display: none; }
-  #wacos-menu.w-aberto { display: block; }
-  #wacos-menu div { padding: 4px 10px; border-radius: 5px; cursor: default; }
-  #wacos-menu div:hover { background: var(--w-acc); color: #fff; }
+  #nova-menu { position: fixed; z-index: 1001; min-width: 150px; padding: 5px; border-radius: 10px; display: none; }
+  #nova-menu.w-aberto { display: block; }
+  #nova-menu div { padding: 4px 10px; border-radius: 5px; cursor: default; }
+  #nova-menu div:hover { background: var(--w-acc); color: #fff; }
   `;
 
   // ------------------------------------------------------------------ dados (localStorage do perfil do app)
-  const CH = 'wacos-mapas';
+  const CH = 'nova-mapas';
   // modo foto (--foto): Recentes de exemplo (lugares famosos), nunca os da pessoa, e nada é gravado
   const EXEMPLO = { recentes: [
     { n: 'Apple Park', u: '/search?query=Apple%20Park', c: '#8e8e93' },
@@ -247,7 +247,7 @@
   const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
   // os arquivos do site têm pontos no nome (sidebar.left.svg), as classes têm hífens
   const symUrl = (n) => `url(${SYM}${n.replace(/-/g, '.')}.svg)`;
-  const sym = (n) => `<span class="wacos-sym" style="-webkit-mask-image:${symUrl(n)};mask-image:${symUrl(n)}"></span>`;
+  const sym = (n) => `<span class="nova-sym" style="-webkit-mask-image:${symUrl(n)};mask-image:${symUrl(n)}"></span>`;
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const q = (s) => document.querySelector(s);
   const espera = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -297,16 +297,16 @@
     }
     cartao.append(r);
     cartao.classList.add('w-aberto');
-    document.documentElement.classList.add('wacos-lista');
+    document.documentElement.classList.add('nova-lista');
   };
-  const fecharCartao = () => { if (cartao) cartao.classList.remove('w-aberto'); document.documentElement.classList.remove('wacos-lista'); };
+  const fecharCartao = () => { if (cartao) cartao.classList.remove('w-aberto'); document.documentElement.classList.remove('nova-lista'); };
   const clicar = (s) => { const b = q(s); if (b) b.click(); };
 
   const lateral = (on) => {
     const d = ler();
     d.lateral = on === undefined ? !d.lateral : on;
     gravar(d);
-    document.documentElement.classList.toggle('wacos-sem-lateral', !d.lateral);
+    document.documentElement.classList.toggle('nova-sem-lateral', !d.lateral);
     if (!d.lateral) fecharCartao();
   };
 
@@ -326,12 +326,12 @@
   // ------------------------------------------------------------------ sugestões enquanto digita
   // o texto vai para o campo (escondido) do site; a lista do autocompletar dele (ul.mw-search-list) aparece na lateral
   let sugAssin = '', sugSel = -1, sugTimer = 0, sugLista = null, arte = null;
-  const parar = () => { document.documentElement.classList.remove('wacos-sugerindo'); sugAssin = ''; sugSel = -1; };
+  const parar = () => { document.documentElement.classList.remove('nova-sugerindo'); sugAssin = ''; sugSel = -1; };
   const linhasDoSite = () => [...document.querySelectorAll('ul.mw-search-list li')];
   const digitar = async (t) => {
     if (!t) { parar(); return; }
     fecharCartao();
-    document.documentElement.classList.add('wacos-sugerindo');
+    document.documentElement.classList.add('nova-sugerindo');
     let i = q('form.mw-search-header input');
     if (!i) { clicar('.search-button'); await espera(300); i = q('form.mw-search-header input'); }
     if (!i) return;
@@ -339,7 +339,7 @@
     i.dispatchEvent(new Event('input', { bubbles: true }));
   };
   const desenharSugestoes = () => {
-    if (!sugLista || !document.documentElement.classList.contains('wacos-sugerindo')) return;
+    if (!sugLista || !document.documentElement.classList.contains('nova-sugerindo')) return;
     const lis = linhasDoSite();
     const assin = lis.map((li) => li.textContent).join('|');
     if (assin === sugAssin) return;
@@ -408,7 +408,7 @@
     const atual = m === 'hybrid' ? 1 : m === 'satellite' ? 2 : (() => { const ins = document.querySelectorAll('.mw-map-type-button input'); for (let i = 0; i < ins.length; i++) if (ins[i].checked) return i; return 0; })();
     const campo = el('div', 'w-campo', `<div class="w-rot">${esc(T('Tipo de Mapa', 'Map Type'))}</div>`);
     const seg = el('div', 'w-seg');
-    rotulos.forEach((n, i) => { const o = el('div', i === atual ? 'w-on' : '', esc(n)); o.onclick = () => { window.wacos.tipo(i); [...seg.children].forEach((x, k) => x.classList.toggle('w-on', k === i)); }; seg.append(o); });
+    rotulos.forEach((n, i) => { const o = el('div', i === atual ? 'w-on' : '', esc(n)); o.onclick = () => { window.nova.tipo(i); [...seg.children].forEach((x, k) => x.classList.toggle('w-on', k === i)); }; seg.append(o); });
     campo.append(seg); r.append(campo);
     const ch = el('div', 'w-campo');
     const linhaChave = (txt, on, fn) => { const l = el('div', 'w-chave', `<span>${esc(txt)}</span>`); const sw = el('div', 'w-sw' + (on ? ' w-on' : '')); sw.onclick = () => { sw.classList.toggle('w-on'); fn(sw.classList.contains('w-on')); }; l.append(sw); ch.append(l); };
@@ -419,17 +419,17 @@
     r.append(lim);
     cartao.append(r);
     cartao.classList.add('w-aberto');
-    document.documentElement.classList.add('wacos-lista');
+    document.documentElement.classList.add('nova-lista');
   };
 
   const montar = () => {
-    if (!document.body || document.getElementById('wacos-side')) return;
-    const st = el('style'); st.id = 'wacos-css'; st.textContent = css; (document.head || document.documentElement).append(st);
+    if (!document.body || document.getElementById('nova-side')) return;
+    const st = el('style'); st.id = 'nova-css'; st.textContent = css; (document.head || document.documentElement).append(st);
     const html = document.documentElement;
-    html.classList.add('wacos-' + C.modo);
-    if (!ler().lateral) html.classList.add('wacos-sem-lateral');
+    html.classList.add('nova-' + C.modo);
+    if (!ler().lateral) html.classList.add('nova-sem-lateral');
 
-    lado = el('div', 'wacos-vidro'); lado.id = 'wacos-side';
+    lado = el('div', 'nova-vidro'); lado.id = 'nova-side';
     const topo = el('div', 'w-topo');
     const bt = el('button', 'w-botao w-redondo', sym('sidebar-left')); bt.title = T('Ocultar Barra Lateral', 'Hide Sidebar'); bt.onclick = () => lateral(false);
     topo.append(bt);
@@ -454,18 +454,18 @@
     rod.onclick = () => { const r = rod.getBoundingClientRect(); abrirMenu(r.left + 18, r.top); };
     lado.append(topo, busca, sugLista, rolagem, rod);
 
-    const mini = el('div', 'wacos-liquido'); mini.id = 'wacos-mini'; mini.style.borderRadius = '18px';
+    const mini = el('div', 'nova-liquido'); mini.id = 'nova-mini'; mini.style.borderRadius = '18px';
     const bm = el('button', 'w-botao', sym('sidebar-left')); bm.title = T('Mostrar Barra Lateral', 'Show Sidebar'); bm.onclick = () => lateral(true);
     mini.append(bm);
-    const arr = el('div'); arr.id = 'wacos-arrasto';
+    const arr = el('div'); arr.id = 'nova-arrasto';
 
-    cartao = el('div', 'wacos-vidro'); cartao.id = 'wacos-card';
-    tempo = el('div', 'wacos-liquido'); tempo.id = 'wacos-tempo';
-    menu = el('div', 'wacos-vidro'); menu.id = 'wacos-menu';
+    cartao = el('div', 'nova-vidro'); cartao.id = 'nova-card';
+    tempo = el('div', 'nova-liquido'); tempo.id = 'nova-tempo';
+    menu = el('div', 'nova-vidro'); menu.id = 'nova-menu';
     document.addEventListener('mousedown', (e) => { if (!menu.contains(e.target)) menu.classList.remove('w-aberto'); }, true);
     const foto = C.conta && C.conta.foto;
-    const conta = el('button', 'wacos-liquido', foto ? `<img src="${esc(foto)}" alt="">` : sym('person-fill')); conta.id = 'wacos-conta'; conta.title = T('Conta', 'Account');
-    perfil = el('div', 'wacos-liquido'); perfil.id = 'wacos-perfil';
+    const conta = el('button', 'nova-liquido', foto ? `<img src="${esc(foto)}" alt="">` : sym('person-fill')); conta.id = 'nova-conta'; conta.title = T('Conta', 'Account');
+    perfil = el('div', 'nova-liquido'); perfil.id = 'nova-perfil';
     conta.onclick = (e) => { e.stopPropagation(); perfil.classList.contains('w-aberto') ? perfil.classList.remove('w-aberto') : abrirPerfil(); };
     document.addEventListener('mousedown', (e) => { if (!perfil.contains(e.target) && !conta.contains(e.target)) perfil.classList.remove('w-aberto'); }, true);
     document.body.append(arr, lado, mini, cartao, tempo, conta, perfil, menu);
@@ -498,7 +498,7 @@
     const card = cards[cards.length - 1];
     if (!p || !card) { if (acoes) acoes.classList.remove('w-aberto'); return; }
     if (!acoes || !card.contains(acoes)) {
-      acoes = el('div', 'wacos-liquido'); acoes.id = 'wacos-acoes';
+      acoes = el('div', 'nova-liquido'); acoes.id = 'nova-acoes';
       const b = (n, k, titulo) => { const x = el('button', 'w-botao', sym(n)); x.dataset.k = k; x.title = titulo; acoes.append(x); return x; };
       b('pin', 'fixados', T('Fixar', 'Pin'));
       b('star', 'salvos', T('Salvar', 'Save'));
@@ -524,7 +524,7 @@
       const on = d[k].some((v) => v.n === p.n);
       x.classList.toggle('w-ligado', on);
       const u = symUrl(k === 'fixados' ? 'pin' : (on ? 'star-fill' : 'star'));
-      const m = x.querySelector('.wacos-sym'); m.style.webkitMaskImage = u; m.style.maskImage = u;
+      const m = x.querySelector('.nova-sym'); m.style.webkitMaskImage = u; m.style.maskImage = u;
     }
   };
 
@@ -624,7 +624,7 @@
   };
 
   // ------------------------------------------------------------------ o que o app chama
-  window.wacos = {
+  window.nova = {
     lateral: () => lateral(),
     focoBusca() { lateral(true); const i = busca && busca.querySelector('input'); if (i) { i.focus(); i.select(); } },
     buscar,

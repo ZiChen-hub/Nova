@@ -259,7 +259,7 @@
 { L"O Windows aprende as suas palavras para sugerir e reconhecer melhor o que você digita e escreve à mão", L"Windows가 사용자의 단어를 학습하여 입력하거나 손으로 쓴 내용을 더 잘 제안하고 인식합니다" },
 { L"Pesquisa e Fala", L"검색 및 음성" },
 { L" (principal)", L" (주 모니터)" },
-{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitLab do Nova.", L"아직 테스트 중인 기능입니다. 바뀌거나 문제가 있을 수 있습니다. 켜서 사용해 보고 Nova GitLab에서 의견을 알려 주세요." },
+{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitHub do Nova.", L"아직 테스트 중인 기능입니다. 바뀌거나 문제가 있을 수 있습니다. 켜서 사용해 보고 Nova GitHub에서 의견을 알려 주세요." },
 { L"Som de alerta", L"경고음" },
 { L"Volume de alerta", L"경고음 음량" },
 { L"Tocar som ao ligar", L"시동 시 사운드 재생" },

@@ -259,7 +259,7 @@
 { L"O Windows aprende as suas palavras para sugerir e reconhecer melhor o que você digita e escreve à mão", L"Windows uczy się Twoich słów, by lepiej podpowiadać i rozpoznawać to, co piszesz na klawiaturze i odręcznie" },
 { L"Pesquisa e Fala", L"Wyszukiwanie i mowa" },
 { L" (principal)", L" (główny)" },
-{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitLab do Nova.", L"Funkcje, które są jeszcze testowane. Mogą się zmienić lub mieć błędy: włącz je, aby wypróbować, i podziel się opinią na GitLabie Nova." },
+{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitHub do Nova.", L"Funkcje, które są jeszcze testowane. Mogą się zmienić lub mieć błędy: włącz je, aby wypróbować, i podziel się opinią na GitHubie Nova." },
 { L"Som de alerta", L"Dźwięk ostrzeżenia" },
 { L"Volume de alerta", L"Głośność ostrzeżeń" },
 { L"Tocar som ao ligar", L"Odtwarzaj dźwięk podczas uruchamiania" },

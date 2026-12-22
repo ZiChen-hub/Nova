@@ -881,8 +881,8 @@ pub fn atualizacao() -> Page {
     let (a, b) = set_toggle("avisar_atualizacao", "1");
     let (a2, b2) = set_toggle("atualizacao_automatica", "0");
     p.groups.push(g0(vec![
-        toggle("Avisar quando houver atualização", a, b, "O Nova confere o GitLab ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova."),
-        toggle("Instalar atualizações automaticamente", a2, b2, "Quando sai uma versão nova no GitLab, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar."),
+        toggle("Avisar quando houver atualização", a, b, "O Nova confere o GitHub ao entrar e a cada 6 horas e mostra uma notificação quando sai uma versão nova."),
+        toggle("Instalar atualizações automaticamente", a2, b2, "Quando sai uma versão nova no GitHub, o Nova baixa e instala sozinho, mantendo seus ajustes. Ele fecha e abre de novo para aplicar."),
     ]));
     if tem && !u.faltam.is_empty() {
         let mut ch: Vec<Row> = u.faltam.iter().take(15).map(|f| note(&format!("• {f}"))).collect();

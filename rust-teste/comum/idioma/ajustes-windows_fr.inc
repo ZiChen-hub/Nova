@@ -259,7 +259,7 @@
 { L"O Windows aprende as suas palavras para sugerir e reconhecer melhor o que você digita e escreve à mão", L"Windows apprend vos mots pour mieux suggérer et reconnaître ce que vous tapez et écrivez à la main" },
 { L"Pesquisa e Fala", L"Recherche et voix" },
 { L" (principal)", L" (principal)" },
-{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitLab do Nova.", L"Fonctionnalités encore en test. Elles peuvent changer ou présenter des bugs : activez-les pour les essayer et donnez votre avis sur le GitLab de Nova." },
+{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitHub do Nova.", L"Fonctionnalités encore en test. Elles peuvent changer ou présenter des bugs : activez-les pour les essayer et donnez votre avis sur le GitHub de Nova." },
 { L"Som de alerta", L"Son d'alerte" },
 { L"Volume de alerta", L"Volume des alertes" },
 { L"Tocar som ao ligar", L"Émettre un son au démarrage" },

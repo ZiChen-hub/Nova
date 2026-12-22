@@ -255,7 +255,7 @@
 { L"O Windows aprende as suas palavras para sugerir e reconhecer melhor o que você digita e escreve à mão", L"Windows sa učí vaše slová, aby lepšie navrhoval a rozpoznával, čo píšete" },
 { L"Pesquisa e Fala", L"Vyhľadávanie a reč" },
 { L" (principal)", L" (hlavný)" },
-{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitLab do Nova.", L"Funkcie, ktoré sa ešte testujú. Môžu sa zmeniť alebo mať chyby: zapnite ich, vyskúšajte a napíšte nám svoj názor na GitLabe Nova." },
+{ L"Recursos que ainda estão em teste. Podem mudar ou ter falhas: ligue para experimentar e conte o que achou no GitHub do Nova.", L"Funkcie, ktoré sa ešte testujú. Môžu sa zmeniť alebo mať chyby: zapnite ich, vyskúšajte a napíšte nám svoj názor na GitHube Nova." },
 { L"Som de alerta", L"Zvuk upozornenia" },
 { L"Volume de alerta", L"Hlasitosť upozornení" },
 { L"Tocar som ao ligar", L"Prehrať zvuk pri spustení" },

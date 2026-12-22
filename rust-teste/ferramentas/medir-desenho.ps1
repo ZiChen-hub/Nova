@@ -1,7 +1,7 @@
 # Custo de desenhar cada painel do Shell, pelo modo foto (sem janela, sem tocar no Shell que está rodando):
 # NovaShell --foto=<png> --painel=<p> --medir=N desenha a cena mais N vezes e grava min/mediana/p95 em <png>.medir.txt.
 # O modo foto desenha no D2D por software: os números servem para comparar antes e depois, não são o tempo da GPU.
-# Os processos sobem pelo WMI (Win32_Process.Create), como pede o BRIEFING.
+# Os processos sobem pelo WMI (Win32_Process.Create).
 param(
     [Parameter(Mandatory)] [string]$Exe,
     [string]$Saida = "$env:TEMP\nova-medir",
