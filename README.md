@@ -48,6 +48,17 @@ Nova 是基于 WacOS 源码的个人自用、非商业修改版，把 Windows 11
 
 每次发版保持三处一致：Git tag `vX.Y`、Release 资产名 `Nova-vX.Y.zip`、包内 `bin\versao.txt` 第一行为 `vX.Y`。
 
+## 语音助理与电脑操控（Jarvis / Stormrider，可选）
+
+在 **系统设置 > Apple 智能与 Siri** 选好服务商/模型后，开启 **灵动岛 > 助理** 并在其中打开 **模式代理** 与 **模式代理与 API 服务**，即可让语音助理（Win+J）执行 PowerShell 和文档/文件操作。  
+如需像真人一样看屏幕、点击和输入任意 Windows 应用，可额外安装开源电脑操控引擎 **Stormrider**（需 Python 3.10+）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\instalar-stormrider.ps1
+```
+
+它会安装到 `%LOCALAPPDATA%\Nova\stormrider`（独立虚拟环境），安装后 NovaShell 会自动向 Agent 提供 `pc_state / pc_tree / pc_read / pc_find / pc_act / pc_do / pc_control` 工具。移动鼠标或连按两次 `Esc` 可随时中断；发送消息、删除、付款等风险操作需要在 Stormrider 状态条中确认。
+
 ## 源码结构
 
 - `rust-teste/` — Rust 工作区：`shell/`（桌面主程序 NovaShell）、`comum/`（公共库与多语言资源）、`apps/`（Finder、系统设置、Safari 等内置应用）、`janelas/`（第三方窗口标题栏注入 DLL）、`gancho/`、`dialogo/`、`barra/`、`recursos/`、`ferramentas/`
