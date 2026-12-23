@@ -97,6 +97,8 @@ const TM_PALAVRA: usize = 146;
 /// a pessoa falou por cima da resposta (voz::vigia_interrupcao): a Ilha já se calou e a gravação segue
 const WM_IL_INTERROMPE: u32 = WM_APP + 31;
 static SEM_OUVIR: AtomicBool = AtomicBool::new(false);
+/// desde quando o ponteiro parado em cima segura a resposta à vista (0 = não está segurando)
+static IAFIM_ESPERA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// a ligação acaba quando a resposta que está tocando terminar (o "Até mais!" ou a confirmação do @end)
 static LIGA_FIM: AtomicBool = AtomicBool::new(false);
 /// encerrar a conversa contínua / a ligação (pedido da pessoa ou o @end da IA): a resposta atual ainda é falada
@@ -3348,6 +3350,7 @@ fn ia_palavra_liga() {
 }
 fn ia_fecha() {
     let a = ia();
+    IAFIM_ESPERA.store(0, Ordering::Relaxed);
     let estava = a.fase != IaFase::Nada || a.digitando;
     if a.digitando {
         escrita_fim();
@@ -3434,6 +3437,7 @@ fn ia_comeca() {
     crate::voz::calar();
     crate::voz::palavra_parar(); // o nome não é ouvido enquanto conversa (nem na voz da própria resposta)
     a.pal_atual.clear();
+    IAFIM_ESPERA.store(0, Ordering::Relaxed);
     media_start(); // os comandos de música precisam da sessão de mídia, mesmo com a ilha desligada
     a.fase = IaFase::Ouvindo;
     a.fase_at = anim::now();
@@ -9857,8 +9861,20 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                         cont_ouvir(); // sem voz, depois do tempo de ler
                     } else if ia().fase == IaFase::Resposta {
                         if st.hover_in {
-                            SetTimer(h, TM_IAFIM, 1500, None); // o ponteiro em cima segura
+                            // o ponteiro em cima segura a resposta à vista, mas não para sempre: depois de 30 s fecha
+                            let agora_ = unsafe { GetTickCount64() };
+                            let desde = IAFIM_ESPERA.load(Ordering::Relaxed);
+                            if desde == 0 {
+                                IAFIM_ESPERA.store(agora_.max(1), Ordering::Relaxed);
+                                SetTimer(h, TM_IAFIM, 1500, None);
+                            } else if agora_.saturating_sub(desde) < 30_000 {
+                                SetTimer(h, TM_IAFIM, 1500, None);
+                            } else {
+                                IAFIM_ESPERA.store(0, Ordering::Relaxed);
+                                ia_fecha();
+                            }
                         } else {
+                            IAFIM_ESPERA.store(0, Ordering::Relaxed);
                             ia_fecha();
                         }
                     }

@@ -347,6 +347,8 @@ fn px_char(c: u32) {
             escrita_fim();
             if !q.is_empty() {
                 ia_escreve(q);
+            } else if ia().fase == IaFase::Nada {
+                update(); // Enter sem nada escrito: recolhe a barra (antes ficava uma ilha vazia à mostra)
             }
         }
         27 => {
