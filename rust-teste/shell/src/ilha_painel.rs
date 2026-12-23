@@ -706,13 +706,25 @@ unsafe fn px_conversa(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: Re
             dc.PopLayer();
         }
         dc.SetTransform(&old);
-        // clicar copia a mensagem
-        if p.copiado_i == *i as i32 && now - p.copiado_at < 1300.0 {
-            let cx = if *eu { r.left - 6.0 } else { r.right + 6.0 };
-            let q = if *eu { rf(cx - 80.0, r.top, cx, r.top + 18.0) } else { rf(cx, r.top, cx + 80.0, r.top + 18.0) };
+        // clicar copia a mensagem (a bolha toda) e o botão ao lado também; a resposta do assistente ganha o botão de copiar
+        let copiou = p.copiado_i == *i as i32 && now - p.copiado_at < 1400.0;
+        if copiou {
+            let q = if *eu { rf(r.left - 86.0, r.top, r.left - 6.0, r.top + 18.0) } else { rf(r.right + 32.0, r.top, (r.right + 112.0).min(area.right - 2.0), r.top + 18.0) };
             text(dc, br, &tr("Copiado"), if *eu { &f.small_r } else { &f.small }, q, GREEN);
         }
         add_hit(HitId::ChatMsg, r, *i as i32);
+        if !*eu {
+            // o botão de copiar a resposta (círculo pequeno acima da direita do balão; sempre à vista, acende no hover)
+            let cb = rf(r.right + 4.0, r.top + 2.0, r.right + 26.0, r.top + 24.0);
+            let hov = hover(HitId::ChatCopiar, *i as i32);
+            let qc = hq(HitId::ChatCopiar, *i as i32);
+            if copiou || hov || qc > 0.05 {
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, if copiou { 0.16 } else { 0.06 + 0.12 * qc.min(1.0) })));
+                dc.FillEllipse(&ell(pt((cb.left + cb.right) / 2.0, (cb.top + cb.bottom) / 2.0), 10.5, 10.5), br);
+            }
+            sym(dc, br, if copiou { "checkmark" } else { "doc.on.doc" }, around((cb.left + cb.right) / 2.0, (cb.top + cb.bottom) / 2.0, 11.0, 10.0), if copiou { GREEN } else if hov { WHITE } else { col(1.0, 1.0, 1.0, 0.42) });
+            add_hit(HitId::ChatCopiar, rf(cb.left - 4.0, cb.top - 2.0, cb.right + 4.0, cb.bottom + 2.0), *i as i32);
+        }
         if !links.is_empty() {
             cartoes_fontes(dc, br, r.left, r.bottom + 6.0, (direita - r.left - 36.0).max(200.0), links, *i);
         }

@@ -50,6 +50,12 @@ pub struct Dados {
     pub habitos: Vec<Habito>,
     pub memoria: Vec<String>,
     pub rotinas: Vec<Rotina>,
+    /// apps e pedidos que a pessoa mais usa (aprendido sozinho: nome, vezes)
+    pub uso: Vec<(String, i32)>,
+    /// quantas conversas já terminaram (para a reflexão de tempos em tempos)
+    pub turnos: i32,
+    /// como a pessoa prefere ser chamada (aprendido de "me chame de..." / "my name is...")
+    pub apelido: String,
     /// os pontos do mascote (nível)
     pub xp: i32,
 }
@@ -197,11 +203,28 @@ fn carrega(d: &mut Dados) {
             ("H", n) if n >= 2 => d.habitos.push(Habito { nome: c[1].into(), dias: c.get(2).map(|x| x.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default() }),
             ("M", n) if n >= 2 => d.memoria.push(c[1].into()),
             ("R", n) if n >= 3 => d.rotinas.push(Rotina { gatilho: c[1].into(), acao: c[2].into() }),
+            ("U", n) if n >= 3 => {
+                let vezes = c[1].trim().parse::<i32>().unwrap_or(1).max(1);
+                let chave = c[2].trim().to_string();
+                if !chave.is_empty() {
+                    d.uso.push((chave, vezes));
+                }
+            }
+            ("S", n) if n >= 2 => d.turnos = c[1].trim().parse().unwrap_or(0),
+            ("N", n) if n >= 2 => d.apelido = c[1].trim().to_string(),
             ("X", n) if n >= 2 => d.xp = c[1].trim().parse().unwrap_or(0),
             _ => {}
         }
     }
-    log!("assistente: {} tarefas, {} lembretes, {} hábitos, {} na memória, {} rotinas", d.tarefas.len(), d.lembretes.len(), d.habitos.len(), d.memoria.len(), d.rotinas.len());
+    log!(
+        "assistente: {} tarefas, {} lembretes, {} hábitos, {} na memória, {} rotinas, {} usos",
+        d.tarefas.len(),
+        d.lembretes.len(),
+        d.habitos.len(),
+        d.memoria.len(),
+        d.rotinas.len(),
+        d.uso.len()
+    );
 }
 
 pub fn salva() {
@@ -224,6 +247,15 @@ pub fn salva() {
     }
     for x in &d.rotinas {
         t += &format!("R\t{}\t{}\n", limpo(&x.gatilho), limpo(&x.acao));
+    }
+    for (k, n) in &d.uso {
+        t += &format!("U\t{}\t{}\n", n, limpo(k));
+    }
+    if d.turnos > 0 {
+        t += &format!("S\t{}\n", d.turnos);
+    }
+    if !d.apelido.is_empty() {
+        t += &format!("N\t{}\n", limpo(&d.apelido));
     }
     if d.xp > 0 {
         t += &format!("X\t{}\n", d.xp);
@@ -256,11 +288,30 @@ pub fn contexto() -> String {
         s += &format!("\nThe user's first name: {nome}.");
     }
     s += &agenda();
-    if !d.memoria.is_empty() {
+    // as instruções e fatos guardados à mão (@remember) e o que foi aprendido sozinho pelas conversas (marca [auto])
+    let (aprendidos, guardados): (Vec<&String>, Vec<&String>) = d.memoria.iter().partition(|m| m.starts_with("[auto] "));
+    if !guardados.is_empty() {
         // GitLab #5: instruções guardadas ("sempre responda em turco") eram lidas como fatos e esquecidas
         s += "\nThings the user asked you to remember (facts about them, and standing instructions: follow every instruction in this list in all your answers):";
-        for m in &d.memoria {
+        for m in &guardados {
             s += &format!("\n- {m}");
+        }
+    }
+    if !aprendidos.is_empty() {
+        s += "\nLearned over time about the user from past conversations (preferences, habits and style — adapt to them naturally in every reply; never recite this list and never say you read notes):";
+        for m in aprendidos.iter().take(60) {
+            s += &format!("\n- {}", m.trim_start_matches("[auto] "));
+        }
+    }
+    if !d.uso.is_empty() {
+        let mut v: Vec<(String, i32)> = d.uso.clone();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        let top: Vec<(String, i32)> = v.into_iter().filter(|x| x.1 >= 2).take(8).collect();
+        if !top.is_empty() {
+            s += "\nApps and requests this user uses most often (learned from past use; helpful to anticipate habits, but never assume they always want the same):";
+            for (k, n) in top {
+                s += &format!("\n- {k} ({n}x)");
+            }
         }
     }
     if !d.rotinas.is_empty() {
@@ -294,6 +345,274 @@ pub fn contexto() -> String {
         }
     }
     s
+}
+
+// ---- aprender sozinho com o uso: preferências ditas na conversa, apelido, apps/pedidos frequentes e uma reflexão
+// periódica do modelo (estilo MiniSkydive / memory reflection): no máximo 2 fatos duráveis a cada 4 conversas
+
+pub const MARCA_AUTO: &str = "[auto] ";
+
+fn mem_norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+fn ja_na_memoria(d: &Dados, texto: &str) -> bool {
+    let n = mem_norm(texto);
+    if n.chars().count() < 4 {
+        return true;
+    }
+    d.memoria.iter().any(|m| {
+        let k = mem_norm(m.trim_start_matches(MARCA_AUTO));
+        if k.is_empty() {
+            return false;
+        }
+        k == n || (k.chars().count() >= 6 && n.contains(&k)) || (n.chars().count() >= 6 && k.contains(&n))
+    })
+}
+
+fn lembra_auto_em(d: &mut Dados, texto: &str) -> bool {
+    let mut t = limpo(texto);
+    if t.chars().count() > 180 {
+        t = t.chars().take(180).collect::<String>() + "…";
+    }
+    if t.chars().count() < 5 || ja_na_memoria(d, &t) {
+        return false;
+    }
+    d.memoria.push(format!("{MARCA_AUTO}{t}"));
+    // limita os aprendidos sozinho (os guardados à mão ficam)
+    let mut auto = d.memoria.iter().filter(|m| m.starts_with(MARCA_AUTO)).count();
+    if auto > 80 {
+        let mut remover = auto - 80;
+        d.memoria.retain(|m| {
+            if remover > 0 && m.starts_with(MARCA_AUTO) {
+                remover -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let _ = &mut auto;
+    true
+}
+
+/// guarda um fato aprendido sozinho (para outros módulos, ex.: reflexão) e grava
+pub fn lembra_auto(texto: &str) -> bool {
+    let d = dados();
+    if lembra_auto_em(d, texto) {
+        salva();
+        true
+    } else {
+        false
+    }
+}
+
+/// registra um app/site/pedido usado (para o Jarvis conhecer os hábitos); grava no assistente.bin
+pub fn registra_uso(chave: &str) {
+    let c = limpo(chave);
+    if c.chars().count() < 2 || c.chars().count() > 60 {
+        return;
+    }
+    let d = dados();
+    let low = minusculo(&c);
+    if let Some((_, n)) = d.uso.iter_mut().find(|(k, _)| minusculo(k) == low) {
+        *n = n.saturating_add(1);
+    } else {
+        d.uso.push((c, 1));
+    }
+    if d.uso.len() > 100 {
+        d.uso.sort_by(|a, b| b.1.cmp(&a.1));
+        d.uso.truncate(100);
+    }
+    salva();
+}
+
+/// tira um apelido de frases como "me chame de Bia", "叫我小明", "call me Alex", "my name is Sam"
+fn extrai_apelido(raw: &str) -> Option<String> {
+    let low = minusculo(raw);
+    let gatilhos = ["me chame de ", "me chame de", "pode me chamar de ", "pode me chamar de", "meu nome e ", "meu nome e", "call me ", "my name is ", "you can call me ", "叫我", "我的名字是", "我叫"];
+    for g in gatilhos {
+        if let Some(pos) = low.find(g) {
+            // o índice em bytes do texto minúsculo pode diferir se a pessoa usou maiúsculas acentuadas; pega pelo
+            // tamanho em caracteres (os gatilhos não têm acento e o minusculo não muda o tamanho em chars)
+            let ci = low[..pos].chars().count();
+            let resto: String = raw.chars().skip(ci + g.chars().count()).collect();
+            let nome: String = resto
+                .trim_start_matches(|c: char| c == ' ' || c == '"' || c == '\'' || c == '“' || c == '「' || c == '「')
+                .chars()
+                .take_while(|c| !matches!(c, '。' | '！' | '!' | '？' | '?' | '，' | ',' | '；' | ';' | '\n' | '\r') && !c.is_whitespace())
+                .take(16)
+                .collect();
+            let mut limpo_nome = nome.trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '。' | '"' | '\'' | '”' | '」' | '）' | ')')).to_string();
+            loop {
+                let antes = limpo_nome.clone();
+                for s in ["就可以了", "就行了", "一下", "就行", "就好", "可以", "好了", "得了", "起床", "醒", "吃饭", "吧", "啊", "哦", "呀", "啦", "哈", "嘛"] {
+                    if limpo_nome.ends_with(s) && limpo_nome.chars().count() > s.chars().count() {
+                        let keep = limpo_nome.len() - s.len();
+                        limpo_nome.truncate(keep);
+                    }
+                }
+                if limpo_nome == antes {
+                    break;
+                }
+            }
+            if limpo_nome.chars().count() >= 1 && limpo_nome.chars().count() <= 12 && !limpo_nome.contains(['?', '？', '吗', 'な']) {
+                let baixo = minusculo(&limpo_nome);
+                if !["o que", "que", "quem", "como", "onde", "porque", "isso", "ele", "ela", "voce", "帮我", "我去", "你", "他", "她"].iter().any(|x| baixo == *x) {
+                    return Some(limpo_nome);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// preferências e instruções estáveis ditas em linguagem natural (não perguntas): o que ele gosta/odeia, hábitos,
+/// jeito de responder, formato, idioma, tratamento
+fn extrai_preferencias(raw: &str) -> Vec<String> {
+    let low = minusculo(raw);
+    if low.contains('?') || low.contains('？') || low.contains("什么") || low.contains("什麼") || low.contains("吗") {
+        return Vec::new(); // pergunta não é preferência
+    }
+    const MARCADORES: &[&str] = &[
+        "我喜欢", "我最喜欢", "我不喜欢", "我不太喜欢", "我讨厌", "我习惯", "我通常", "我一般", "我每天", "我经常", "我常用", "我偏好", "我更愿意", "我更喜欢",
+        "以后请", "以后都", "以后别", "以后不要", "以后每次", "以后别再用", "以后再", "别再", "每次都要", "每次不要", "回答简短", "简短一点", "说短一点", "短一点", "详细一点", "说详细", "别啰嗦", "不要啰嗦",
+        "少说废话", "不要用表情", "别用表情", "不要用emoji", "别用emoji", "不要用符号", "用中文回答", "用英文回答", "说中文", "说英文", "请用中文", "请用英文",
+        "i like", "i love", "i prefer", "i usually", "i always", "i often", "i hate", "i don't like", "i dont like", "i'm used to", "from now on", "always answer", "always reply",
+        "keep answers short", "keep it short", "be brief", "short answers", "no emojis", "don't use markdown", "dont use markdown", "answer in chinese", "answer in english",
+        "eu gosto", "eu prefiro", "eu nao gosto", "eu odeio", "eu costumo", "sempre responda", "a partir de agora", "respostas curtas", "sem emoji", "sem emojis",
+        "记住我", "请记住我", "me lembra que eu", "lembre que eu", "remember that i",
+    ];
+    if !MARCADORES.iter().any(|m| low.contains(m)) {
+        return Vec::new();
+    }
+    let mut frase = limpo(raw);
+    // pega só a frase com o marcador até a pontuação final; limita o tamanho
+    if frase.chars().count() > 180 {
+        frase = frase.chars().take(180).collect::<String>() + "…";
+    }
+    if frase.chars().count() >= 5 {
+        vec![frase]
+    } else {
+        Vec::new()
+    }
+}
+
+fn aprende_heuristica(d: &mut Dados, usuario: &str) -> bool {
+    let mut mudou = false;
+    let raw = limpo(usuario);
+    if raw.is_empty() || raw.starts_with('@') {
+        return false;
+    }
+    if let Some(ap) = extrai_apelido(&raw) {
+        if d.apelido != ap {
+            d.apelido = ap;
+            mudou = true;
+        }
+    }
+    for p in extrai_preferencias(&raw) {
+        if lembra_auto_em(d, &p) {
+            mudou = true;
+        }
+    }
+    mudou
+}
+
+/// aplica itens vindos da reflexão (thread da interface): devolve quantos entraram
+pub fn aplica_reflexao(itens: Vec<String>) -> usize {
+    let d = dados();
+    let mut n = 0;
+    for it in itens {
+        let t = limpo(&it);
+        if t.chars().count() < 6 || t.contains("[auto]") {
+            continue;
+        }
+        if lembra_auto_em(d, &t) {
+            n += 1;
+        }
+    }
+    if n > 0 {
+        salva();
+    }
+    n
+}
+
+static REFLETOR_RODANDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// reflexão de tempos em tempos: noutra thread, pede ao modelo para extrair até 2 fatos/preferências duráveis das
+/// últimas trocas; se falhar (sem internet, sem chave) fica quieto e tenta de novo mais à frente
+fn inicia_reflexao(usuario: String, resposta: String, lembrancas: Vec<String>) {
+    if REFLETOR_RODANDO.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let sistema = "You maintain the long-term memory of Jarvis, a personal desktop assistant (like JARVIS from Iron Man). Read the latest exchange between the user and the assistant. Extract at most 2 NEW, durable facts about the USER that would help the assistant know them better in future conversations: stable preferences (tone, length, language, format, how they want to be addressed), likes/dislikes, habits/routines, work or study context, tools and apps they often use, important people/places/goals. Only facts stated or clearly implied about the user; ignore one-off tasks, temporary states, questions, general knowledge, the assistant's own words and anything already remembered. Never store passwords, API keys, emails, phone numbers, addresses or other secrets. Write each item in the user's language, short and self-contained (max 25 words), one per line, without bullets or numbering. If nothing durable, reply exactly NONE.";
+    let ja = if lembrancas.is_empty() {
+        "(nothing yet)".to_string()
+    } else {
+        lembrancas.iter().take(40).map(|m| format!("- {}", m.trim_start_matches("[auto] ") )).collect::<Vec<_>>().join("\n")
+    };
+    let pergunta = format!("Already remembered:\n{ja}\n\nLatest exchange:\nUser: {}\nAssistant: {}", usuario.chars().take(1200).collect::<String>(), resposta.chars().take(1500).collect::<String>());
+    std::thread::spawn(move || {
+        let (txt, erro) = crate::siri::refletir(&sistema, &pergunta);
+        let mut itens: Vec<String> = Vec::new();
+        if !erro {
+            for l in txt.lines() {
+                let l = l.trim();
+                if l.is_empty() || ["none", "nada", "无", "没有", "(nothing)", "nenhum"].contains(&minusculo(l).as_str()) {
+                    continue;
+                }
+                let mut t = l.trim_start_matches(|c: char| matches!(c, '-' | '*' | '•' | '·' | '–' | ' ')).to_string();
+                let sem_num = t.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ')' | '、' | ':')).trim_start().to_string();
+                if sem_num.chars().count() + 2 < t.chars().count() {
+                    t = sem_num;
+                }
+                let t = limpo(&t);
+                if t.chars().count() >= 6 && t.chars().count() <= 200 && !t.contains("[auto]") {
+                    itens.push(t);
+                }
+                if itens.len() >= 2 {
+                    break;
+                }
+            }
+        } else {
+            log!("aprendizado: reflexão falhou (serviço indisponível); tenta depois");
+        }
+        if !itens.is_empty() {
+            log!("aprendizado: reflexão achou {} item(ns)", itens.len());
+            crate::shell::na_interface(Box::new(move || {
+                let n = aplica_reflexao(itens);
+                if n > 0 {
+                    log!("aprendizado: {} novo(s) guardado(s)", n);
+                }
+            }));
+        }
+        REFLETOR_RODANDO.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// chamar depois de cada resposta bem-sucedida (Jarvis ou Siri): aprende preferências na hora, registra o turno e de
+/// vez em quando pede uma reflexão ao modelo
+pub fn turno_concluido(usuario: &str, resposta: &str) {
+    let usuario = limpo(usuario);
+    let resposta = limpo(resposta);
+    if usuario.is_empty() {
+        return;
+    }
+    let d = dados();
+    d.turnos = d.turnos.saturating_add(1);
+    let turno = d.turnos;
+    let mudou = aprende_heuristica(d, &usuario);
+    if mudou {
+        log!("aprendizado: nova preferência/hábito guardado ({} na memória)", d.memoria.len());
+    }
+    let refletir = turno % 4 == 0 && !resposta.is_empty();
+    let lembrancas: Vec<String> = d.memoria.iter().take(40).cloned().collect();
+    if mudou || turno % 4 == 0 {
+        salva();
+    }
+    if refletir {
+        inicia_reflexao(usuario, resposta, lembrancas);
+    }
 }
 
 /// os comandos que a IA pode usar para estas listas (a descrição vai nas instruções da ilha)
@@ -529,10 +848,15 @@ pub fn ganha_xp(n: i32) -> bool {
     salva();
     nivel(dados().xp) > antes
 }
-/// o nome da conta do Windows (o primeiro), como o "Olá, ..." do app do vídeo
+/// o nome da conta do Windows (o primeiro), como o "Olá, ..." do app do vídeo; se a pessoa disse como quer ser
+/// chamada em alguma conversa, esse apelido aprendido vale mais
 pub fn primeiro_nome() -> String {
     if crate::shell::foto() {
         return "Alex".into(); // as fotos (guia, GitHub) com um perfil de exemplo, nunca o nome da conta
+    }
+    let apelido = dados().apelido.clone();
+    if !apelido.is_empty() {
+        return apelido;
     }
     static N: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     N.get_or_init(|| unsafe {
@@ -746,4 +1070,24 @@ pub fn prazo_texto(p: &str, feita: bool) -> (String, bool) {
         return (if hora.is_empty() { tr("hoje") } else { hora }, false);
     }
     (format!("{}/{}{}", &p[8..10], &p[5..7], if hora.is_empty() { String::new() } else { format!(" {hora}") }), false)
+}
+
+#[cfg(test)]
+mod aprendizado_tests {
+    use super::*;
+
+    #[test]
+    fn aprende_preferencia_e_apelido() {
+        let mut d = Dados::default();
+        assert!(aprende_heuristica(&mut d, "以后回答请简短一点，我喜欢直接给结论"));
+        assert!(d.memoria.iter().any(|m| m.starts_with("[auto] ") && m.contains("简短")), "memoria: {:?}", d.memoria);
+        assert!(!aprende_heuristica(&mut d, "我喜欢什么？"), "pergunta nao deve virar memoria");
+        assert_eq!(d.memoria.len(), 1);
+        let mut d2 = Dados::default();
+        assert!(aprende_heuristica(&mut d2, "叫我小明就行"));
+        assert_eq!(d2.apelido, "小明");
+        assert!(aprende_heuristica(&mut d2, "I prefer short answers and no emojis"));
+        assert!(!aprende_heuristica(&mut d2, "I prefer short answers and no emojis"), "nao duplica");
+        assert_eq!(d2.memoria.len(), 1);
+    }
 }

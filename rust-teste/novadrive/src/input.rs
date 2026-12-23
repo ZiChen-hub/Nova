@@ -239,6 +239,14 @@ pub fn rolar(para_cima: bool, passos: u32) -> Result<String, String> {
     Ok(format!("scrolled {} {passos}", if para_cima { "up" } else { "down" }))
 }
 
+/// rola na horizontal (planilhas, linhas de tempo, barras de rolagem horizontais)
+pub fn rolar_h(para_direita: bool, passos: u32) -> Result<String, String> {
+    let delta = 120 * passos.max(1) as i32;
+    let dados = if para_direita { -delta } else { delta };
+    envia(&[mouse(MOUSEEVENTF_HWHEEL, 0, 0, dados)])?;
+    Ok(format!("scrolled {} {passos}", if para_direita { "right" } else { "left" }))
+}
+
 /// passa o ponteiro para x,y e para ali (menus que abrem ao passar, dicas, previas do Dock)
 pub fn hover(x: i32, y: i32) -> Result<String, String> {
     mover(x, y)?;

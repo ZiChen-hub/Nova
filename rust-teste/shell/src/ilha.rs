@@ -95,7 +95,7 @@ const TM_CONT: usize = 145;
 /// a escuta do nome conferida a cada 5 s: com a IA parada e o nome ligado, se a escuta morreu, liga de novo (issue #561)
 const TM_PALAVRA: usize = 146;
 /// depois de uma resposta por texto o campo volta sozinho (como a Siri); se ninguém escrever em 60 s, fecha
-const TM_TEXTO: usize = 147;
+const TM_TEXTO: usize = 148;
 /// a pessoa falou por cima da resposta (voz::vigia_interrupcao): a Ilha já se calou e a gravação segue
 const WM_IL_INTERROMPE: u32 = WM_APP + 31;
 static SEM_OUVIR: AtomicBool = AtomicBool::new(false);
@@ -379,6 +379,7 @@ enum HitId {
     Tarefa,
     Quick,
     ChatMsg,
+    ChatCopiar,
     MemFundo,
     AjToggle,
     AjPagina,
@@ -3757,6 +3758,10 @@ fn simples(t: &str) -> String {
     o.trim_end().to_string()
 }
 /// o app instalado de nome mais parecido (a pasta Aplicativos do Windows: Menu Iniciar e Loja). Roda na thread da pergunta
+/// o app instalado de nome mais parecido (para o Nova Drive abrir por nome também, como o @open)
+pub fn resolve_app_nome(pedido: &str) -> Option<(String, String)> {
+    acha_app(pedido)
+}
 fn acha_app(pedido: &str) -> Option<(String, String)> {
     let q = simples(pedido);
     if q.chars().count() < 2 {
@@ -4030,6 +4035,7 @@ fn ia_executa(f: &IaFim) -> String {
         match c.as_str() {
             "open" => {
                 let (alvo, nome) = a.split_once('\n').unwrap_or((a.as_str(), a.as_str()));
+                crate::assistente::registra_uso(&format!("app {nome}"));
                 let alvo = format!("shell:AppsFolder\\{alvo}");
                 apps::espera_abrir();
                 if !a.contains('!') || !apps::activate_packaged(&alvo, "") {
@@ -4047,9 +4053,13 @@ fn ia_executa(f: &IaFim) -> String {
                 apps::espera_abrir();
                 shell::abrir(Some("open"), a, "", "", SW_SHOWNORMAL);
                 let host = a.split("//").nth(1).unwrap_or("").split('/').next().unwrap_or("");
+                if !host.is_empty() {
+                    crate::assistente::registra_uso(&format!("site {}", host.strip_prefix("www.").unwrap_or(host)));
+                }
                 junta(format!("{} {}", tr("Abrindo"), host.strip_prefix("www.").unwrap_or(host)));
             }
             "search" if !a.is_empty() => {
+                crate::assistente::registra_uso("buscar na web");
                 apps::espera_abrir();
                 shell::abrir(Some("open"), &format!("https://www.google.com/search?q={}", url_codifica(a)), "", "", SW_SHOWNORMAL);
                 junta(format!("{} {a}", tr("Pesquisando")));
@@ -9168,7 +9178,7 @@ fn click_hit(h: Hit, p: Ponto) {
             shell::sound(novo);
         }
         HitId::Tarefa => px_tarefa(h.arg.max(0) as usize),
-        HitId::ChatMsg => {
+        HitId::ChatMsg | HitId::ChatCopiar => {
             if let Some(t) = px().chat_txt.get(h.arg.max(0) as usize).cloned() {
                 copy_text(&t);
                 px().copiado_i = h.arg;
@@ -9612,6 +9622,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     a.hist.pop_front();
                 }
                 a.hist_at = GetTickCount64();
+                // aprende sozinho preferências/hábitos da conversa (e de tempos em tempos reflete com o modelo)
+                crate::assistente::turno_concluido(&a.ouvido.clone(), &f.texto.clone());
             }
             // o mascote ri de piada, fica todo carinhoso com um obrigado e bravinho com xingamento
             a.emocao = None;

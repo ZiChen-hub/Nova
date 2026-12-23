@@ -37,6 +37,10 @@ const R_PRETO: f32 = 34.0;
 const M: f32 = 28.0;
 
 static NUM: AtomicI32 = AtomicI32::new(0);
+thread_local! {
+    /// a chamada atual é a reflexão de memória (não pode usar as ferramentas nem mexer no NUM da Siri)
+    static REFLETINDO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 // ---- a conversa recente da Siri (últimas 6 trocas) em %APPDATA%\Shell\siri-conversa.txt: a Siri lembra do fio da conversa
 // entre perguntas e depois de reiniciar
@@ -374,7 +378,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
     let cab = sr::cabecalhos(pv, &chave);
     drop(chave);
     // o modo agente com um serviço por chave (GitLab #2): a IA da Ilha e a Siri usam as mesmas ferramentas (PowerShell e Nova Drive)
-    if agente_api_ativo() && pv.fmt == Formato::OpenAi {
+    if !REFLETINDO.with(|f| f.get()) && agente_api_ativo() && pv.fmt == Formato::OpenAi {
         let r = pergunta_agente_api(pv, &modelo, &cab, &sistema, q, num);
         drop(cab); // a chave ia no cabeçalho
         return r;
@@ -540,6 +544,10 @@ struct S {
     sel: bool,
     cursor_on: bool,
     mic: RectF,
+    /// o texto da resposta e o botão de copiar (clicar em qualquer um dos dois copia)
+    resposta_rect: RectF,
+    copiar_rect: RectF,
+    copiado_at: f64,
     w: f32,
     wpx: i32,
     hpx: i32,
@@ -778,6 +786,7 @@ fn animando(now: f64) -> bool {
         || st.busy
         || !anim::panel_in(now - st.open_at).done
         || now - st.answer_at < 950.0f64.max(digitar_ms() + 50.0)
+        || now - st.copiado_at < 1700.0
         || (siri_ondas::ativo() && (st.onda_on || siri_ondas::andando(false))) // o corpo preto abrindo, fechando ou com as ondas
 }
 fn tfs() -> (IDWriteTextFormat, IDWriteTextFormat) {
@@ -817,6 +826,8 @@ fn paint() {
     let rb = if gg { R_GG } else { R + (R_PRETO - R) * pz.min(1.0) };
     let tdark = dark || pz > 0.4 || gg;
     let ww = st.w;
+    st.resposta_rect = rf(0.0, 0.0, 0.0, 0.0);
+    st.copiar_rect = rf(0.0, 0.0, 0.0, 0.0);
     let mut text_w = ww - PAD * 2.0 - ORB - 14.0;
     let mut a = if st.busy { format!("{}{}", tr("Pensando"), ".".repeat((st.pontos % 3 + 1) as usize)) } else { st.a.clone() };
     let mut ah = altura_texto(&a, &tf_a, text_w); // a altura do texto inteiro: o painel não cresce aos pulos enquanto ele "digita"
@@ -829,7 +840,8 @@ fn paint() {
         }
     }
     let mut qh = altura_texto(&st.q, &tf_q, text_w);
-    st.content_h = PAD + qh + 8.0 + ah + PAD;
+    let tem_copia = !st.entrada && !st.busy && !st.a.is_empty();
+    st.content_h = PAD + qh + 8.0 + ah + PAD + if tem_copia { 26.0 } else { 0.0 };
     if st.entrada {
         // só o campo: uma linha (ou mais, se o texto quebrar)
         qh = 0.0;
@@ -992,6 +1004,23 @@ fn paint() {
                 br.SetColor(&tc);
                 let dy = (1.0 - e) * 8.0;
                 txt(&dc, &br, &a, &tf_a, rf(x, y + dy, x + text_w, y + dy + ah + 4.0));
+                st.resposta_rect = rf(x, y + dy, x + text_w, y + dy + ah + 4.0);
+                if tem_copia {
+                    // o botão de copiar a resposta (círculo com doc.on.doc + rótulo); clicar no texto também copia
+                    let copiou = st.copiado_at > 0.0 && now - st.copiado_at < 1700.0;
+                    let by = y + dy + ah + 8.0;
+                    let b = rf(x, by, x + 88.0, by + 22.0);
+                    st.copiar_rect = b;
+                    let cor_ok = col(0.20, 0.78, 0.45, 1.0);
+                    br.SetColor(&if copiou { col(0.18, 0.62, 0.36, 0.24) } else if tdark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.08) });
+                    dc.FillRoundedRectangle(&rr(b, 11.0, 11.0), &br);
+                    br.SetColor(&if copiou { cor_ok } else if tdark { col(1.0, 1.0, 1.0, 0.75) } else { col(0.0, 0.0, 0.0, 0.65) });
+                    let ic = rf(b.left + 8.0, b.top + 5.0, b.left + 20.0, b.top + 17.0);
+                    let _ = simbolo::draw(&rt, if copiou { "checkmark" } else { "doc.on.doc" }, ic, &br.cast().unwrap());
+                    br.SetColor(&if copiou { cor_ok } else if tdark { col(1.0, 1.0, 1.0, 0.78) } else { col(0.0, 0.0, 0.0, 0.68) });
+                    let rot = tr(if copiou { "Copiado" } else { "Copiar" });
+                    txt(&dc, &br, &rot, &tf_q, rf(b.left + 24.0, b.top + 3.0, b.right - 4.0, b.bottom - 1.0));
+                }
                 dc.PopAxisAlignedClip();
                 if st.content_h > h {
                     // barrinha de rolagem fina
@@ -1044,7 +1073,7 @@ fn conteudo_mexe(now: f64) -> bool {
     if st.busy {
         return false; // os pontinhos mudam pelo T_PONTOS
     }
-    now - st.answer_at < 400.0f64.max(digitar_ms() + 50.0)
+    now - st.answer_at < 400.0f64.max(digitar_ms() + 50.0) || now - st.copiado_at < 1700.0
 }
 /// a mola de abrir ou de fechar entregue ao compositor de uma vez (amostrada a cada 10 ms)
 fn mola_no_compositor(fechar: bool) {
@@ -1129,7 +1158,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 st.erro = r.1;
                 st.a = r.0.clone();
                 if !st.erro {
-                    hist_poe(&st.q, &st.a); // guarda a troca: a Siri lembra depois e no próximo reinício
+                    let (q0, a0) = (st.q.clone(), st.a.clone());
+                    hist_poe(&q0, &a0); // guarda a troca: a Siri lembra depois e no próximo reinício
+                    crate::assistente::turno_concluido(&q0, &a0); // aprende preferências/hábitos e reflete de tempos em tempos
                 }
                 st.busy = false;
                 st.scroll = 0.0;
@@ -1150,6 +1181,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     voz::ouvir(h, WM_SIRI_VOZ);
                     ui::frame_clock(h, WM_SIRI_FRAME, true);
                 }
+                paint();
+            } else if !st.entrada && !st.busy && !st.a.is_empty() && (in_rect(&st.copiar_rect, x, y) || in_rect(&st.resposta_rect, x, y)) {
+                // clicar no botão ou no próprio texto da resposta copia a resposta inteira
+                let _ = clipboard_set_text(h, &st.a);
+                st.copiado_at = anim::now();
+                ui::frame_clock(h, WM_SIRI_FRAME, true);
                 paint();
             }
             LRESULT(0)
@@ -1628,6 +1665,14 @@ fn foto_conteudo(h: f32) {
 pub fn pergunta_ilha(sistema: &str, q: &str) -> (String, bool) {
     let s = sr::com_instrucoes(&format!("{sistema} {}", contexto()));
     pergunta(q, NUM.load(Ordering::SeqCst), Some(&s))
+}
+/// uma pergunta simples sem as ferramentas nem o histórico (para a reflexão de memória em segundo plano): o mesmo
+/// serviço/chave/modelo dos Ajustes, só texto. Bloqueia: chamar numa thread.
+pub fn refletir(sistema: &str, q: &str) -> (String, bool) {
+    REFLETINDO.with(|f| f.set(true));
+    let r = pergunta(q, 0, Some(sistema));
+    REFLETINDO.with(|f| f.set(false));
+    r
 }
 include!("siri_claude_aberto.rs");
 include!("siri_agente_api.rs");

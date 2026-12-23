@@ -34,6 +34,8 @@ pub enum Acao {
     Rolar { para_cima: bool, passos: u32 },
     /// rola com o ponteiro em x,y (listas e paineis que so rolam sob o cursor)
     RolarEm { x: i32, y: i32, para_cima: bool, passos: u32 },
+    /// rolagem horizontal (para a direita = conteudo anda para a esquerda)
+    RolarH { para_direita: bool, passos: u32 },
     Arrastar { de: (i32, i32), ate: (i32, i32) },
     FocarJanela { titulo: String },
     /// clica no elemento achado pelo texto (UI Automation primeiro, coordenada depois)
@@ -209,6 +211,7 @@ impl Motor {
             Acao::Teclas(t) => input::teclas(&t),
             Acao::Rolar { para_cima, passos } => input::rolar(para_cima, passos),
             Acao::RolarEm { x, y, para_cima, passos } => input::rolar_em(x, y, para_cima, passos),
+            Acao::RolarH { para_direita, passos } => input::rolar_h(para_direita, passos),
             Acao::Arrastar { de, ate } => input::arrastar(de, ate),
             Acao::FocarJanela { titulo } => {
                 let h = uia::achar_janela(&titulo).ok_or_else(|| format!("no window titled {titulo}"))?;

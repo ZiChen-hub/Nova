@@ -129,7 +129,19 @@ pub fn executar(tool: &str, args: &str) -> String {
             } else {
                 "ready"
             };
-            format!("state={estado}")
+            // estado de ambiente (percepcao continua leve, sem screenshot): janela da frente, processo, ponteiro e tela
+            use comum::windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
+            let (mx, my) = nova_drive::input::posicao();
+            let fg = nova_drive::uia::janelas().into_iter().find(|j| j.primeiro_plano);
+            let tela = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
+            let frente = match fg {
+                Some(j) => format!("{}{} ({}), \"{}\"", j.hwnd, if j.minimizada { " minimized" } else { "" }, j.processo, j.titulo),
+                None => "(none)".to_string(),
+            };
+            format!(
+                "state={estado} screen={}x{} virtual={}x{}@{},{} cursor={},{} foreground_window={}",
+                tela.0, tela.1, tela.4, tela.5, tela.2, tela.3, mx, my, frente
+            )
         }
         "drive_resume" => {
             m.religar();
@@ -160,7 +172,12 @@ pub fn executar(tool: &str, args: &str) -> String {
             if n == 0 {
                 format!("no visible window matches \"{filtro}\"")
             } else {
-                format!("windows={n}\n{s}")
+                // inclui os limites da tela/area de trabalho virtual: coordenadas de clique sao pixels dessa tela
+                use comum::windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
+                let (w, h, vx, vy, vw, vh) = unsafe {
+                    (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN))
+                };
+                format!("screen={w}x{h} virtual={vw}x{vh} at {vx},{vy}\nwindows={n}\n{s}")
             }
         }
         "drive_tree" => {
@@ -282,7 +299,7 @@ pub fn executar(tool: &str, args: &str) -> String {
                         return "ERROR: middle_click needs target text or x,y".into();
                     }
                 }
-                "hover" => {
+                "move" | "hover" => {
                     if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
                         Acao::Hover { x, y }
                     } else if let Some(t) = alvo_texto(&v) {
@@ -295,7 +312,14 @@ pub fn executar(tool: &str, args: &str) -> String {
                     }
                 }
                 "type" => match texto(&v, "text") {
-                    Some(t) => Acao::Digitar(t),
+                    Some(t) => {
+                        // textos longos vao pela area de transferencia na hora (digitar letra a letra demora e perde letras)
+                        if t.chars().count() > 400 {
+                            Acao::Colar(t)
+                        } else {
+                            Acao::Digitar(t)
+                        }
+                    }
                     None => return "ERROR: type needs text".into(),
                 },
                 "paste" => match texto(&v, "text") {
@@ -307,11 +331,16 @@ pub fn executar(tool: &str, args: &str) -> String {
                     None => return "ERROR: keys needs keys (e.g. ctrl+s)".into(),
                 },
                 "scroll" => {
-                    let cima = texto(&v, "direction").as_deref() != Some("down");
+                    let dir = texto(&v, "direction").unwrap_or_else(|| "up".into());
                     let passos = numero(&v, "amount").unwrap_or(3).clamp(1, 30) as u32;
-                    match (numero(&v, "x"), numero(&v, "y")) {
-                        (Some(x), Some(y)) => Acao::RolarEm { x, y, para_cima: cima, passos },
-                        _ => Acao::Rolar { para_cima: cima, passos },
+                    if dir == "left" || dir == "right" {
+                        Acao::RolarH { para_direita: dir == "right", passos }
+                    } else {
+                        let cima = dir != "down";
+                        match (numero(&v, "x"), numero(&v, "y")) {
+                            (Some(x), Some(y)) => Acao::RolarEm { x, y, para_cima: cima, passos },
+                            _ => Acao::Rolar { para_cima: cima, passos },
+                        }
                     }
                 }
                 "drag" => {
@@ -330,7 +359,28 @@ pub fn executar(tool: &str, args: &str) -> String {
                     None => return "ERROR: focus needs window".into(),
                 },
                 "launch" => match texto(&v, "app").or_else(|| texto(&v, "target")).or_else(|| texto(&v, "text")) {
-                    Some(t) => Acao::Abrir(t),
+                    Some(t) => {
+                        let e_url = t.to_lowercase().starts_with("http://") || t.to_lowercase().starts_with("https://");
+                        let e_caminho = t.contains('\\') || t.contains('/') || t.contains(':');
+                        if !e_url && !e_caminho {
+                            // nome de app (ex.: "Spotify", "微信"): procura nas AppsFolder como o @open faz
+                            if let Some((alvo, nome)) = crate::ilha::resolve_app_nome(&t) {
+                                crate::assistente::registra_uso(&format!("app {nome}"));
+                                Acao::Abrir(format!("shell:AppsFolder\\{alvo}"))
+                            } else {
+                                Acao::Abrir(t)
+                            }
+                        } else {
+                            if e_url {
+                                if let Some(host) = t.split("//").nth(1).and_then(|x| x.split('/').next()) {
+                                    if !host.is_empty() {
+                                        crate::assistente::registra_uso(&format!("site {}", host.trim_start_matches("www.")));
+                                    }
+                                }
+                            }
+                            Acao::Abrir(t)
+                        }
+                    }
                     None => return "ERROR: launch needs app (a name, a path or a URL)".into(),
                 },
                 "pause" => Acao::Pausa { ms: numero(&v, "ms").unwrap_or(500).clamp(0, 10000) as u64 },
