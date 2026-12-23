@@ -48,6 +48,16 @@ Nova 是基于 WacOS 源码的个人自用、非商业修改版，把 Windows 11
 
 每次发版保持三处一致：Git tag `vX.Y`、Release 资产名 `Nova-vX.Y.zip`、包内 `bin\versao.txt` 第一行为 `vX.Y`。
 
+## 内置 Nova Drive（Jarvis 的“手”）
+
+从 v1.1 起，语音助理 Jarvis 自带原生电脑操控层（不再需要额外安装 Stormrider）：
+
+- `drive_tree` / `drive_find`：读取窗口的 UI Automation 控件树、按可见文字定位按钮
+- `drive_act`：点击（优先使用 InvokePattern，尽量不移动指针）、真实打字（支持中文）、组合键、滚轮、拖拽
+- `drive_state` / `drive_resume`：状态查询与恢复
+
+安全规则：密码框的值永不读取；发送、购买、删除等风险操作会弹出 Nova 的确认对话框，拒绝即终止；按两次 `Esc` 立即停止并松开所有按下的键；你碰鼠标或键盘时它会自动暂停。开关在 设置 → 灵动岛 → 助理 的 `ilha_ia_agente_drive`（默认开启）。实现在 `rust-teste/novadrive/`，输入与安全设计源自 MIT 许可的 Freefall（见 `THIRD-PARTY-NOTICES.md`）。
+
 ## 语音助理与电脑操控（Jarvis / Stormrider，可选）
 
 在 **系统设置 > Apple 智能与 Siri** 选好服务商/模型后，开启 **灵动岛 > 助理** 并在其中打开 **模式代理** 与 **模式代理与 API 服务**，即可让语音助理（Win+J）执行 PowerShell 和文档/文件操作。  

@@ -1,0 +1,20 @@
+[package]
+name = "nova-drive"
+version = "1.0.0"
+edition = "2021"
+description = "Motor de computer use do Jarvis: le a tela (UI Automation) e opera o mouse e o teclado com trava de seguranca. Parte do desenho veio do Freefall (MIT, Walid Boulanouar)."
+
+[lib]
+name = "nova_drive"
+path = "src/lib.rs"
+
+[[bin]]
+name = "NovaDriveFixture"
+path = "src/bin/fixture.rs"
+
+[[bin]]
+name = "NovaDriveProbe"
+path = "src/bin/probe.rs"
+
+[dependencies]
+comum = { path = "../comum", package = "nova-comum" }

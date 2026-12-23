@@ -1,0 +1,299 @@
+//! Mouse e teclado de verdade, com a marca dos eventos que sao nossos (para o gancho nao confundir
+//! o Jarvis com a pessoa) e com a digitacao devagar que o Windows 11 exige para nao perder letras.
+//! Desenho baseado no Freefall (MIT): keys.rs (pace_typing, modifier_guard, release_all, EVENT_TAG).
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use comum::windows::Win32::Foundation::{POINT, HWND};
+use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
+use comum::windows::Win32::UI::WindowsAndMessaging::*;
+
+/// marca em dwExtraInfo: tudo que o Jarvis injeta leva este valor
+pub const MARCA: usize = 0x4E_4F_56_41; // "NOVA"
+
+static PRESAS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static BOTOES: Mutex<Vec<Botao>> = Mutex::new(Vec::new());
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Botao {
+    Esquerdo,
+    Direito,
+    Meio,
+}
+
+impl Botao {
+    fn flags(self) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
+        match self {
+            Botao::Esquerdo => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            Botao::Direito => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            Botao::Meio => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        }
+    }
+}
+
+/// a pessoa esta segurando Shift/Ctrl/Alt/Win agora?
+pub fn pessoa_presiona() -> bool {
+    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|v| unsafe { GetAsyncKeyState(v.0 as i32) } < 0)
+}
+
+fn tecla(vk: VIRTUAL_KEY, cima: bool, marca: usize) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if cima { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                time: 0,
+                dwExtraInfo: marca,
+            },
+        },
+    }
+}
+
+fn unicode(ch: u16, cima: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: ch,
+                dwFlags: if cima { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE },
+                time: 0,
+                dwExtraInfo: MARCA,
+            },
+        },
+    }
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, dados: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT { dx, dy, mouseData: dados as u32, dwFlags: flags, time: 0, dwExtraInfo: MARCA },
+        },
+    }
+}
+
+fn envia(entradas: &[INPUT]) -> Result<(), String> {
+    let n = unsafe { SendInput(entradas, std::mem::size_of::<INPUT>() as i32) };
+    if n as usize != entradas.len() {
+        return Err("SendInput was blocked (another window is elevated or the input desktop changed)".into());
+    }
+    Ok(())
+}
+
+pub fn mover(x: i32, y: i32) -> Result<(), String> {
+    if unsafe { SetCursorPos(x, y) }.is_err() {
+        return Err(format!("could not move the pointer to {x},{y}"));
+    }
+    Ok(())
+}
+
+pub fn posicao() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+/// clica (vezes = 1 ou 2) com o ponteiro indo primeiro para x,y
+pub fn click(x: i32, y: i32, botao: Botao, vezes: u32) -> Result<String, String> {
+    if pessoa_presiona() {
+        return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
+    }
+    mover(x, y)?;
+    std::thread::sleep(Duration::from_millis(40));
+    let (baixo, cima) = botao.flags();
+    for i in 0..vezes.max(1) {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        envia(&[mouse(baixo, 0, 0, 0)])?;
+        std::thread::sleep(Duration::from_millis(25));
+        envia(&[mouse(cima, 0, 0, 0)])?;
+    }
+    Ok(format!("clicked {x},{y}"))
+}
+
+/// digita texto (inclusive chines) uma tecla por vez, 15 ms de intervalo
+pub fn digitar(texto: &str) -> Result<String, String> {
+    let n = texto.chars().count();
+    if n > 1000 {
+        return Err(format!("REFUSED: {n} characters is too long for one typing step (max 1000). Split it."));
+    }
+    if pessoa_presiona() {
+        return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
+    }
+    for u in texto.encode_utf16() {
+        envia(&[unicode(u, false)])?;
+        envia(&[unicode(u, true)])?;
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    Ok(format!("typed {n} characters"))
+}
+
+/// pressiona uma combinacao, ex.: "ctrl+s", "alt+f4", "enter"
+pub fn teclas(combo: &str) -> Result<String, String> {
+    if pessoa_presiona() {
+        return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
+    }
+    let partes: Vec<String> = combo.split('+').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
+    if partes.is_empty() {
+        return Err("empty key combination".into());
+    }
+    let (mods, alvo) = partes.split_at(partes.len() - 1);
+    let mut vks: Vec<VIRTUAL_KEY> = Vec::new();
+    for m in mods {
+        let vk = match m.as_str() {
+            "ctrl" | "control" => VK_CONTROL,
+            "shift" => VK_SHIFT,
+            "alt" | "menu" => VK_MENU,
+            "win" | "meta" | "cmd" => VK_LWIN,
+            outro => return Err(format!("unknown modifier {outro}")),
+        };
+        vks.push(vk);
+    }
+    let alvo_vk = vk_de(&alvo[0])?;
+    // desce os modificadores, a tecla, e sobe tudo ao contrario
+    let mut baixo: Vec<INPUT> = vks.iter().map(|v| tecla(*v, false, MARCA)).collect();
+    baixo.push(tecla(alvo_vk, false, MARCA));
+    envia(&baixo)?;
+    if let Ok(mut p) = PRESAS.lock() {
+        p.extend(vks.iter().map(|v| v.0));
+    }
+    std::thread::sleep(Duration::from_millis(35));
+    let mut cima: Vec<INPUT> = vec![tecla(alvo_vk, true, MARCA)];
+    cima.extend(vks.iter().rev().map(|v| tecla(*v, true, MARCA)));
+    envia(&cima)?;
+    if let Ok(mut p) = PRESAS.lock() {
+        for v in vks.iter() {
+            if let Some(i) = p.iter().position(|x| *x == v.0) {
+                p.remove(i);
+            }
+        }
+    }
+    Ok(format!("pressed {combo}"))
+}
+
+fn vk_de(nome: &str) -> Result<VIRTUAL_KEY, String> {
+    let n = nome.trim();
+    if n.chars().count() == 1 {
+        let c = n.chars().next().unwrap();
+        if c.is_ascii_alphanumeric() {
+            return Ok(VIRTUAL_KEY(c.to_ascii_uppercase() as u16));
+        }
+        let (scan, shift) = unsafe {
+            let v = VkKeyScanW(c as u16);
+            ((v & 0xFF) as u8, (v >> 8) & 1 == 1)
+        };
+        let _ = shift;
+        if scan != 0 {
+            return Ok(VIRTUAL_KEY(scan as u16));
+        }
+    }
+    let vk = match n {
+        "enter" | "return" => VK_RETURN,
+        "esc" | "escape" => VK_ESCAPE,
+        "tab" => VK_TAB,
+        "space" => VK_SPACE,
+        "backspace" => VK_BACK,
+        "delete" | "del" => VK_DELETE,
+        "insert" | "ins" => VK_INSERT,
+        "home" => VK_HOME,
+        "end" => VK_END,
+        "pageup" | "pgup" => VK_PRIOR,
+        "pagedown" | "pgdn" => VK_NEXT,
+        "up" => VK_UP,
+        "down" => VK_DOWN,
+        "left" => VK_LEFT,
+        "right" => VK_RIGHT,
+        "f1" => VK_F1,
+        "f2" => VK_F2,
+        "f3" => VK_F3,
+        "f4" => VK_F4,
+        "f5" => VK_F5,
+        "f6" => VK_F6,
+        "f7" => VK_F7,
+        "f8" => VK_F8,
+        "f9" => VK_F9,
+        "f10" => VK_F10,
+        "f11" => VK_F11,
+        "f12" => VK_F12,
+        outro => return Err(format!("unknown key {outro}")),
+    };
+    Ok(vk)
+}
+
+pub fn rolar(para_cima: bool, passos: u32) -> Result<String, String> {
+    let delta = 120 * passos.max(1) as i32;
+    let dados = if para_cima { delta } else { -delta };
+    envia(&[mouse(MOUSEEVENTF_WHEEL, 0, 0, dados)])?;
+    Ok(format!("scrolled {} {passos}", if para_cima { "up" } else { "down" }))
+}
+
+pub fn arrastar(de: (i32, i32), ate: (i32, i32)) -> Result<String, String> {
+    if pessoa_presiona() {
+        return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
+    }
+    mover(de.0, de.1)?;
+    std::thread::sleep(Duration::from_millis(60));
+    envia(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
+    if let Ok(mut b) = BOTOES.lock() {
+        b.push(Botao::Esquerdo);
+    }
+    let passos = 12;
+    for i in 1..=passos {
+        let x = de.0 + (ate.0 - de.0) * i / passos;
+        let y = de.1 + (ate.1 - de.1) * i / passos;
+        let _ = mover(x, y);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    envia(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
+    if let Ok(mut b) = BOTOES.lock() {
+        b.retain(|x| *x != Botao::Esquerdo);
+    }
+    Ok(format!("dragged {},{ } to {},{}", de.0, de.1, ate.0, ate.1))
+}
+
+/// solta tudo o que o Jarvis ainda esteja segurando (Esc duas vezes, tomada de controle, saida)
+pub fn soltar_tudo() {
+    let presas: Vec<u16> = PRESAS.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+    for vk in presas {
+        let _ = envia(&[tecla(VIRTUAL_KEY(vk), true, MARCA)]);
+    }
+    let botoes: Vec<Botao> = BOTOES.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
+    for b in botoes {
+        let (_, cima) = b.flags();
+        let _ = envia(&[mouse(cima, 0, 0, 0)]);
+    }
+}
+
+/// manda o ponteiro para o centro de um retangulo e clica
+pub fn click_no_retangulo(r: (i32, i32, i32, i32), vezes: u32) -> Result<String, String> {
+    click(r.0 + r.2 / 2, r.1 + r.3 / 2, Botao::Esquerdo, vezes)
+}
+
+/// foca uma janela (sem clicar, sem mover o ponteiro)
+pub fn focar(h: HWND) -> Result<(), String> {
+    unsafe {
+        if SetForegroundWindow(h).as_bool() {
+            return Ok(());
+        }
+        // o Windows recusa o SetForegroundWindow de um processo em segundo plano: a thread de entrada
+        // do primeiro plano precisa permitir (o mesmo truque do Freefall e do nosso menu)
+        let alvo = GetWindowThreadProcessId(h, None);
+        let eu = comum::windows::Win32::System::Threading::GetCurrentThreadId();
+        let _ = comum::windows::Win32::System::Threading::AttachThreadInput(eu, alvo, true);
+        let _ = SetForegroundWindow(h);
+        let _ = comum::windows::Win32::System::Threading::AttachThreadInput(eu, alvo, false);
+        if GetForegroundWindow() != h {
+            return Err("could not bring that window to the front".into());
+        }
+    }
+    Ok(())
+}

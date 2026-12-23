@@ -91,3 +91,34 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## Freefall (design of the Windows input engine and its safety rules)
+
+`rust-teste/novadrive/` (Nova Drive, the `drive_*` tools of the assistant) follows the design of
+[Freefall](https://github.com/walidboulanouar/freefall), MIT, Copyright (c) 2026 Walid Boulanouar: the marker in
+`dwExtraInfo` that tells the assistant's own injected input apart from the person's, typing one character at a time
+with a pause (Windows 11 drops and repeats characters on bursts), refusing to inject while the person holds Shift,
+Ctrl, Alt or Win, releasing every held key and button on stop, Esc twice as the emergency stop, the pause on real user
+input, never reading password fields, and the confirmation before sending, deleting, paying or typing a password.
+The code here is a separate Rust implementation (`novadrive/src/input.rs`, `hooks.rs`, `uia.rs`, `safety.rs`) written
+for Nova, not a copy of Freefall's files.
+
+```
+MIT License
+
+Copyright (c) 2026 Walid Boulanouar
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+

@@ -799,6 +799,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-drive"
+version = "1.0.0"
+dependencies = [
+ "nova-comum",
+]
+
+[[package]]
 name = "nova-ferramentas"
 version = "0.1.0"
 dependencies = [
@@ -942,6 +949,7 @@ name = "nova-shell"
 version = "0.1.0"
 dependencies = [
  "nova-comum",
+ "nova-drive",
  "serde_json",
  "webview2-com",
  "windows-core",

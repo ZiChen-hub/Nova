@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod abrir;
+mod drive; // o braço do Jarvis: UI Automation + mouse/teclado de verdade (crate nova-drive)
 mod sf_baixar; // a SF-Pro.ttf (SF Symbols) para quem atualizou, baixada da Apple em segundo plano
 mod bolha; // a dica e o aviso rápido do rust-glass em vidro (Animações líquidas)
 mod previa; // prévia das janelas no Dock (issue #467)
