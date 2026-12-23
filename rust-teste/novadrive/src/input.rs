@@ -5,8 +5,11 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use comum::windows::Win32::Foundation::{POINT, HWND};
+use comum::windows::Win32::Foundation::{POINT, HWND, HGLOBAL, HANDLE};
+use comum::windows::Win32::System::DataExchange::*;
+use comum::windows::Win32::System::Memory::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
+use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 
 /// marca em dwExtraInfo: tudo que o Jarvis injeta leva este valor
@@ -234,6 +237,123 @@ pub fn rolar(para_cima: bool, passos: u32) -> Result<String, String> {
     let dados = if para_cima { delta } else { -delta };
     envia(&[mouse(MOUSEEVENTF_WHEEL, 0, 0, dados)])?;
     Ok(format!("scrolled {} {passos}", if para_cima { "up" } else { "down" }))
+}
+
+/// passa o ponteiro para x,y e para ali (menus que abrem ao passar, dicas, previas do Dock)
+pub fn hover(x: i32, y: i32) -> Result<String, String> {
+    mover(x, y)?;
+    std::thread::sleep(Duration::from_millis(320));
+    Ok(format!("hovered {x},{y}"))
+}
+
+/// rola com o ponteiro em x,y: listas, paineis e paginas so rolam sob o cursor
+pub fn rolar_em(x: i32, y: i32, para_cima: bool, passos: u32) -> Result<String, String> {
+    mover(x, y)?;
+    std::thread::sleep(Duration::from_millis(60));
+    rolar(para_cima, passos)?;
+    Ok(format!("scrolled {} {passos} at {x},{y}", if para_cima { "up" } else { "down" }))
+}
+
+fn ler_clipboard() -> Option<String> {
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return None;
+        }
+        let mut s = None;
+        if let Ok(h) = GetClipboardData(13) {
+            let p = GlobalLock(HGLOBAL(h.0)) as *const u16;
+            if !p.is_null() {
+                let mut n = 0;
+                while *p.add(n) != 0 && n < 2_000_000 {
+                    n += 1;
+                }
+                s = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                let _ = GlobalUnlock(HGLOBAL(h.0));
+            }
+        }
+        let _ = CloseClipboard();
+        s
+    }
+}
+
+fn escrever_clipboard(texto: &str) -> Result<(), String> {
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return Err("could not open the clipboard (another app is using it)".into());
+        }
+        let _ = EmptyClipboard();
+        let unidades: Vec<u16> = texto.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = unidades.len() * 2;
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
+            let _ = CloseClipboard();
+            return Err("could not allocate the clipboard block".into());
+        };
+        let p = GlobalLock(mem) as *mut u16;
+        if p.is_null() {
+            let _ = CloseClipboard();
+            return Err("could not lock the clipboard block".into());
+        }
+        std::ptr::copy_nonoverlapping(unidades.as_ptr(), p, unidades.len());
+        let _ = GlobalUnlock(mem);
+        if SetClipboardData(13, HANDLE(mem.0)).is_err() {
+            let _ = CloseClipboard();
+            return Err("could not put the text in the clipboard".into());
+        }
+        let _ = CloseClipboard();
+        Ok(())
+    }
+}
+
+/// cola texto pela area de transferencia (Ctrl+V) e devolve o que estava la. Para textos longos e
+/// para apps que perdem letras na digitacao assistida.
+pub fn colar(texto: &str) -> Result<String, String> {
+    if pessoa_presiona() {
+        return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
+    }
+    let n = texto.chars().count();
+    if n > 100_000 {
+        return Err(format!("REFUSED: {n} characters is too much for one paste (max 100000)"));
+    }
+    let antes = ler_clipboard();
+    escrever_clipboard(texto)?;
+    std::thread::sleep(Duration::from_millis(60));
+    let r = teclas("ctrl+v");
+    std::thread::sleep(Duration::from_millis(200));
+    // devolve o que estava antes: o Jarvis nao rouba a area de transferencia da pessoa
+    match antes {
+        Some(a) if !a.is_empty() => {
+            let _ = escrever_clipboard(&a);
+        }
+        _ => unsafe {
+            if OpenClipboard(None).is_ok() {
+                let _ = EmptyClipboard();
+                let _ = CloseClipboard();
+            }
+        },
+    }
+    r?;
+    Ok(format!("pasted {n} characters"))
+}
+
+/// abre app, arquivo, pasta ou URL pelo shell do Windows
+pub fn abrir(alvo: &str) -> Result<String, String> {
+    let a = comum::wz(alvo);
+    let op = comum::wz("open");
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            comum::windows::core::PCWSTR(op.as_ptr()),
+            comum::windows::core::PCWSTR(a.as_ptr()),
+            comum::windows::core::PCWSTR::null(),
+            comum::windows::core::PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = r.0 as isize;
+    if code <= 32 {
+        return Err(format!("could not open \"{alvo}\" (ShellExecute returned {code})"));
+    }
+    Ok(format!("opened {alvo}"))
 }
 
 pub fn arrastar(de: (i32, i32), ate: (i32, i32)) -> Result<String, String> {

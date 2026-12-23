@@ -3,7 +3,7 @@
 //! pergunta na hora, num dialogo modal do proprio Shell; Esc duas vezes para tudo.
 //!
 //! As ferramentas que o modelo ve (siri_agente_api.rs): drive_state, drive_tree, drive_find,
-//! drive_act, drive_resume.
+//! drive_act, drive_resume, drive_windows, drive_wait.
 
 use std::sync::{Arc, OnceLock};
 
@@ -58,6 +58,10 @@ fn numero(v: &serde_json::Value, chave: &str) -> Option<i32> {
     v.get(chave).and_then(|x| x.as_i64()).map(|n| n as i32)
 }
 
+fn booleano(v: &serde_json::Value, chave: &str, padrao: bool) -> bool {
+    v.get(chave).and_then(|x| x.as_bool()).unwrap_or(padrao)
+}
+
 fn janela(v: &serde_json::Value) -> isize {
     match texto(v, "window").as_deref() {
         None | Some("foreground") | Some("screen") | Some("") => 0,
@@ -67,15 +71,49 @@ fn janela(v: &serde_json::Value) -> isize {
 
 fn linha(n: &nova_drive::No) -> String {
     let mut s = format!("e{} {} \"{}\" {},{} {}x{}", n.id, n.papel, n.nome, n.x, n.y, n.largura, n.altura);
+    if !n.a_id.is_empty() {
+        s.push_str(&format!(" aid={}", n.a_id));
+    }
     if n.senha {
         s.push_str(" [password]");
     } else if let Some(v) = &n.valor {
+        let v: String = v.chars().take(120).collect();
         s.push_str(&format!(" = \"{v}\""));
+    }
+    if !n.habilitado {
+        s.push_str(" [disabled]");
+    }
+    if n.focado {
+        s.push_str(" [focused]");
+    }
+    if n.selecionado {
+        s.push_str(" [selected]");
+    }
+    if n.fora_da_tela {
+        s.push_str(" (offscreen)");
     }
     if n.clicavel {
         s.push_str(" *");
     }
     s
+}
+
+/// texto da busca (obrigatorio para achar e clicar)
+fn alvo_texto(v: &serde_json::Value) -> Option<String> {
+    texto(v, "target").or_else(|| texto(v, "text"))
+}
+
+fn indice(v: &serde_json::Value) -> usize {
+    v.get("index").and_then(|x| x.as_i64()).unwrap_or(0).max(0) as usize
+}
+
+/// o centro de um elemento achado pelo texto (right_click/middle_click/hover por texto)
+fn centro_de(h: isize, alvo: &str) -> Result<(i32, i32, String), String> {
+    let m = motor();
+    match m.achar(h, alvo)? {
+        Some(n) => Ok((n.x + n.largura / 2, n.y + n.altura / 2, n.nome)),
+        None => Err(format!("nothing named {alvo} on screen")),
+    }
 }
 
 /// executa uma ferramenta drive_* e devolve o texto para o modelo
@@ -97,17 +135,52 @@ pub fn executar(tool: &str, args: &str) -> String {
             m.religar();
             "resumed".to_string()
         }
+        "drive_windows" => {
+            let filtro = texto(&v, "filter").map(|s| s.to_lowercase()).unwrap_or_default();
+            let lista = nova_drive::uia::janelas();
+            let mut s = String::new();
+            let mut n = 0;
+            for j in lista.iter() {
+                if !filtro.is_empty() && !j.titulo.to_lowercase().contains(&filtro) && !j.processo.to_lowercase().contains(&filtro) {
+                    continue;
+                }
+                n += 1;
+                if n > 40 {
+                    break;
+                }
+                s.push_str(&format!(
+                    "hwnd={} \"{}\"{} ({}{})\n",
+                    j.hwnd,
+                    j.titulo,
+                    if j.primeiro_plano { " [front]" } else { "" },
+                    j.processo,
+                    if j.minimizada { ", minimized" } else { "" }
+                ));
+            }
+            if n == 0 {
+                format!("no visible window matches \"{filtro}\"")
+            } else {
+                format!("windows={n}\n{s}")
+            }
+        }
         "drive_tree" => {
             let h = janela(&v);
-            let prof = numero(&v, "max_depth").unwrap_or(6).clamp(1, 12) as u32;
-            let max = numero(&v, "max_nodes").unwrap_or(60).clamp(1, 300) as usize;
-            match m.arvore(h, prof, max) {
+            let prof = numero(&v, "max_depth").unwrap_or(6).clamp(1, 14) as u32;
+            let max = numero(&v, "max_nodes").unwrap_or(60).clamp(1, 800) as usize;
+            let cru = booleano(&v, "raw", false);
+            match m.arvore_ex(h, prof, max, cru) {
                 Ok(nos) => {
                     let titulo = nova_drive::uia::janela(h).map(|w| nova_drive::uia::titulo(w)).unwrap_or_default();
                     let mut s = format!("window=\"{titulo}\" nodes={}\n", nos.len());
                     for n in nos.iter() {
                         s.push_str(&linha(n));
                         s.push('\n');
+                    }
+                    if nos.len() >= max {
+                        s.push_str("(truncated: raise max_nodes or narrow max_depth)\n");
+                    }
+                    if nos.len() <= 2 {
+                        s.push_str("(this window exposes almost nothing: try raw=true, or use drive_windows + run_powershell instead)\n");
                     }
                     s
                 }
@@ -116,49 +189,131 @@ pub fn executar(tool: &str, args: &str) -> String {
         }
         "drive_find" => {
             let h = janela(&v);
-            let Some(alvo) = texto(&v, "text") else { return "ERROR: text is required".into() };
-            match m.achar(h, &alvo) {
-                Ok(Some(n)) => linha(&n),
-                Ok(None) => format!("not found: {alvo}"),
+            let Some(alvo) = alvo_texto(&v) else { return "ERROR: text is required".into() };
+            match m.achar_todos(h, &alvo) {
+                Ok(nos) if nos.is_empty() => format!("not found: {alvo}"),
+                Ok(nos) => {
+                    let mut s = format!("matches={}\n", nos.len());
+                    for (i, n) in nos.iter().take(12).enumerate() {
+                        s.push_str(&format!("[{i}] {}\n", linha(n)));
+                    }
+                    if nos.len() > 1 {
+                        s.push_str("(several match: pass index to click the right one)\n");
+                    }
+                    s
+                }
                 Err(e) => format!("ERROR: {e}"),
+            }
+        }
+        "drive_wait" => {
+            let espera = (v.get("timeout_ms").and_then(|x| x.as_i64()).unwrap_or(8000).clamp(500, 60000) / 1000).max(1) as u64;
+            let aparecer = booleano(&v, "appear", true);
+            let tipo = texto(&v, "for").unwrap_or_default();
+            let titulo_janela = texto(&v, "window");
+            match tipo.as_str() {
+                "window" | "window_gone" => {
+                    let Some(t) = titulo_janela else { return "ERROR: wait for window needs window (a title substring)".into() };
+                    let quer = tipo == "window";
+                    let acao = Acao::EsperarJanela { titulo: t, aparecer: quer, segundos: espera };
+                    match m.fazer(0, acao) {
+                        Ok(msg) => msg,
+                        Err(e) => format!("ERROR: {e}"),
+                    }
+                }
+                _ => {
+                    let Some(alvo) = alvo_texto(&v) else { return "ERROR: wait needs text".into() };
+                    let h = janela(&v);
+                    let acao = Acao::EsperarElemento { texto: alvo, aparecer, segundos: espera };
+                    match m.fazer(h, acao) {
+                        Ok(msg) => msg,
+                        Err(e) => format!("ERROR: {e}"),
+                    }
+                }
             }
         }
         "drive_act" => {
             let h = janela(&v);
             let acao = texto(&v, "action").unwrap_or_default();
+            let idx = indice(&v);
             let acao = match acao.as_str() {
                 "click" => {
                     if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
                         Acao::Click { x, y }
-                    } else if let Some(t) = texto(&v, "target") {
-                        Acao::ClickNoTexto { texto: t }
+                    } else if let Some(t) = alvo_texto(&v) {
+                        if idx > 0 {
+                            Acao::ClickNoTextoIndice { texto: t, indice: idx }
+                        } else {
+                            Acao::ClickNoTexto { texto: t }
+                        }
                     } else {
                         return "ERROR: click needs target text or x,y".into();
                     }
                 }
-                "double_click" => match (numero(&v, "x"), numero(&v, "y")) {
-                    (Some(x), Some(y)) => Acao::DuploClick { x, y },
-                    _ => match texto(&v, "target") {
-                        Some(t) => Acao::ClickNoTexto { texto: t },
-                        None => return "ERROR: double_click needs target text or x,y".into(),
-                    },
-                },
-                "right_click" => match (numero(&v, "x"), numero(&v, "y")) {
-                    (Some(x), Some(y)) => Acao::BotaoDireito { x, y },
-                    _ => return "ERROR: right_click needs x,y".into(),
-                },
+                "double_click" => {
+                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                        Acao::DuploClick { x, y }
+                    } else if let Some(t) = alvo_texto(&v) {
+                        Acao::DuploClickNoTexto { texto: t, indice: idx }
+                    } else {
+                        return "ERROR: double_click needs target text or x,y".into();
+                    }
+                }
+                "right_click" => {
+                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                        Acao::BotaoDireito { x, y }
+                    } else if let Some(t) = alvo_texto(&v) {
+                        match centro_de(h, &t) {
+                            Ok((x, y, _)) => Acao::BotaoDireito { x, y },
+                            Err(e) => return format!("ERROR: {e}"),
+                        }
+                    } else {
+                        return "ERROR: right_click needs target text or x,y".into();
+                    }
+                }
+                "middle_click" => {
+                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                        Acao::MeioClick { x, y }
+                    } else if let Some(t) = alvo_texto(&v) {
+                        match centro_de(h, &t) {
+                            Ok((x, y, _)) => Acao::MeioClick { x, y },
+                            Err(e) => return format!("ERROR: {e}"),
+                        }
+                    } else {
+                        return "ERROR: middle_click needs target text or x,y".into();
+                    }
+                }
+                "hover" => {
+                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                        Acao::Hover { x, y }
+                    } else if let Some(t) = alvo_texto(&v) {
+                        match centro_de(h, &t) {
+                            Ok((x, y, _)) => Acao::Hover { x, y },
+                            Err(e) => return format!("ERROR: {e}"),
+                        }
+                    } else {
+                        return "ERROR: hover needs target text or x,y".into();
+                    }
+                }
                 "type" => match texto(&v, "text") {
                     Some(t) => Acao::Digitar(t),
                     None => return "ERROR: type needs text".into(),
+                },
+                "paste" => match texto(&v, "text") {
+                    Some(t) => Acao::Colar(t),
+                    None => return "ERROR: paste needs text".into(),
                 },
                 "keys" => match texto(&v, "keys") {
                     Some(t) => Acao::Teclas(t),
                     None => return "ERROR: keys needs keys (e.g. ctrl+s)".into(),
                 },
-                "scroll" => Acao::Rolar {
-                    para_cima: texto(&v, "direction").as_deref() != Some("down"),
-                    passos: numero(&v, "amount").unwrap_or(3).clamp(1, 30) as u32,
-                },
+                "scroll" => {
+                    let cima = texto(&v, "direction").as_deref() != Some("down");
+                    let passos = numero(&v, "amount").unwrap_or(3).clamp(1, 30) as u32;
+                    match (numero(&v, "x"), numero(&v, "y")) {
+                        (Some(x), Some(y)) => Acao::RolarEm { x, y, para_cima: cima, passos },
+                        _ => Acao::Rolar { para_cima: cima, passos },
+                    }
+                }
                 "drag" => {
                     let de = v.get("from").and_then(|a| a.as_array()).filter(|a| a.len() == 2);
                     let ate = v.get("to").and_then(|a| a.as_array()).filter(|a| a.len() == 2);
@@ -174,6 +329,18 @@ pub fn executar(tool: &str, args: &str) -> String {
                     Some(t) => Acao::FocarJanela { titulo: t },
                     None => return "ERROR: focus needs window".into(),
                 },
+                "launch" => match texto(&v, "app").or_else(|| texto(&v, "target")).or_else(|| texto(&v, "text")) {
+                    Some(t) => Acao::Abrir(t),
+                    None => return "ERROR: launch needs app (a name, a path or a URL)".into(),
+                },
+                "pause" => Acao::Pausa { ms: numero(&v, "ms").unwrap_or(500).clamp(0, 10000) as u64 },
+                "window_state" => {
+                    let Some(t) = texto(&v, "window").or_else(|| texto(&v, "target")) else {
+                        return "ERROR: window_state needs window (a title substring)".into();
+                    };
+                    let estado = texto(&v, "state").unwrap_or_else(|| "max".into());
+                    Acao::EstadoJanela { titulo: t, estado }
+                }
                 outro => return format!("ERROR: unknown action {outro}"),
             };
             match m.fazer(h, acao) {
