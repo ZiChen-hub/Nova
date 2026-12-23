@@ -640,6 +640,9 @@ unsafe fn px_conversa(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: Re
         if tem_links {
             y += CARTOES_H + 6.0;
         }
+        if !*eu {
+            y += 28.0; // o botão de copiar a resposta fica embaixo do balão, dentro da área visível
+        }
     }
     if pensando {
         y += rot + 30.0 + gap;
@@ -706,24 +709,31 @@ unsafe fn px_conversa(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: Re
             dc.PopLayer();
         }
         dc.SetTransform(&old);
-        // clicar copia a mensagem (a bolha toda) e o botão ao lado também; a resposta do assistente ganha o botão de copiar
+        // clicar copia a mensagem (a bolha toda); a resposta do assistente tem um botão "Copiar" visível embaixo do balão
         let copiou = p.copiado_i == *i as i32 && now - p.copiado_at < 1400.0;
-        if copiou {
-            let q = if *eu { rf(r.left - 86.0, r.top, r.left - 6.0, r.top + 18.0) } else { rf(r.right + 32.0, r.top, (r.right + 112.0).min(area.right - 2.0), r.top + 18.0) };
-            text(dc, br, &tr("Copiado"), if *eu { &f.small_r } else { &f.small }, q, GREEN);
+        if copiou && *eu {
+            let q = rf(r.left - 86.0, r.top, r.left - 6.0, r.top + 18.0);
+            text(dc, br, &tr("Copiado"), &f.small_r, q, GREEN);
         }
         add_hit(HitId::ChatMsg, r, *i as i32);
         if !*eu {
-            // o botão de copiar a resposta (círculo pequeno acima da direita do balão; sempre à vista, acende no hover)
-            let cb = rf(r.right + 4.0, r.top + 2.0, r.right + 26.0, r.top + 24.0);
+            // o botão de copiar a resposta: pílula com ícone e rótulo, sempre visível, dentro da área com recorte
+            let py = r.bottom + if links.is_empty() { 5.0 } else { 6.0 + CARTOES_H + 6.0 };
+            let pb = rf(r.left, py, (r.left + 88.0).min(area.right - 2.0), py + 22.0);
             let hov = hover(HitId::ChatCopiar, *i as i32);
             let qc = hq(HitId::ChatCopiar, *i as i32);
-            if copiou || hov || qc > 0.05 {
-                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, if copiou { 0.16 } else { 0.06 + 0.12 * qc.min(1.0) })));
-                dc.FillEllipse(&ell(pt((cb.left + cb.right) / 2.0, (cb.top + cb.bottom) / 2.0), 10.5, 10.5), br);
+            let cor_ok = GREEN;
+            br.SetColor(&tinta(&if copiou { alfa(cor_ok, 0.22) } else { col(1.0, 1.0, 1.0, 0.09 + 0.07 * qc.min(1.0)) }));
+            dc.FillRoundedRectangle(&comum::rr(pb, 11.0, 11.0), br);
+            if hov && !copiou {
+                br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.10)));
+                dc.DrawRoundedRectangle(&comum::rr(rf(pb.left + 0.4, pb.top + 0.4, pb.right - 0.4, pb.bottom - 0.4), 11.0, 11.0), br, 0.8, None);
             }
-            sym(dc, br, if copiou { "checkmark" } else { "doc.on.doc" }, around((cb.left + cb.right) / 2.0, (cb.top + cb.bottom) / 2.0, 11.0, 10.0), if copiou { GREEN } else if hov { WHITE } else { col(1.0, 1.0, 1.0, 0.42) });
-            add_hit(HitId::ChatCopiar, rf(cb.left - 4.0, cb.top - 2.0, cb.right + 4.0, cb.bottom + 2.0), *i as i32);
+            let ic = rf(pb.left + 8.0, pb.top + 5.0, pb.left + 20.0, pb.top + 17.0);
+            sym(dc, br, if copiou { "checkmark" } else { "doc.on.doc" }, ic, if copiou { cor_ok } else if hov { WHITE } else { col(1.0, 1.0, 1.0, 0.72) });
+            let rot = tr(if copiou { "Copiado" } else { "Copiar" });
+            text(dc, br, &rot, &f.sub, rf(pb.left + 24.0, pb.top + 2.0, pb.right - 4.0, pb.bottom - 2.0), if copiou { cor_ok } else if hov { WHITE } else { col(1.0, 1.0, 1.0, 0.78) });
+            add_hit(HitId::ChatCopiar, rf(pb.left, pb.top, pb.right, pb.bottom), *i as i32);
         }
         if !links.is_empty() {
             cartoes_fontes(dc, br, r.left, r.bottom + 6.0, (direita - r.left - 36.0).max(200.0), links, *i);
@@ -3134,6 +3144,14 @@ fn conversa_poe(u: &str, r: &str) {
         }
     }
     conversa_grava();
+}
+/// a história compartilhada entre o Jarvis e a Siri (o mesmo cérebro e a mesma conversa guardada em disco)
+pub(crate) fn historico_compartilhado(max: usize) -> Vec<(String, String)> {
+    conversa().iter().rev().take(max).rev().cloned().collect()
+}
+/// uma troca nova vinda de qualquer um dos dois assistentes
+pub(crate) fn conversa_compartilhada_poe(u: &str, r: &str) {
+    conversa_poe(u, r);
 }
 /// uma conversa nova (como o "Nova conversa" do Claude e do ChatGPT): a IA esquece o contexto
 fn conversa_nova() {

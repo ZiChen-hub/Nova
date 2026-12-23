@@ -1155,12 +1155,22 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_SIRI_FIM => {
             let r = Box::from_raw(l.0 as *mut (String, bool));
             if w_.0 as i32 == NUM.load(Ordering::SeqCst) && st.open {
+                let bruto = r.0.clone();
                 st.erro = r.1;
-                st.a = r.0.clone();
+                // o mesmo cérebro do Jarvis: as ações @ (abrir app, música, tarefas, memória...) também valem aqui;
+                // o painel da Siri só mostra o texto, sem voz
+                let (texto, feito) = if !st.erro { crate::ilha::processar_resposta_externa(&st.q, &bruto) } else { (bruto.clone(), String::new()) };
+                st.a = if texto.trim().is_empty() {
+                    if feito.trim().is_empty() { texto.clone() } else { format!("{}.", feito.trim().trim_end_matches('.')) }
+                } else if feito.trim().is_empty() || texto.to_lowercase().contains(&feito.to_lowercase()) {
+                    texto.clone()
+                } else {
+                    format!("{texto}\n\n{feito}")
+                };
                 if !st.erro {
-                    let (q0, a0) = (st.q.clone(), st.a.clone());
-                    hist_poe(&q0, &a0); // guarda a troca: a Siri lembra depois e no próximo reinício
-                    crate::assistente::turno_concluido(&q0, &a0); // aprende preferências/hábitos e reflete de tempos em tempos
+                    let q0 = st.q.clone();
+                    crate::ilha::conversa_compartilhada_poe(&q0, &bruto); // a mesma conversa do Jarvis, guardada em disco
+                    crate::assistente::turno_concluido(&q0, &texto); // aprende preferências/hábitos e reflete de tempos em tempos
                 }
                 st.busy = false;
                 st.scroll = 0.0;
@@ -1562,12 +1572,24 @@ pub fn perguntar_com(q: &str, teste: bool) {
         SetTimer(st.wnd, T_PONTOS, 420, None);
     }
     let to = st.wnd.0 as isize;
-    let q = q.to_string();
+    // a Siri usa o mesmo cérebro, a mesma memória e o mesmo histórico de conversa do Jarvis; só muda a saída (texto, sem voz)
+    let hist = crate::ilha::historico_compartilhado(6);
+    let mut prompt = String::new();
+    if !hist.is_empty() {
+        prompt += "Conversation so far:\n";
+        for (u, r) in &hist {
+            prompt += &format!("User: {u}\nAssistant: {r}\n");
+        }
+        prompt += "\nUser now says: ";
+    }
+    prompt += q;
+    let sistema = sr::com_instrucoes(&format!("{} {}", crate::ilha::sistema_unificado("Siri", q, true), contexto()));
+    crate::visao::tocar_atividade();
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let r = pergunta(&q, num, None);
+        let r = pergunta(&prompt, num, Some(&sistema));
         let b = Box::into_raw(Box::new(r));
         unsafe {
             if PostMessageW(HWND(to as *mut _), WM_SIRI_FIM, WPARAM(num as usize), LPARAM(b as isize)).is_err() {

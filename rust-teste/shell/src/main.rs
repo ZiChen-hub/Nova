@@ -4,6 +4,7 @@
 
 mod abrir;
 mod drive; // o braço do Jarvis: UI Automation + mouse/teclado de verdade (crate nova-drive)
+mod visao; // visão e percepção contínua (MiniSkydive): screenshot + OCR com caixas + observador ambiente
 mod sf_baixar; // a SF-Pro.ttf (SF Symbols) para quem atualizou, baixada da Apple em segundo plano
 mod bolha; // a dica e o aviso rápido do rust-glass em vidro (Animações líquidas)
 mod previa; // prévia das janelas no Dock (issue #467)
@@ -187,6 +188,9 @@ fn main() {
     if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-ia=")) {
         shell::load_settings();
         std::process::exit(siri::teste_ia(q)); // três perguntas pela Ilha (tempos em %TEMP%\nova-teste-ia.txt)
+    }
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-visao=")) {
+        std::process::exit(visao::teste(out)); // captura de tela real + OCR com caixas (MiniSkydive)
     }
     if let Some(m) = args.iter().find_map(|a| a.strip_prefix("--teste-falar=")) {
         std::process::exit(voz::teste_falar(m)); // fala uma frase com a voz da nuvem (resultado em %TEMP%\nova-teste-falar.txt)
