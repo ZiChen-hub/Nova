@@ -456,6 +456,17 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
     if base.len() < 3 {
         return None;
     }
+    // o Whisper as vezes escreve o nome em chines (Jarvis -> 贾维斯); aceita as formas comuns
+    if base == "jarvis" {
+        const ALIASES: [&str; 10] = ["贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "查维斯", "佳维丝"];
+        for al in ALIASES {
+            if let Some(pos) = texto.find(al) {
+                let resto = &texto[pos + al.len()..];
+                let resto = resto.trim_start_matches(|c: char| c == ',' || c == '，' || c == '.' || c == '。' || c == '!' || c == '！' || c == '?' || c == '？' || c.is_whitespace());
+                return Some(resto.trim().to_string());
+            }
+        }
+    }
     let base_som = som_de(&base);
     // 1 letra de diferença para nomes curtos (com 2, "jamais" passava por "jarvis"); 2 a partir de 8 letras
     let tol = if base.chars().count() >= 8 { 2 } else { 1 };
@@ -560,7 +571,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             let rms = if a.is_empty() { 0.0 } else { (a.iter().map(|&x| x as f64 * x as f64).sum::<f64>() / a.len() as f64).sqrt() / 32768.0 };
             // o ruído da sala: desce na hora, sobe devagar
             piso = if rms < piso { rms.max(0.0002) } else { piso * 0.995 + rms * 0.005 };
-            let lim = (piso * 3.0).max(0.006);
+            let lim = (piso * 2.5).max(0.0025);
             // a própria voz da Ilha falando não conta
             let fala_da_ilha = falando_agora();
             if !falando {
@@ -574,6 +585,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                         falando = true;
                         silencio = 0;
                         fala = pre.iter().flatten().copied().collect();
+                        log!("voz: fala detectada na escuta do nome (rms {rms:.4}, limite {lim:.4})");
                     }
                 } else {
                     seguidos = 0;
@@ -594,12 +606,20 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 match whisper_texto(&wav_de(&trecho), "") {
                     Ok(t) => {
                         let t = limpa_whisper(&t);
-                        if let Some(resto) = acha_nome(&t, nome) {
-                            log!("voz: nome ouvido pelo Whisper (\"{t}\")");
-                            WSERV_USO.store(agora(), Ordering::SeqCst); // chamar pelo nome é uso de verdade
-                            if gen == PAL_GEN.load(Ordering::SeqCst) {
-                                let pergunta = if resto.chars().count() >= 3 { Box::into_raw(Box::new(resto)) as isize } else { 0 };
-                                let _ = PostMessageW(HWND(to as *mut _), msg, WPARAM(1), LPARAM(pergunta));
+                        match acha_nome(&t, nome) {
+                            Some(resto) => {
+                                log!("voz: nome ouvido pelo Whisper (\"{t}\")");
+                                WSERV_USO.store(agora(), Ordering::SeqCst); // chamar pelo nome é uso de verdade
+                                if gen == PAL_GEN.load(Ordering::SeqCst) {
+                                    let pergunta = if resto.chars().count() >= 3 { Box::into_raw(Box::new(resto)) as isize } else { 0 };
+                                    let _ = PostMessageW(HWND(to as *mut _), msg, WPARAM(1), LPARAM(pergunta));
+                                }
+                            }
+                            None => {
+                                if !t.trim().is_empty() {
+                                    let amostra: String = t.chars().take(80).collect();
+                                    log!("voz: escuta ouviu \"{amostra}\" (sem o nome)");
+                                }
                             }
                         }
                     }
