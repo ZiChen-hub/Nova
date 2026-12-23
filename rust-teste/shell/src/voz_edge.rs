@@ -454,10 +454,32 @@ fn edge_limpa(t: &str) -> String {
         if l.trim_start().starts_with('@') {
             continue; // comandos (@open, @volume...): não são falados
         }
+        // marcas de Markdown/listas que ficariam estranhas na voz ("- item", "1. item", "# título", "> citação")
+        let mut l = l.trim_start();
+        while let Some(r) = l.strip_prefix(['#', '>']) {
+            l = r.trim_start();
+        }
+        for p in ["- ", "* ", "+ "] {
+            if let Some(r) = l.strip_prefix(p) {
+                l = r;
+                break;
+            }
+        }
+        let sem_num = l.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['.', ')', '、']);
+        if sem_num.len() + 3 < l.len() {
+            l = sem_num.trim_start();
+        }
         out.push_str(l);
         out.push(' ');
     }
-    out.replace("**", "").replace("__", "").replace('`', "").replace("  ", " ").trim().to_string()
+    let mut s = out.replace("**", "").replace("__", "").replace('`', "").replace("~~", "");
+    if s.contains('|') {
+        s = s.replace('|', "，");
+    }
+    while s.contains("  ") {
+        s = s.replace("  ", " ");
+    }
+    s.trim().to_string()
 }
 fn edge_xml(t: &str) -> String {
     t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
@@ -568,6 +590,7 @@ fn edge_sintetiza(texto: &str, voz_curta: &str, gen: i32) -> Option<Vec<u8>> {
 
 // ---- tocar o MP3 pelo MCI (o mesmo player das amostras de voz da Ilha). O MCI não carrega o driver mpegvideo numa
 // thread qualquer (MCIERR 266): os comandos rodam na thread da interface (a principal), que tem a fila de mensagens.
+static EDGE_ARQ: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 fn edge_na_ui() -> bool {
     let h = crate::shell::msg_wnd();
     if h.0.is_null() {
@@ -601,6 +624,12 @@ fn edge_cmd(cmd: String, ret_len: bool) -> (i64, String) {
 pub fn edge_para() {
     let _ = edge_cmd("stop nova_voz_edge".into(), false);
     let _ = edge_cmd("close nova_voz_edge".into(), false);
+    // o MP3 temporário sai junto (antes ficava em %TEMP% até a próxima fala)
+    if let Ok(mut g) = EDGE_ARQ.lock() {
+        if let Some(p) = g.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 fn edge_toca(mp3: &[u8], voz: &str, gen: i32, t0: u64) -> bool {
     let dir = std::env::temp_dir();
@@ -616,6 +645,9 @@ fn edge_toca(mp3: &[u8], voz: &str, gen: i32, t0: u64) -> bool {
     if std::fs::write(&path, mp3).is_err() {
         log!("voz: edge não gravou o MP3 temporário");
         return false;
+    }
+    if let Ok(mut g) = EDGE_ARQ.lock() {
+        *g = Some(path.clone());
     }
     let vol = (volume_voz() * 1000.0).round() as i32;
     let _ = edge_cmd("close nova_voz_edge".into(), false);
@@ -645,10 +677,16 @@ fn edge_toca(mp3: &[u8], voz: &str, gen: i32, t0: u64) -> bool {
     log!("voz: edge ({voz}) falando {dur} ms ({} bytes, {} ms de espera)", mp3.len(), agora() - t0);
     true
 }
+/// depois de uma falha (sem internet, serviço fora), o Edge fica de lado por 5 min: cada frase cairia em 12 s de
+/// espera antes da voz do Windows, e a resposta sairia muda por todo esse tempo
+static EDGE_FALHA_ATE: AtomicU64 = AtomicU64::new(0);
 /// fala pelo Edge Neural; false = não falou (quem chamou usa a voz de reserva)
 pub fn fala_edge(texto: &str, nome_voz: &str, gen: i32) -> bool {
     if gen != FALA_GEN.load(Ordering::SeqCst) {
         return true;
+    }
+    if agora() < EDGE_FALHA_ATE.load(Ordering::SeqCst) {
+        return false; // falhou há pouco: a voz do Windows lê na hora
     }
     let voz = edge_voz(nome_voz);
     let limpo = edge_limpa(texto);
@@ -658,19 +696,52 @@ pub fn fala_edge(texto: &str, nome_voz: &str, gen: i32) -> bool {
     }
     FALA_FIM.store(agora() + 30000, Ordering::SeqCst);
     let t0 = agora();
+    let partes = edge_partes(&limpo);
     let mut todos: Vec<u8> = Vec::new();
-    for p in edge_partes(&limpo) {
-        if gen != FALA_GEN.load(Ordering::SeqCst) {
-            return true;
-        }
-        match edge_sintetiza(&p, &voz, gen) {
+    // uma parte só (quase sempre): sintetiza e toca. Várias (resposta longa): sintetiza 3 de cada vez (a espera do
+    // serviço é o que pesa) e junta na ordem, sem mudar o áudio
+    if partes.len() == 1 {
+        match edge_sintetiza(&partes[0], &voz, gen) {
             Some(mut b) => todos.append(&mut b),
             None => {
                 if gen == FALA_GEN.load(Ordering::SeqCst) {
                     FALA_FIM.store(0, Ordering::SeqCst);
                 }
+                EDGE_FALHA_ATE.store(agora() + 5 * 60_000, Ordering::SeqCst);
                 log!("voz: edge ({voz}) não falou; tenta a voz do Windows");
                 return false;
+            }
+        }
+    } else {
+        let mut feitos: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
+        let mut i = 0usize;
+        while i < partes.len() {
+            if gen != FALA_GEN.load(Ordering::SeqCst) {
+                return true;
+            }
+            let fim = (i + 3).min(partes.len());
+            let mut hs = Vec::new();
+            for k in i..fim {
+                let (p, v) = (partes[k].clone(), voz.clone());
+                hs.push((k, std::thread::spawn(move || edge_sintetiza(&p, &v, gen))));
+            }
+            for (k, h) in hs {
+                feitos.push((k, h.join().unwrap_or(None)));
+            }
+            i = fim;
+        }
+        feitos.sort_by_key(|x| x.0);
+        for (_, r) in feitos {
+            match r {
+                Some(mut b) => todos.append(&mut b),
+                None => {
+                    if gen == FALA_GEN.load(Ordering::SeqCst) {
+                        FALA_FIM.store(0, Ordering::SeqCst);
+                    }
+                    EDGE_FALHA_ATE.store(agora() + 5 * 60_000, Ordering::SeqCst);
+                    log!("voz: edge ({voz}) não falou; tenta a voz do Windows");
+                    return false;
+                }
             }
         }
     }
@@ -684,6 +755,8 @@ pub fn fala_edge(texto: &str, nome_voz: &str, gen: i32) -> bool {
     let ok = edge_toca(&todos, &voz, gen, t0);
     if !ok && gen == FALA_GEN.load(Ordering::SeqCst) {
         FALA_FIM.store(0, Ordering::SeqCst);
+    } else {
+        EDGE_FALHA_ATE.store(0, Ordering::SeqCst);
     }
     ok
 }

@@ -1145,6 +1145,7 @@
 { L"Ampliação mais suave e saltos que sempre terminam no chão.", L"更平滑的放大效果，弹跳总会落回原位。" },
 { L"Animações com mola", L"弹簧动画" },
 { L"Aperte Win+J e fale com a IA.", L"按下 Win+J 与 AI 对话。" },
+{ L"Aperte Win+J para falar ou Win+Shift+J para escrever.", L"按 Win+J 说话，或按 Win+Shift+J 直接打字。" },
 { L"Aperte Win+J e fale: a ilha ouve, responde em voz alta e pode abrir apps e sites, pesquisar no Google e controlar a música, o volume e o timer. Usa o serviço de IA escolhido em Apple Intelligence e Siri.", L"按下 Win+J 并说话：灵动岛会聆听、大声回答，还能打开 App 和网站、在 Google 中搜索，并控制音乐、音量和计时器。它使用在“Apple 智能与 Siri”中选择的 AI 服务。" },
 { L"Assistente", L"助理" },
 { L"Assistente de voz", L"语音助理" },

@@ -5970,7 +5970,7 @@ unsafe fn draw_lista(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, l: f32,
     let top = a.rol[a.sub].min(n.saturating_sub(linhas()));
     a.rol[a.sub] = top;
     if n == 0 {
-        const VAZIO: [&str; 7] = ["Aperte Win+J e fale com a IA.", "Sem tarefas. Diga: “anota comprar pão”.", "Sem lembretes. Diga: “me lembra às 15h de ligar pro João”.", "Sem hábitos. Diga: “cria o hábito beber água”.", "Nada guardado. Diga: “lembra que eu prefiro respostas curtas”.", "", "Sem rotinas. Diga: “quando eu disser bom dia, toca minha playlist”."];
+        const VAZIO: [&str; 7] = ["Aperte Win+J para falar ou Win+Shift+J para escrever.", "Sem tarefas. Diga: “anota comprar pão”.", "Sem lembretes. Diga: “me lembra às 15h de ligar pro João”.", "Sem hábitos. Diga: “cria o hábito beber água”.", "Nada guardado. Diga: “lembra que eu prefiro respostas curtas”.", "", "Sem rotinas. Diga: “quando eu disser bom dia, toca minha playlist”."];
         text(dc, br, &tr(VAZIO[a.sub.min(6)]), &f.small_c, rf(l, y + 18.0, r, y + 36.0), GRAY);
         return;
     }

@@ -586,7 +586,7 @@ unsafe fn px_conversa(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: Re
     if msgs.is_empty() && !pensando {
         let my = (area.top + area.bottom) / 2.0;
         sym(dc, br, "captions.bubble.fill", around((area.left + area.right) / 2.0, my - 22.0, 34.0, 30.0), col(1.0, 1.0, 1.0, 0.18));
-        text(dc, br, &tr("Aperte Win+J e fale com a IA."), &fonte_n(12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER), rf(area.left, my + 2.0, area.right, my + 20.0), GRAY);
+        text(dc, br, &tr("Aperte Win+J para falar ou Win+Shift+J para escrever."), &fonte_n(12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER), rf(area.left, my + 2.0, area.right, my + 20.0), GRAY);
         px_menu_ia(dc, br);
         return;
     }

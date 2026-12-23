@@ -120,6 +120,7 @@
 { L"Rotina salva", L"Routine saved" },
 { L"Rotina apagada", L"Routine removed" },
 { L"Aperte Win+J e fale com a IA.", L"Press Win+J and talk to the AI." },
+{ L"Aperte Win+J para falar ou Win+Shift+J para escrever.", L"Press Win+J to speak, or Win+Shift+J to type." },
 { L"Sem tarefas. Diga: “anota comprar pão”.", L"No tasks. Say: “note: buy bread”." },
 { L"Sem lembretes. Diga: “me lembra às 15h de ligar pro João”.", L"No reminders. Say: “remind me at 3 pm to call John”." },
 { L"Sem hábitos. Diga: “cria o hábito beber água”.", L"No habits. Say: “create the habit drink water”." },

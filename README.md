@@ -48,6 +48,15 @@ Nova 是基于 WacOS 源码的个人自用、非商业修改版，把 Windows 11
 
 每次发版保持三处一致：Git tag `vX.Y`、Release 资产名 `Nova-vX.Y.zip`、包内 `bin\versao.txt` 第一行为 `vX.Y`。
 
+## Jarvis 语音助理（语音与打字）
+
+- `Win+J`：开始聆听（再按一次取消）。说完自动回答并朗读。
+- `Win+Shift+J`：直接打开输入框用键盘提问，不用先按 `Win+J` 再点键盘图标；输入期间灵动岛保持展开，不会被语音超时回调收回。`Enter` 发送，`Esc` 关闭。
+- 唤醒词：在 设置 → 灵动岛 → 助理 打开「按名字呼叫」，说「Jarvis / 贾维斯」即可（支持常见中文音译变体）。
+- 语音（朗读）：设置 → 灵动岛 → 声音 可选 **Edge Neural**（微软神经网络音色，免费、无需 key、需联网），默认中文男声 `zh-CN-YunxiNeural`，也可选云扬、云健、晓晓、晓伊、英式男声 `en-GB-OliverNeural` 等。连接失败或无网时自动改用 Windows 本地语音，并在 5 分钟内直接走本地语音，避免每句都等超时。
+- 记忆：对话与 `@remember` 记住的内容会写入 `%APPDATA%\Shell`，重启或间隔较久后仍能接上；Siri 与 Jarvis 共享这份记忆。
+- 麦克风无声时，回答会直接提示「输入电平几乎为 0」，并推荐改用 `Win+Shift+J` 打字。
+
 ## 内置 Nova Drive（Jarvis 的“手”）
 
 从 v1.1 起，语音助理 Jarvis 自带原生电脑操控层（不再需要额外安装 Stormrider）：
