@@ -2712,8 +2712,8 @@ fn want() -> Mode {
     if st.overview || crate::isla_bridge::should_yield_notch() {
         return Mode::Hidden;
     }
-    if ia().fase != IaFase::Nada && !st.full && !(ia().no_painel && st.open_on && st.on) {
-        return Mode::Ia; // a IA aparece mesmo com a ilha desligada (só enquanto conversa)
+    if (ia().fase != IaFase::Nada || ia().digitando) && !st.full && !(ia().no_painel && st.open_on && st.on) {
+        return Mode::Ia; // a IA aparece mesmo com a ilha desligada (só enquanto conversa ou escreve)
     }
     if !st.on && st.temp && !st.full {
         return if st.open_on { Mode::Open } else { Mode::Hidden };
@@ -3335,7 +3335,7 @@ fn step_ia_bars() {
 /// a escuta do nome (ilha_ia_palavra): só com a IA ligada e parada; muda só quando o pedido muda
 fn ia_palavra_liga() {
     let a = ia();
-    let quer = if a.on && a.palavra && a.fase == IaFase::Nada { a.nome.clone() } else { String::new() };
+    let quer = if a.on && a.palavra && a.fase == IaFase::Nada && !a.digitando { a.nome.clone() } else { String::new() };
     if quer == a.pal_atual {
         return;
     }
@@ -3348,10 +3348,14 @@ fn ia_palavra_liga() {
 }
 fn ia_fecha() {
     let a = ia();
+    let estava = a.fase != IaFase::Nada || a.digitando;
     if a.digitando {
         escrita_fim();
     }
     if a.fase == IaFase::Nada {
+        if estava {
+            update(); // só estava escrevendo (barra compacta ou painel): recalcula o modo
+        }
         return;
     }
     a.num += 1;
@@ -3374,6 +3378,37 @@ fn ia_fecha() {
     update();
     ia_palavra_liga();
 }
+/// abre o Jarvis já no modo de escrever (Win+Shift+J ou o ícone de teclado): cancela qualquer escuta/resposta
+/// pendente para o texto digitado não ser sobrescrito por ela, e mostra o campo na barra ou no painel aberto
+fn ia_digitar_inicia() {
+    let st = s();
+    let a = ia();
+    if !a.on || st.full {
+        return;
+    }
+    if st.open_on && st.tab == TAB_IA && a.grande && st.on {
+        a.no_painel = true;
+        escrita_comeca();
+        update();
+        start_frames();
+        return;
+    }
+    if a.fase != IaFase::Nada {
+        a.num += 1; // uma resposta que ainda venha é descartada
+        crate::voz::parar(); // larga o microfone
+        crate::voz::palavra_parar();
+        a.pal_atual.clear();
+        a.fase = IaFase::Nada;
+        unsafe {
+            let _ = KillTimer(st.wnd, TM_IAFIM);
+            let _ = KillTimer(st.wnd, TM_CONT);
+        }
+    }
+    a.no_painel = false;
+    escrita_comeca();
+    update();
+    start_frames();
+}
 fn ia_comeca() {
     let st = s();
     let a = ia();
@@ -3383,6 +3418,9 @@ fn ia_comeca() {
     if st.full {
         log!("ilha: IA chamada com tela cheia; ignorada");
         return;
+    }
+    if a.digitando {
+        escrita_fim(); // Win+J com o campo aberto: larga o teclado e volta a ouvir
     }
     if a.fase == IaFase::Ouvindo {
         ia_fecha(); // o atalho de novo enquanto ouve: desiste
@@ -3448,6 +3486,7 @@ fn escrita_fim() {
         }
     }
     update_timers();
+    ia_palavra_liga(); // terminou de escrever e a IA está parada: a escuta do nome volta
 }
 fn escrita_comeca() {
     let a = ia();
@@ -7231,6 +7270,7 @@ fn largura_texto(t: &str, tf: &IDWriteTextFormat) -> f32 {
 /// ouve ou pensa (como a luz da Siri), o texto com o cursor, o botão de mandar e o microfone redondo laranja→rosa
 unsafe fn draw_entrada(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, r: RectF) {
     let a = ia();
+    let f = fonts();
     let ac = { let x = ui::accent(); col(x.r, x.g, x.b, 1.0) };
     let (h, cy, cxr) = (r.bottom - r.top, (r.top + r.bottom) / 2.0, (r.left + r.right) / 2.0);
     let rad = h / 2.0;
@@ -7310,6 +7350,9 @@ unsafe fn draw_entrada(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, r: Re
     // o texto com o cursor, a seleção e a rolagem até o cursor (ilha_painel.rs)
     let _ = (&mut t, ac);
     if a.digitando && a.escrito.is_empty() {
+        // a dica continua à vista enquanto o campo está vazio e com o cursor
+        let ph = format!("{} {}…", tr("Escreva ou fale com"), a.nome);
+        text(dc, br, &ph, &f.sub, rf(trr.left + 6.0, trr.top, trr.right, trr.bottom), col(1.0, 1.0, 1.0, 0.35));
         px_campo_texto(dc, br, trr, cy, "", c);
     } else {
         px_campo_texto(dc, br, trr, cy, &t, c);
@@ -9165,7 +9208,7 @@ fn click_hit(h: Hit, p: Ponto) {
             a.no_painel = st.mode == Mode::Open && a.grande && a.fase != IaFase::Ouvindo;
             ia_comeca();
         }
-        HitId::IaTecla => escrita_comeca(),
+        HitId::IaTecla => ia_digitar_inicia(),
         HitId::IaSub => ia().sub = SUB_ORDEM[(h.arg.max(0) as usize).min(SUB_ORDEM.len() - 1)],
         HitId::IaExp => {
             ia_fecha();
@@ -9459,7 +9502,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                         ia_fecha();
                     } else if txt.trim().is_empty() {
                         if crate::voz::ultimo_pico() < 0.001 {
-                            ia_resposta(tr("O microfone está sem som (nível quase zero). Confira se o microfone está mudo no Windows ou clique no teclado para escrever."), true, false);
+                            ia_resposta(tr("O microfone está sem som (nível quase zero). Confira se o microfone está mudo no Windows ou aperte Win+Shift+J para escrever."), true, false);
                         } else {
                             ia_resposta(tr("Não ouvi nada. Fale de novo com Win+J."), true, false);
                         }
@@ -9927,8 +9970,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 escrita_fim();
                 if ia().fase == IaFase::Ouvindo && !ia().no_painel {
                     ia_fecha(); // a barra compacta não fica presa em "ouvindo" depois de sair do campo
-                }
-                if !st.running {
+                } else if ia().fase == IaFase::Nada {
+                    update(); // saiu do campo da barra compacta (sem fase): recolhe a barra
+                } else if !st.running {
                     paint();
                 }
             }
@@ -10870,6 +10914,26 @@ pub fn assistente() {
     if ia_on() {
         post(WM_IL_IA, 0, 0);
     }
+}
+/// qualquer thread: abre o Jarvis no modo de escrever (Win+Shift+J). De novo enquanto escreve na barra, fecha.
+pub fn assistente_digitar() {
+    if !ia_on() {
+        return;
+    }
+    shell::na_interface(Box::new(|| {
+        let a = ia();
+        let st = s();
+        if a.digitando && !(st.open_on && st.tab == TAB_IA && a.grande) {
+            escrita_fim();
+            if a.fase == IaFase::Nada {
+                ia_fecha();
+            } else {
+                update();
+            }
+            return;
+        }
+        ia_digitar_inicia();
+    }));
 }
 /// a frase como se tivesse sido falada (WM_COPYDATA 'ILIA': scripts e testes)
 pub fn assistente_texto(t: &str) {

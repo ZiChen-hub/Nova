@@ -692,6 +692,11 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         eat(st);
         return LRESULT(1);
     }
+    if st.win_down && down && vk == 'J' as u32 && shift && !ctrl && !alt && crate::ilha::ia_on() {
+        eat(st);
+        crate::ilha::assistente_digitar(); // Win+Shift+J: o Jarvis já abre o campo de escrever (sem microfone)
+        return LRESULT(1);
+    }
     if st.win_down && down && !st.win_combo && vk == 'J' as u32 && !shift && !ctrl && !alt && crate::ilha::ia_on() {
         eat(st);
         crate::ilha::assistente(); // Win+J: a IA da Ilha ouve (pedido de 01/12/2026, "estilo Jarvis"); de novo enquanto ouve, desiste

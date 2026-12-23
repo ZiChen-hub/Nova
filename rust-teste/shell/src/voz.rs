@@ -490,6 +490,7 @@ fn wo_toca_taxa(pcm: &[u8], gen: i32, taxa: u32) -> bool {
 include!("voz_azure.rs");
 include!("voz_ouvir.rs");
 include!("voz_fish_eleven.rs");
+include!("voz_edge.rs");
 /// o volume da voz do assistente (Ajustes da Ilha, ilha_ia_volume 0..100)
 pub fn volume_voz() -> f32 {
     shell::setting("ilha_ia_volume", "100").parse::<f32>().unwrap_or(100.0).clamp(0.0, 100.0) / 100.0
@@ -509,6 +510,7 @@ pub fn calar() {
     // o fluxo de frases também acaba
     *FLUXO.lock().unwrap() = None;
     FLUXO_ABERTO.store(false, Ordering::SeqCst);
+    edge_para(); // o MP3 do Edge (MCI) para junto
     let _g = FALA_MX.lock().unwrap();
     if FALA_FIM.load(Ordering::SeqCst) != 0 {
         unsafe {
@@ -742,6 +744,9 @@ fn espera_do_429(corpo: &str) -> Option<u64> {
 /// outros modelos de voz do Gemini e, se a espera pedida for curta (até 6 s), espera e tenta de novo; só então cai nas
 /// outras vozes desta resposta, e a próxima resposta tenta o Gemini outra vez. true = falou
 fn fala_nuvem(texto: &str, motor: &str, nome_voz: &str, gen: i32) -> bool {
+    if motor == "edge" {
+        return fala_edge(texto, nome_voz, gen);
+    }
     if motor == "azure" {
         return fala_azure(texto, nome_voz, gen);
     }
@@ -1259,6 +1264,9 @@ pub fn falar_piper(texto: &str, id: &str) {
 /// a do Windows). nome_voz vazio = a padrão do motor (Windows: a padrão do Windows; Gemini: Kore; OpenAI: marin)
 /// as vozes de reserva para o motor escolhido (ver falar)
 fn reservas_de(motor: &str) -> (bool, Vec<(String, String)>) {
+    if motor == "edge" {
+        return (false, Vec::new()); // grátis: falhou, cai direto na voz do Windows
+    }
     // a escolhida pode não falar (sem chave, sem cota, sem internet, voz local não baixada): antes da voz do Windows,
     // as outras naturais (01/12/2026: com a OpenAI sem chave, a pessoa ouvia a do Windows e achava que a troca não pegava)
     // (01/12/2026: "sem voz local, elas são péssimas") com uma voz da nuvem escolhida, a reserva é só a outra da nuvem; sem
@@ -1274,6 +1282,9 @@ fn reservas_de(motor: &str) -> (bool, Vec<(String, String)>) {
 /// fala um texto com o motor (e as reservas), esperando o áudio chegar; false = nenhuma voz falou
 fn fala_bloqueante(texto: &str, motor: &str, nome_voz: &str, gen: i32, nuvem: bool, alternativas: &[(String, String)]) -> bool {
     if nuvem && fala_nuvem(texto, motor, nome_voz, gen) {
+        return true;
+    }
+    if motor == "edge" && fala_edge(texto, nome_voz, gen) {
         return true;
     }
     if motor == "piper" && fala_local(texto, nome_voz, gen) {

@@ -765,8 +765,8 @@ pub fn ilha_dinamica() -> Page {
             ia.push(toggle("Ler a resposta em voz alta", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), ""));
             if setting("ilha_ia_voz", "1") == "1" {
                 // o motor da voz: a do Windows (no PC) ou uma realista na nuvem com a chave já colada para a Siri
-                const MOTORES: [&str; 7] = ["windows", "gemini", "openai", "piper", "azure", "fish", "eleven"];
-                ia.push(popup("Voz", &["Windows (no PC, grátis)", "Gemini (realista)", "OpenAI (realista)", "Local natural (Piper, no PC, grátis)", "Azure (Microsoft, realista)", "Fish Audio (realista)", "ElevenLabs (realista)"], || {
+                const MOTORES: [&str; 8] = ["windows", "edge", "gemini", "openai", "piper", "azure", "fish", "eleven"];
+                ia.push(popup("Voz", &["Windows (no PC, grátis)", "Edge Neural (natural, grátis)", "Gemini (realista)", "OpenAI (realista)", "Local natural (Piper, no PC, grátis)", "Azure (Microsoft, realista)", "Fish Audio (realista)", "ElevenLabs (realista)"], || {
                     let v = setting("ilha_ia_motor", "windows");
                     MOTORES.iter().position(|x| *x == v).unwrap_or(0) as i32
                 }, |i| {
@@ -774,7 +774,26 @@ pub fn ilha_dinamica() -> Page {
                     rebuild();
                 }));
                 let motor = setting("ilha_ia_motor", "windows");
-                if motor == "azure" {
+                if motor == "edge" {
+                    // as vozes neurais do Edge Read Aloud (grátis, sem chave; precisa de internet)
+                    const VOZES_EDGE: [(&str, &str); 10] = [
+                        ("zh-CN-YunxiNeural", "云希 · 中文男声，自然（推荐 Jarvis）"),
+                        ("zh-CN-YunyangNeural", "云扬 · 中文男声，沉稳"),
+                        ("zh-CN-YunjianNeural", "云健 · 中文男声，有力"),
+                        ("zh-CN-XiaoxiaoNeural", "晓晓 · 中文女声，自然"),
+                        ("zh-CN-XiaoyiNeural", "晓伊 · 中文女声，活泼"),
+                        ("en-GB-OliverNeural", "Oliver · English (British male)"),
+                        ("en-GB-HollieNeural", "Hollie · English (British female)"),
+                        ("en-US-GuyNeural", "Guy · English (US male)"),
+                        ("ja-JP-KeitaNeural", "圭太 · 日本語 男性"),
+                        ("pt-BR-AntonioNeural", "Antonio · Português (Brasil)"),
+                    ];
+                    ia.push(popup_v("Voz do Edge Neural", VOZES_EDGE.iter().map(|v| v.1.to_string()).collect(), || {
+                        let n = setting("ilha_ia_voz_edge", "zh-CN-YunxiNeural");
+                        VOZES_EDGE.iter().position(|v| v.0 == n).unwrap_or(0) as i32
+                    }, |i| set_setting("ilha_ia_voz_edge", VOZES_EDGE[(i.max(0) as usize).min(VOZES_EDGE.len() - 1)].0)));
+                    ia.push(note("Vozes neurais da Microsoft pelo serviço de leitura do Edge: grátis, sem chave, com internet. Se a conexão falhar, a voz do Windows lê."));
+                } else if motor == "azure" {
                     // 01/12/2026: as vozes neurais da Microsoft pela API oficial (Azure Speech); o plano F0 é grátis
                     const VOZES_AZ: [(&str, &str); 8] = [
                         ("pt-BR-FranciscaNeural", "Francisca (português)"),

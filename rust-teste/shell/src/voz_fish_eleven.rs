@@ -26,6 +26,7 @@ fn nome_motor(m: &str) -> &'static str {
         "gemini" => "Gemini",
         "openai" => "OpenAI",
         "piper" => "Piper",
+        "edge" => "Edge Neural",
         _ => "Windows",
     }
 }
@@ -37,12 +38,13 @@ pub fn teste_falar(motor: &str) -> i32 {
     let gen = FALA_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let voz = shell::setting(&format!("ilha_ia_voz_{motor}"), "");
     let t0 = agora();
-    let ok = fala_nuvem("Olá, Alex! Este é um teste da voz do Nova.", motor, &voz, gen);
+    let ok = if motor == "edge" { fala_edge("Olá, Alex! Este é um teste da voz do Jarvis.", &voz, gen) } else { fala_nuvem("Olá, Alex! Este é um teste da voz do Nova.", motor, &voz, gen) };
     // espera tocar até o fim
     while agora() < FALA_FIM.load(Ordering::SeqCst) && agora() - t0 < 20000 {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let r = format!("{motor}: {} em {} ms {} | modelo grátis: {} | 402: {}", if ok { "falou" } else { "NÃO falou" }, agora() - t0, motivo_de(motor), FISH_GRATIS.load(Ordering::SeqCst), motivo_de("fish-402"));
+    let tok = if motor == "edge" { format!(" | token v2: {}", if edge_token_autoteste() { "ok" } else { "FALHOU" }) } else { String::new() };
+    let r = format!("{motor}: {} em {} ms {} | modelo grátis: {} | 402: {}{tok}", if ok { "falou" } else { "NÃO falou" }, agora() - t0, motivo_de(motor), FISH_GRATIS.load(Ordering::SeqCst), motivo_de("fish-402"));
     let _ = std::fs::write(std::env::temp_dir().join("nova-teste-falar.txt"), r);
     if ok { 0 } else { 1 }
 }

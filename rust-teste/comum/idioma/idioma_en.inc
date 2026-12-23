@@ -67,7 +67,7 @@
 { L"Celsius (°C)", L"Celsius (°C)" },
 { L"Fahrenheit (°F)", L"Fahrenheit (°F)" },
 { L"Não ouvi nada. Fale de novo com Win+J.", L"I didn't hear anything. Try again with Win+J." },
-{ L"O microfone está sem som (nível quase zero). Confira se o microfone está mudo no Windows ou clique no teclado para escrever.", L"The microphone is silent (input level is almost zero). Check whether the microphone is muted in Windows, or click the keyboard icon to type." },
+{ L"O microfone está sem som (nível quase zero). Confira se o microfone está mudo no Windows ou aperte Win+Shift+J para escrever.", L"The microphone is silent (input level is almost zero). Check whether the microphone is muted in Windows, or press Win+Shift+J to type." },
 { L"Pronto.", L"Done." },
 { L"Abrindo", L"Opening" },
 { L"Não achei o app", L"Couldn't find the app" },

@@ -353,6 +353,8 @@ fn px_char(c: u32) {
             escrita_fim();
             if ia().fase == IaFase::Ouvindo && !ia().no_painel {
                 ia_fecha(); // Esc na barra compacta: larga o microfone e fecha
+            } else {
+                update();
             }
         }
         8 => {
