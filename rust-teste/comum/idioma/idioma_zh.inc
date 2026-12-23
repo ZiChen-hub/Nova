@@ -1299,6 +1299,7 @@
 { L"Não achei o app", L"找不到该 App" },
 { L"Não foi possível adicionar ao Launchpad", L"无法添加到启动台" },
 { L"Não ouvi nada. Fale de novo com Win+J.", L"没有听到任何声音。请按 Win+J 重试。" },
+{ L"O microfone está sem som (nível quase zero). Confira se o microfone está mudo no Windows ou clique no teclado para escrever.", L"麦克风没有声音（输入电平几乎为 0）。请检查 Windows 中麦克风是否被静音，或点击键盘图标直接打字。" },
 { L"Nível", L"等级" },
 { L"O que você fala é transcrito pelo reconhecimento de fala do Windows e enviado ao serviço de IA escolhido em Apple Intelligence e Siri (Gemini e Groq têm uso grátis; Ollama fica só no PC). A conversa não é guardada.", L"你说的话会由 Windows 语音识别转写，并发送到在“Apple 智能与 Siri”中选择的 AI 服务（Gemini 和 Groq 可免费使用；Ollama 只在本机运行）。对话不会被保存。" },
 { L"O serviço não transcreveu o áudio:", L"服务未能转写音频：" },

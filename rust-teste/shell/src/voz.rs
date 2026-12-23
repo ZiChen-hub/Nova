@@ -54,6 +54,11 @@ static PAL_VIVA: AtomicI32 = AtomicI32::new(0);
 pub fn palavra_viva() -> bool {
     PAL_VIVA.load(Ordering::SeqCst) == PAL_GEN.load(Ordering::SeqCst)
 }
+/// o maior nível (RMS) captado na última gravação: quase zero = o microfone está mudo ou sem sinal
+static ULT_PICO: AtomicU32 = AtomicU32::new(0);
+pub fn ultimo_pico() -> f32 {
+    f32::from_bits(ULT_PICO.load(Ordering::Relaxed))
+}
 /// a palavra pedida (a Ilha): o ditado da Siri/Spotlight pausa a escuta e, ao terminar, liga de novo com isto
 static PAL_PEDIDO: Mutex<Option<(isize, u32, String)>> = Mutex::new(None);
 fn retoma_palavra() {
@@ -261,6 +266,7 @@ fn grava(gen: i32) -> std::result::Result<Vec<u8>, ()> {
         }
         waveInClose(wi);
         log!("voz: gravou {:.1} s (fala: {}, ruído {:.4}, pico {:.4})", pcm.len() as f64 / 32000.0, falou as i32, piso, pico);
+        ULT_PICO.store((pico as f32).to_bits(), Ordering::Relaxed);
         // sem passar do limiar mas com algum som (microfone baixo): manda mesmo assim; a transcrição vem vazia se não for fala
         if (!falou && !(pico > 0.003 && pico > piso * 2.0)) || gen != GEN.load(Ordering::SeqCst) {
             return Ok(Vec::new());

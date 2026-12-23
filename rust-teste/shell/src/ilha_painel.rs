@@ -349,7 +349,12 @@ fn px_char(c: u32) {
                 ia_escreve(q);
             }
         }
-        27 => escrita_fim(),
+        27 => {
+            escrita_fim();
+            if ia().fase == IaFase::Ouvindo && !ia().no_painel {
+                ia_fecha(); // Esc na barra compacta: larga o microfone e fecha
+            }
+        }
         8 => {
             if !ed_apaga_sel() {
                 ed_norm();
@@ -3043,6 +3048,10 @@ fn conversa() -> &'static mut Vec<(String, String)> {
     let c = convs();
     let i = c.1.min(c.0.len() - 1);
     &mut c.0[i].msgs
+}
+/// as últimas 6 trocas da conversa aberta (lidas do disco): o contexto que vai para a IA depois de reiniciar ou pausar
+fn hist_do_disco() -> VecDeque<(String, String)> {
+    conversa().iter().rev().take(6).rev().cloned().collect()
 }
 fn conversa_arq() -> String {
     menubar::known_folder(&FOLDERID_RoamingAppData) + "\\Shell\\ilha-conversa.txt"

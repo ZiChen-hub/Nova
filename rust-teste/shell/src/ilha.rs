@@ -355,6 +355,7 @@ enum HitId {
     IaSub,
     IaItem,
     IaExp,
+    IaTecla,
     Painel,
     MCor,
     MOlhos,
@@ -2868,6 +2869,7 @@ fn update_timers() {
         // a prévia das expressões, o cursor piscando e a conversa no painel
         tick = tick || (st.shown && st.mode == Mode::Open && st.tab == TAB_IA && a.mascote && a.sub == SUB_PERSONALIZAR);
         tick = tick || (st.shown && st.mode == Mode::Open && (a.digitando || (a.no_painel && a.fase != IaFase::Nada)));
+        tick = tick || (st.shown && st.mode == Mode::Ia && a.digitando); // o cursor piscando no campo da barra compacta
         // o painel: a memória viva, o anel do timer correndo, a resposta letra a letra e o Início (o mascote respira)
         // o painel: o fundo de manchas anda em todas as páginas (ilha_fundo_animado); sem ele, só a memória viva, o anel do
         // timer correndo, a resposta letra a letra e o Início (o mascote e o tempo animados)
@@ -3346,6 +3348,9 @@ fn ia_palavra_liga() {
 }
 fn ia_fecha() {
     let a = ia();
+    if a.digitando {
+        escrita_fim();
+    }
     if a.fase == IaFase::Nada {
         return;
     }
@@ -4036,10 +4041,11 @@ fn ia_pergunta(q: String) {
     a.ouvido = q.clone();
     a.num += 1;
     let num = a.num;
-    let agora = unsafe { GetTickCount64() };
-    if agora.saturating_sub(a.hist_at) > 5 * 60 * 1000 {
-        a.hist.clear(); // conversa velha: começa de novo
+    // a memória da conversa: retoma do disco (sobrevive a reinício e pausa; a conversa aberta no painel é a mesma)
+    if a.hist.is_empty() {
+        a.hist = hist_do_disco();
     }
+    a.hist_at = unsafe { GetTickCount64() };
     let mut prompt = String::new();
     if !a.hist.is_empty() {
         prompt += "Conversation so far:\n";
@@ -6099,6 +6105,20 @@ unsafe fn draw_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) 
     let f = fonts();
     let top = b.top + if notch() { st.bar_pt } else { 0.0 };
     let cy = top + IA_ROW / 2.0 - if notch() { 2.0 } else { 0.0 };
+    // escrevendo na barra: o campo de texto ocupa o lugar do status (o teclado troca a voz por digitar)
+    if a.digitando {
+        let campo = rf(b.left + 10.0, cy - 15.0, b.right - 44.0, cy + 15.0);
+        draw_entrada(dc, br, campo);
+        let xr = rf(b.right - 34.0, cy - 10.0, b.right - 14.0, cy + 10.0);
+        let cx = (xr.left + xr.right) / 2.0;
+        br.SetColor(&tinta(&col(1.0, 1.0, 1.0, if st.press_hit == HitId::IaX { 0.22 } else if hover(HitId::IaX, 0) { 0.13 } else { 0.08 })));
+        dc.FillEllipse(&ell(pt(cx, cy), 10.0, 10.0), br);
+        br.SetColor(&tinta(&if hover(HitId::IaX, 0) { WHITE } else { GRAY }));
+        let k = 3.6;
+        draw_strokes(dc, br, &[(pt(cx - k, cy - k), pt(cx + k, cy + k)), (pt(cx - k, cy + k), pt(cx + k, cy - k))], 1.6, None);
+        add_hit(HitId::IaX, xr, 0);
+        return;
+    }
     let now = (anim::now() / 1000.0) as f32;
     let falando = crate::voz::falando();
     let ac = { let x = ui::accent(); col(x.r, x.g, x.b, 1.0) };
@@ -6160,6 +6180,16 @@ unsafe fn draw_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) 
         sym(dc, br, "sidebar.left", around((er.left + er.right) / 2.0, cy, 11.0, 10.0), if hover(HitId::IaExp, 0) { WHITE } else { GRAY });
         add_hit(HitId::IaExp, er, 0);
         zr = er.left - 8.0;
+    }
+    if a.on {
+        // o teclado: deixa escrever em vez de falar (útil sem microfone ou quando o microfone está mudo)
+        let kr = rf(zr - 20.0, cy - 10.0, zr, cy + 10.0);
+        let kc = (kr.left + kr.right) / 2.0;
+        br.SetColor(&tinta(&col(1.0, 1.0, 1.0, if hover(HitId::IaTecla, 0) { 0.13 } else { 0.08 })));
+        dc.FillEllipse(&ell(pt(kc, cy), 10.0, 10.0), br);
+        sym(dc, br, "keyboard", around(kc, cy, 11.0, 10.0), if hover(HitId::IaTecla, 0) { WHITE } else { GRAY });
+        add_hit(HitId::IaTecla, kr, 0);
+        zr = kr.left - 8.0;
     }
     // barrinhas (ouvindo: o microfone; falando: a voz) ou os três pontinhos (pensando)
     let zl = zr - 30.0;
@@ -9125,12 +9155,17 @@ fn click_hit(h: Hit, p: Ponto) {
             st.shelf.clear();
             shelf_save();
         }
-        HitId::IaX => ia_fecha(),
+        HitId::IaX => {
+            escrita_fim();
+            ia_fecha();
+        }
         HitId::IaMic => {
+            escrita_fim();
             let a = ia();
             a.no_painel = st.mode == Mode::Open && a.grande && a.fase != IaFase::Ouvindo;
             ia_comeca();
         }
+        HitId::IaTecla => escrita_comeca(),
         HitId::IaSub => ia().sub = SUB_ORDEM[(h.arg.max(0) as usize).min(SUB_ORDEM.len() - 1)],
         HitId::IaExp => {
             ia_fecha();
@@ -9423,7 +9458,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                         px_toca("Pop");
                         ia_fecha();
                     } else if txt.trim().is_empty() {
-                        ia_resposta(tr("Não ouvi nada. Fale de novo com Win+J."), true, false);
+                        if crate::voz::ultimo_pico() < 0.001 {
+                            ia_resposta(tr("O microfone está sem som (nível quase zero). Confira se o microfone está mudo no Windows ou clique no teclado para escrever."), true, false);
+                        } else {
+                            ia_resposta(tr("Não ouvi nada. Fale de novo com Win+J."), true, false);
+                        }
                     } else {
                         ia_pergunta(txt);
                     }
@@ -9886,6 +9925,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             if wp.0 & 0xFFFF == 0 && ia().digitando {
                 // WA_INACTIVE: clicou fora
                 escrita_fim();
+                if ia().fase == IaFase::Ouvindo && !ia().no_painel {
+                    ia_fecha(); // a barra compacta não fica presa em "ouvindo" depois de sair do campo
+                }
                 if !st.running {
                     paint();
                 }

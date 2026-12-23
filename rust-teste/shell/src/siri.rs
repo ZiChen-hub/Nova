@@ -38,6 +38,76 @@ const M: f32 = 28.0;
 
 static NUM: AtomicI32 = AtomicI32::new(0);
 
+// ---- a conversa recente da Siri (últimas 6 trocas) em %APPDATA%\Shell\siri-conversa.txt: a Siri lembra do fio da conversa
+// entre perguntas e depois de reiniciar
+fn hist_arq() -> String {
+    use comum::windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
+    crate::menubar::known_folder(&FOLDERID_RoamingAppData) + "\\Shell\\siri-conversa.txt"
+}
+fn hist_esc(t: &str) -> String {
+    t.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n").replace('\t', "\\t")
+}
+fn hist_desesc(t: &str) -> String {
+    let mut o = String::new();
+    let mut it = t.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next() {
+                Some('n') => o.push('\n'),
+                Some('t') => o.push('\t'),
+                Some(x) => o.push(x),
+                None => {}
+            }
+        } else {
+            o.push(c);
+        }
+    }
+    o
+}
+fn hist_le() -> Vec<(String, String)> {
+    let txt = std::fs::read_to_string(hist_arq()).unwrap_or_default();
+    let mut v = Vec::new();
+    let mut u: Option<String> = None;
+    for l in txt.lines() {
+        if let Some(x) = l.strip_prefix("U\t") {
+            u = Some(hist_desesc(x));
+        } else if let (Some(x), Some(q)) = (l.strip_prefix("R\t"), u.take()) {
+            v.push((q, hist_desesc(x)));
+        }
+    }
+    v
+}
+fn hist_txt() -> String {
+    let v = hist_le();
+    if v.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\nConversation so far (most recent last):");
+    for (u, r) in v.iter().rev().take(6).rev() {
+        s += &format!("\nUser: {u}\nAssistant: {r}");
+    }
+    s
+}
+fn hist_poe(u: &str, r: &str) {
+    if u.trim().is_empty() || r.trim().is_empty() {
+        return;
+    }
+    let mut v = hist_le();
+    v.push((u.to_string(), r.to_string()));
+    if v.len() > 6 {
+        let n = v.len() - 6;
+        v.drain(0..n);
+    }
+    let mut t = String::new();
+    for (q, a) in &v {
+        t += &format!("U\t{}\nR\t{}\n", hist_esc(q), hist_esc(a));
+    }
+    if let Some(dir) = std::path::Path::new(&hist_arq()).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(hist_arq(), t);
+}
+
 // ---------------------------------------------------------------- a pergunta (thread)
 /// os modelos insistem em Markdown: tira o que fica feio em texto puro
 fn limpa(t: &str) -> String {
@@ -295,11 +365,16 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
             modelo = m;
         }
     }
-    let sistema = if let Some(p) = proprio { p.to_string() } else { sr::com_instrucoes(&format!("You are Siri inside Nova, a macOS-style desktop for Windows. Answer briefly and clearly, in the same language as the question. Use plain text, without Markdown. {}", contexto())) };
+    let sistema = if let Some(p) = proprio {
+        p.to_string()
+    } else {
+        // a Siri usa a mesma memória persistente do Jarvis (nome, fatos guardados, tarefas, lembretes) e lembra do fio da conversa
+        sr::com_instrucoes(&format!("You are Siri inside Nova, a macOS-style desktop for Windows. Answer briefly and clearly, in the same language as the question. Use plain text, without Markdown. {}", contexto())) + &crate::assistente::contexto() + &hist_txt()
+    };
     let cab = sr::cabecalhos(pv, &chave);
     drop(chave);
-    // a IA da Ilha no modo agente com um serviço por chave (GitLab #2): a conversa com a ferramenta do PowerShell
-    if proprio.is_some() && agente_api_ativo() && pv.fmt == Formato::OpenAi {
+    // o modo agente com um serviço por chave (GitLab #2): a IA da Ilha e a Siri usam as mesmas ferramentas (PowerShell e Nova Drive)
+    if agente_api_ativo() && pv.fmt == Formato::OpenAi {
         let r = pergunta_agente_api(pv, &modelo, &cab, &sistema, q, num);
         drop(cab); // a chave ia no cabeçalho
         return r;
@@ -1052,7 +1127,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let r = Box::from_raw(l.0 as *mut (String, bool));
             if w_.0 as i32 == NUM.load(Ordering::SeqCst) && st.open {
                 st.erro = r.1;
-                st.a = r.0;
+                st.a = r.0.clone();
+                if !st.erro {
+                    hist_poe(&st.q, &st.a); // guarda a troca: a Siri lembra depois e no próximo reinício
+                }
                 st.busy = false;
                 st.scroll = 0.0;
                 st.answer_at = anim::now();
