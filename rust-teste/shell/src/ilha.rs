@@ -94,6 +94,8 @@ const TM_SAIDA: usize = 143;
 const TM_CONT: usize = 145;
 /// a escuta do nome conferida a cada 5 s: com a IA parada e o nome ligado, se a escuta morreu, liga de novo (issue #561)
 const TM_PALAVRA: usize = 146;
+/// depois de uma resposta por texto o campo volta sozinho (como a Siri); se ninguém escrever em 60 s, fecha
+const TM_TEXTO: usize = 147;
 /// a pessoa falou por cima da resposta (voz::vigia_interrupcao): a Ilha já se calou e a gravação segue
 const WM_IL_INTERROMPE: u32 = WM_APP + 31;
 static SEM_OUVIR: AtomicBool = AtomicBool::new(false);
@@ -3258,6 +3260,8 @@ struct Ia {
     no_painel: bool,
     /// o campo de escrever do painel tem o teclado
     digitando: bool,
+    /// a conversa está sendo por texto: depois da resposta o campo de escrever volta sozinho para a próxima frase
+    texto_modo: bool,
     escrito: String,
     escrito_at: f64,
     /// Personalizar: a expressão escolhida para ver no mascote grande
@@ -3348,8 +3352,19 @@ fn ia_palavra_liga() {
         crate::voz::palavra(s().wnd, WM_IL_PALAVRA, &quer);
     }
 }
+/// a ilha ainda é a janela da frente? (para não roubar o foco quando a pessoa foi para outro app)
+fn sou_frente() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        fg == s().wnd || GetAncestor(fg, GA_ROOT) == GetAncestor(s().wnd, GA_ROOT)
+    }
+}
 fn ia_fecha() {
     let a = ia();
+    a.texto_modo = false;
     IAFIM_ESPERA.store(0, Ordering::Relaxed);
     let estava = a.fase != IaFase::Nada || a.digitando;
     if a.digitando {
@@ -3375,6 +3390,7 @@ fn ia_fecha() {
         let _ = KillTimer(s().wnd, TM_IA);
         RITMO_IA.store(0, Ordering::Relaxed);
         let _ = KillTimer(s().wnd, TM_IAFIM);
+        let _ = KillTimer(s().wnd, TM_TEXTO);
     }
     log!("ilha: IA fechou");
     crate::isla_bridge::dismiss_ia();
@@ -3429,6 +3445,7 @@ fn ia_comeca() {
         ia_fecha(); // o atalho de novo enquanto ouve: desiste
         return;
     }
+    a.texto_modo = false; // Win+J é voz: a próxima resposta não volta para o campo de escrever
     // uma conversa nova (não a volta da contínua): vale o ajuste da conversa contínua
     if !REOUVIR.swap(false, Ordering::SeqCst) {
         CONTINUO.store(continuo_ligado() && !px().liga, Ordering::SeqCst);
@@ -3483,6 +3500,7 @@ fn escrita_fim() {
     vz_busca_solta(); // o campo da busca de vozes usava o editor
     let st = s();
     unsafe {
+        let _ = KillTimer(st.wnd, TM_TEXTO);
         let ex = GetWindowLongPtrW(st.wnd, GWL_EXSTYLE);
         SetWindowLongPtrW(st.wnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
         if !st.hover_in && st.open_on {
@@ -3498,6 +3516,7 @@ fn escrita_comeca() {
         return;
     }
     a.digitando = true;
+    a.texto_modo = true; // veio do teclado (atalho, ícone, campo do painel ou volta automática)
     a.escrito_at = anim::now();
     (px().cur, px().ancora) = (usize::MAX, None); // o cursor no fim
     let st = s();
@@ -3506,8 +3525,45 @@ fn escrita_comeca() {
         SetWindowLongPtrW(st.wnd, GWL_EXSTYLE, ex & !(WS_EX_NOACTIVATE.0 as isize));
         let _ = SetForegroundWindow(st.wnd);
         let _ = SetFocus(st.wnd);
+        let _ = SetTimer(st.wnd, TM_TEXTO, 60000, None); // 60 s sem escrever: o campo se recolhe
     }
     update_timers();
+}
+/// a resposta de uma pergunta escrita acabou: o campo de escrever volta sozinho para a próxima frase (como a Siri),
+/// sem precisar do atalho de novo. Só quando a ilha ainda está na janela da frente: se a pessoa foi para outro app
+/// ou o próprio Jarvis abriu uma janela, nada de roubar o foco.
+fn texto_continuar() -> bool {
+    let st = s();
+    let a = ia();
+    if !a.on || !a.texto_modo || !matches!(a.fase, IaFase::Resposta | IaFase::Pensando) || !sou_frente() {
+        return false;
+    }
+    a.num += 1; // se ainda estava pensando, a resposta pendente é descartada
+    crate::voz::calar();
+    crate::voz::palavra_parar();
+    a.pal_atual.clear();
+    a.fase = IaFase::Nada;
+    a.fim_marcado = true;
+    a.no_painel = st.open_on && st.tab == TAB_IA && a.grande && st.on;
+    a.ouvido.clear();
+    a.resp.clear();
+    a.feito.clear();
+    a.erro = false;
+    a.resp_h = 0.0;
+    a.emocao = None;
+    a.escrito.clear();
+    (px().cur, px().ancora) = (usize::MAX, None);
+    IAFIM_ESPERA.store(0, Ordering::Relaxed);
+    unsafe {
+        let _ = KillTimer(st.wnd, TM_IAFIM);
+        let _ = KillTimer(st.wnd, TM_CONT);
+        let _ = KillTimer(st.wnd, TM_IA);
+    }
+    escrita_comeca();
+    log!("ilha: conversa por texto continua (campo aberto sozinho)");
+    update();
+    start_frames();
+    true
 }
 /// a pergunta escrita: a resposta aparece no próprio painel (e é falada)
 fn ia_escreve(q: String) {
@@ -3578,9 +3634,9 @@ fn ia_resposta(texto: String, erro: bool, falar: bool) {
         // falar por cima interrompe (o microfone fica atento enquanto ela fala)
         crate::voz::vigia_interrupcao(s().wnd, WM_IL_VOZ, WM_IL_INTERROMPE, &texto);
     } else {
-        // sem voz: o tempo de ler
+        // sem voz: o tempo de ler (na conversa por texto o campo volta logo, para continuar escrevendo)
         a.fim_marcado = true;
-        let ms = if erro { 7000 } else { (2500 + texto.chars().count() as u32 * 55).clamp(4000, 16000) };
+        let ms = if a.texto_modo { 1800 } else if erro { 7000 } else { (2500 + texto.chars().count() as u32 * 55).clamp(4000, 16000) };
         unsafe { SetTimer(wnd, TM_IAFIM, ms, None) };
     }
     update();
@@ -9436,6 +9492,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 if q.trim().is_empty() || !a.on || st.full {
                     return LRESULT(0);
                 }
+                a.texto_modo = false; // texto vindo de fora (script): não volta para o campo de escrever
                 crate::voz::parar();
                 crate::voz::calar();
                 crate::voz::palavra_parar();
@@ -9834,6 +9891,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             px_liga_proxima(350); // a ligação: acabou de falar, volta a ouvir
                         } else if CONTINUO.load(Ordering::SeqCst) {
                             SetTimer(h, TM_CONT, 450, None); // a conversa contínua: volta a ouvir
+                        } else if a.texto_modo && sou_frente() && texto_continuar() {
+                            // conversa por texto: o campo de escrever já voltou para a próxima frase
                         } else {
                             SetTimer(h, TM_IAFIM, 2600, None);
                         }
@@ -9860,7 +9919,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     } else if ia().fase == IaFase::Resposta && CONTINUO.load(Ordering::SeqCst) {
                         cont_ouvir(); // sem voz, depois do tempo de ler
                     } else if ia().fase == IaFase::Resposta {
-                        if st.hover_in {
+                        if ia().texto_modo && sou_frente() && texto_continuar() {
+                            // a resposta por texto acabou (sem voz): o campo já voltou sozinho
+                        } else if st.hover_in {
                             // o ponteiro em cima segura a resposta à vista, mas não para sempre: depois de 30 s fecha
                             let agora_ = unsafe { GetTickCount64() };
                             let desde = IAFIM_ESPERA.load(Ordering::Relaxed);
@@ -9876,6 +9937,17 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                         } else {
                             IAFIM_ESPERA.store(0, Ordering::Relaxed);
                             ia_fecha();
+                        }
+                    }
+                }
+                TM_TEXTO => {
+                    let _ = KillTimer(h, TM_TEXTO);
+                    let a = ia();
+                    if a.digitando && a.texto_modo && a.escrito.trim().is_empty() && !st.hover_in {
+                        a.texto_modo = false;
+                        escrita_fim();
+                        if a.fase == IaFase::Nada {
+                            update(); // parado 60 s sem escrever: o campo se recolhe
                         }
                     }
                 }
@@ -9961,6 +10033,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             return LRESULT(0);
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if !ia().digitando && ia().on && ia().texto_modo && matches!(ia().fase, IaFase::Resposta | IaFase::Pensando) {
+                let vk = wp.0 as u32;
+                let imprimivel = matches!(vk, 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDE) || vk == 0x20;
+                let com_ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 || GetKeyState(VK_MENU.0 as i32) < 0 };
+                // a pessoa começou a digitar enquanto o Jarvis responde: o campo abre na hora, sem esperar
+                if imprimivel && !com_ctrl && sou_frente() && texto_continuar() {
+                    log!("ilha: digitou durante a resposta; campo aberto");
+                }
+            }
             // o campo de escrever do painel: Ctrl/Alt+A/C/X/V, setas, Home/End, Delete (ilha_painel.rs)
             if px_tecla(h, wp.0 as u32) {
                 if !st.running {
@@ -9979,10 +10060,20 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 }
                 return LRESULT(0);
             }
+            let c = wp.0 as u32;
+            if ia().on && ia().texto_modo && matches!(ia().fase, IaFase::Resposta | IaFase::Pensando) && c >= 32 && c != 127 && sou_frente() && texto_continuar() {
+                // o IME entregou o caractere direto: abre o campo e já escreve nele
+                px_char(c);
+                if !st.running {
+                    paint();
+                }
+                return LRESULT(0);
+            }
         }
         WM_ACTIVATE => {
             if wp.0 & 0xFFFF == 0 && ia().digitando {
                 // WA_INACTIVE: clicou fora
+                ia().texto_modo = false;
                 escrita_fim();
                 if ia().fase == IaFase::Ouvindo && !ia().no_painel {
                     ia_fecha(); // a barra compacta não fica presa em "ouvindo" depois de sair do campo
@@ -10940,6 +11031,7 @@ pub fn assistente_digitar() {
         let a = ia();
         let st = s();
         if a.digitando && !(st.open_on && st.tab == TAB_IA && a.grande) {
+            a.texto_modo = false;
             escrita_fim();
             if a.fase == IaFase::Nada {
                 ia_fecha();

@@ -331,6 +331,11 @@ fn ler_area_transf(h: HWND) -> String {
 fn px_char(c: u32) {
     let a = ia();
     px().tecla_at = anim::now();
+    if a.texto_modo {
+        unsafe {
+            let _ = SetTimer(s().wnd, TM_TEXTO, 60000, None); // escreveu: mais 60 s de folga
+        }
+    }
     // o campo da busca de vozes: o Enter busca (não manda para o assistente)
     if c == 13 && vz_buscando() {
         let q = a.escrito.trim().to_string();
@@ -352,6 +357,7 @@ fn px_char(c: u32) {
             }
         }
         27 => {
+            ia().texto_modo = false;
             escrita_fim();
             if ia().fase == IaFase::Ouvindo && !ia().no_painel {
                 ia_fecha(); // Esc na barra compacta: larga o microfone e fecha
