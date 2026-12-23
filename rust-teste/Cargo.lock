@@ -866,6 +866,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-live"
+version = "1.0.0"
+dependencies = [
+ "nova-comum",
+ "nova-drive",
+ "serde_json",
+]
+
+[[package]]
 name = "nova-mapas"
 version = "0.1.0"
 dependencies = [

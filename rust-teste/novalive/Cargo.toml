@@ -1,0 +1,18 @@
+[package]
+name = "nova-live"
+version = "1.0.0"
+edition = "2021"
+description = "Modo em tempo real do Jarvis: microfohe e tela em fluxo continuo para o Gemini Live / OpenAI Realtime, com as acoes executadas pelo nova-drive."
+
+[lib]
+name = "nova_live"
+path = "src/lib.rs"
+
+[[bin]]
+name = "NovaLiveProbe"
+path = "src/bin/probe.rs"
+
+[dependencies]
+comum = { path = "../comum", package = "nova-comum" }
+nova-drive = { path = "../novadrive", package = "nova-drive" }
+serde_json = "1"

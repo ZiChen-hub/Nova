@@ -423,6 +423,39 @@ pub fn inteligencia() -> Page {
     rows.push(toggle("Sons da Siri e do Spotlight", is1("siri_sons", "0"), flag_set("siri_sons"), "Toca efeitos sonoros ao abrir ou usar a Siri e o Spotlight (usa sons\\siri\\*.wav se presentes)."));
     p.groups.push(g(rows, "Siri", &nota));
     {
+        // o modo em tempo real do Jarvis: microfone + tela em fluxo continuo para o Gemini Live.
+        // A chave e colada aqui (como a da Siri) e fica cifrada nesta conta do Windows.
+        let k = siri::le_chave_live();
+        let mut r = Vec::new();
+        r.push(toggle("Modo em tempo real (Live)", is1("ilha_live", "0"), flag_set("ilha_live"), "Fala com o Jarvis enquanto ele ve a tela, sem esperar o fim da frase. Precisa da chave abaixo."));
+        r.push(popup("Servico", &["Gemini Live", "OpenAI Realtime (ainda nao ligado)"], move || if setting("ilha_live_provedor", "gemini") == "openai" { 1 } else { 0 }, move |i| set_setting("ilha_live_provedor", if i == 1 { "openai" } else { "gemini" })));
+        r.push(button("Chave da API", "Colar chave", move || {
+            let t = texto_copiado();
+            if !t.is_empty() && t.len() < 400 && !t.contains([' ', '\r', '\n', '\t']) {
+                siri::grava_chave_live(&t);
+            }
+            rebuild();
+        }, &if k.is_empty() { tr("Nenhuma chave. Copie a chave e clique em Colar chave.") } else { siri::chave_mascarada(&k) }));
+        if !k.is_empty() {
+            r.push(button("Apagar a chave deste PC", "Apagar", || {
+                siri::grava_chave_live("");
+                rebuild();
+            }, ""));
+        }
+        r.push(button("Modelo", "Colar nome", move || {
+            let t = texto_copiado();
+            if !t.is_empty() && t.chars().count() < 80 && !t.contains([' ', '\r', '\n', '\t', '"']) {
+                set_setting("ilha_live_modelo", &t);
+            }
+            rebuild();
+        }, &setting("ilha_live_modelo", "gemini-2.0-flash-exp")));
+        r.push(button("Iniciar sessao agora", "Iniciar (10 min)", || {
+            let exe = comum::install_dir().join("bin").join("NovaLiveProbe.exe");
+            let _ = std::process::Command::new(exe).arg("--run").arg("600").spawn();
+        }, "Abre uma sessao de 10 minutos: fale normalmente; Esc duas vezes para os movimentos na hora."));
+        p.groups.push(g(r, "Tempo real (Realtime)", &tr("Microfone e tela vao para o servico escolhido enquanto a sessao estiver aberta. A chave fica cifrada nesta conta do Windows e nao vai para nenhum repositorio. Sem chave, a sessao avisa e nao abre.")));
+    }
+    {
         // issue #38: instruções personalizadas (o que a Siri sabe sobre você e como responder), num .txt editável
         let ins = siri::instrucoes();
         let det = if ins.is_empty() {

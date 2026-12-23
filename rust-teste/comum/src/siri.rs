@@ -118,13 +118,52 @@ pub fn le_chave(prov: usize) -> String {
         s
     }
 }
+/// a chave como aparece nos Ajustes: só os 4 últimos caracteres/// a chave do modo em tempo real (Gemini Live / OpenAI Realtime): arquivo próprio, mesma cifra do DPAPI
+pub fn arquivo_chave_live() -> std::path::PathBuf {
+    data_path(&"live-chave.bin".to_string())
+}
+pub fn grava_chave_live(chave: &str) -> bool {
+    let f = arquivo_chave_live();
+    if chave.is_empty() {
+        let _ = std::fs::remove_file(&f);
+        return true;
+    }
+    let w: Vec<u16> = chave.encode_utf16().collect();
+    unsafe {
+        let inb = CRYPT_INTEGER_BLOB { cbData: (w.len() * 2) as u32, pbData: w.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        if CryptProtectData(&inb, w!("Nova Live"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_err() {
+            return false;
+        }
+        let ok = std::fs::write(&f, std::slice::from_raw_parts(out.pbData, out.cbData as usize)).is_ok();
+        std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
+        let _ = LocalFree(HLOCAL(out.pbData as *mut c_void));
+        ok
+    }
+}
+pub fn le_chave_live() -> String {
+    let Ok(b) = std::fs::read(arquivo_chave_live()) else { return String::new() };
+    if b.is_empty() || b.len() >= 65536 {
+        return String::new();
+    }
+    unsafe {
+        let inb = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        if CryptUnprotectData(&inb, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_err() {
+            return String::new();
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(out.pbData as *const u16, out.cbData as usize / 2));
+        std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
+        let _ = LocalFree(HLOCAL(out.pbData as *mut c_void));
+        s
+    }
+}
 /// a chave como aparece nos Ajustes: só os 4 últimos caracteres
 pub fn chave_mascarada(k: &str) -> String {
     if k.is_empty() {
         return String::new();
     }
-    let n = k.chars().count();
-    format!("••••{}", if n > 4 { k.chars().skip(n - 4).collect::<String>() } else { String::new() })
+    let n = k.chars().count();    format!("••••{}", if n > 4 { k.chars().skip(n - 4).collect::<String>() } else { String::new() })
 }
 
 // ---- JSON (o mínimo)

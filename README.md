@@ -58,16 +58,16 @@ Nova 是基于 WacOS 源码的个人自用、非商业修改版，把 Windows 11
 
 安全规则：密码框的值永不读取；发送、购买、删除等风险操作会弹出 Nova 的确认对话框，拒绝即终止；按两次 `Esc` 立即停止并松开所有按下的键；你碰鼠标或键盘时它会自动暂停。开关在 设置 → 灵动岛 → 助理 的 `ilha_ia_agente_drive`（默认开启）。实现在 `rust-teste/novadrive/`，输入与安全设计源自 MIT 许可的 Freefall（见 `THIRD-PARTY-NOTICES.md`）。
 
-## 语音助理与电脑操控（Jarvis / Stormrider，可选）
+## 实时模式（Realtime，可选）
 
-在 **系统设置 > Apple 智能与 Siri** 选好服务商/模型后，开启 **灵动岛 > 助理** 并在其中打开 **模式代理** 与 **模式代理与 API 服务**，即可让语音助理（Win+J）执行 PowerShell 和文档/文件操作。  
-如需像真人一样看屏幕、点击和输入任意 Windows 应用，可额外安装开源电脑操控引擎 **Stormrider**（需 Python 3.10+）：
+在 **系统设置 > Siri** 页底部的 **Tempo real (Realtime)** 分组里：
 
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\instalar-stormrider.ps1
-```
+1. 打开 **Modo em tempo real (Live)**
+2. 选择服务（目前支持 **Gemini Live**）
+3. 点 **Colar chave** 粘贴你自己的 Gemini API key（用 DPAPI 加密保存在本机，不进仓库、不进安装包）
+4. 点 **Iniciar (10 min)** 开始一次 10 分钟的实时会话
 
-它会安装到 `%LOCALAPPDATA%\Nova\stormrider`（独立虚拟环境），安装后 NovaShell 会自动向 Agent 提供 `pc_state / pc_tree / pc_read / pc_find / pc_act / pc_do / pc_control` 工具。移动鼠标或连按两次 `Esc` 可随时中断；发送消息、删除、付款等风险操作需要在 Stormrider 状态条中确认。
+会话期间麦克风与屏幕（约 1 fps、半尺寸 JPEG）持续发给模型，模型可以边说边调用 `act / find / read` 直接操作桌面；按两次 `Esc` 立即停止动作。没有 key 时按钮会直接给出提示，不会静默失败。
 
 ## 源码结构
 

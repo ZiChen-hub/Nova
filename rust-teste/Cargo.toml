@@ -4,7 +4,7 @@
 #   gancho -> a carregadora NovaGancho.dll / NovaGancho32.dll do gancho do Windows (no_std, sem CRT, determinística)
 [workspace]
 resolver = "2"
-members = ["barra", "gancho", "comum", "shell", "dialogo", "janelas", "ferramentas", "novadrive", "apps/*"]
+members = ["barra", "gancho", "comum", "shell", "dialogo", "janelas", "ferramentas", "novadrive", "novalive", "apps/*"]
 
 [profile.release]
 opt-level = 3
