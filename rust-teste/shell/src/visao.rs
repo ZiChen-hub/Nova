@@ -576,8 +576,169 @@ struct Obs {
     w: u32,
     h: u32,
     mudou: bool,
+    /// a janela em primeiro plano trocou desde a observação anterior
+    janela_mudou: bool,
+    /// retângulo da tela que mudou (pixels), quando a mudança foi regional
+    regiao: Option<(i32, i32, i32, i32)>,
+    /// texto OCR novo/atualizado nesta observação
     ocr: String,
     jpg: String,
+}
+
+/// OCR só de um retângulo da captura (o recorte é copiado e o OCR roda só ali: rápido e barato)
+fn ocr_rect(b: &Bruta, r: (i32, i32, i32, i32)) -> Vec<OcrLinha> {
+    let x0 = (r.0 - b.x).clamp(0, b.w as i32) as u32;
+    let y0 = (r.1 - b.y).clamp(0, b.h as i32) as u32;
+    let x1 = (r.0 + r.2 - b.x).clamp(0, b.w as i32).max(x0 as i32) as u32;
+    let y1 = (r.1 + r.3 - b.y).clamp(0, b.h as i32).max(y0 as i32) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return Vec::new();
+    }
+    let (rw, rh) = (x1 - x0, y1 - y0);
+    let mut sub = vec![0u8; rw as usize * rh as usize * 4];
+    let linha = rw as usize * 4;
+    for y in 0..rh {
+        let src = ((y0 + y) as usize * b.w as usize + x0 as usize) * 4;
+        let dst = y as usize * linha;
+        sub[dst..dst + linha].copy_from_slice(&b.px[src..src + linha]);
+    }
+    ocr_bgra(&sub, rw, rh, b.x + x0 as i32, b.y + y0 as i32)
+}
+
+/// grade de brilho 32x18: a diferença entre duas grade diz onde a tela mudou
+fn grade(px: &[u8], w: u32, h: u32, gw: u32, gh: u32) -> Vec<u8> {
+    let mut sig = vec![0u8; (gw * gh) as usize];
+    if w == 0 || h == 0 {
+        return sig;
+    }
+    for gy in 0..gh {
+        let sy = ((gy as u64 * h as u64) / gh as u64) as usize;
+        for gx in 0..gw {
+            let sx = ((gx as u64 * w as u64) / gw as u64) as usize;
+            let i = (sy * w as usize + sx) * 4;
+            if i + 2 < px.len() {
+                sig[(gy * gw + gx) as usize] = ((px[i] as u32 * 3 + px[i + 1] as u32 * 6 + px[i + 2] as u32) / 10) as u8;
+            }
+        }
+    }
+    sig
+}
+
+/// a caixa (na tela) que contém as células que mudaram; None se a mudança é desprezível (cursor piscando, ruído)
+/// ou se a mudança espalhou por quase toda a tela (aí quem chama faz OCR da tela inteira)
+fn regiao_mudou(antes: &[u8], depois: &[u8], gw: u32, gh: u32, tela: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    if antes.len() != depois.len() || antes.is_empty() {
+        return Some(tela);
+    }
+    let mut cont = 0u32;
+    let mut soma = 0u64;
+    let mut x0 = gw;
+    let mut y0 = gh;
+    let mut x1 = 0u32;
+    let mut y1 = 0u32;
+    for gy in 0..gh {
+        for gx in 0..gw {
+            let i = (gy * gw + gx) as usize;
+            let d = (antes[i] as i32 - depois[i] as i32).unsigned_abs();
+            if d >= 8 {
+                cont += 1;
+                soma += d as u64;
+                x0 = x0.min(gx);
+                y0 = y0.min(gy);
+                x1 = x1.max(gx + 1);
+                y1 = y1.max(gy + 1);
+            }
+        }
+    }
+    if cont == 0 || (cont < 2 && soma < 260) {
+        return None;
+    }
+    let cw = (tela.2 as f32 / gw as f32).ceil() as i32;
+    let ch = (tela.3 as f32 / gh as f32).ceil() as i32;
+    let fx0 = (tela.0 + x0 as i32 * cw - 36).max(tela.0);
+    let fy0 = (tela.1 + y0 as i32 * ch - 36).max(tela.1);
+    let fx1 = (tela.0 + x1 as i32 * cw + 36).min(tela.0 + tela.2);
+    let fy1 = (tela.1 + y1 as i32 * ch + 36).min(tela.1 + tela.3);
+    let r = (fx0, fy0, (fx1 - fx0).max(1), (fy1 - fy0).max(1));
+    // mudou quase tudo (troca de página/app): região = tela inteira
+    if (r.2 as i64) * (r.3 as i64) * 100 > (tela.2 as i64) * (tela.3 as i64) * 62 {
+        Some(tela)
+    } else {
+        Some(r)
+    }
+}
+
+/// funde linhas de OCR: tira as que estavam dentro da região relida e põe as novas
+fn funde_linhas(antigas: &[OcrLinha], novas: &[OcrLinha], r: (i32, i32, i32, i32)) -> Vec<OcrLinha> {
+    let dentro = |l: &OcrLinha| {
+        let cx = l.x + l.w / 2;
+        let cy = l.y + l.h / 2;
+        cx >= r.0 - 10 && cx <= r.0 + r.2 + 10 && cy >= r.1 - 10 && cy <= r.1 + r.3 + 10
+    };
+    let mut out: Vec<OcrLinha> = antigas.iter().filter(|l| !dentro(l)).cloned().collect();
+    out.extend(novas.iter().cloned());
+    out.sort_by(|a, b| a.y.cmp(&b.y).then(a.x.cmp(&b.x)));
+    out
+}
+
+/// o estado do observador para o drive_state / contexto
+pub(crate) fn resumo_estado() -> String {
+    let ativo = agora_ms() <= ATIVO_ATE.load(Ordering::Relaxed);
+    let q = obs_q().lock().unwrap();
+    let ult = q.back().map(|o| (agora_ms().saturating_sub(o.ts)) / 1000);
+    let mudancas = q.iter().filter(|o| o.mudou).count();
+    format!(
+        "vision={} observations={} last={}s changes={}",
+        if ativo { "active" } else { "idle" },
+        q.len(),
+        ult.map(|x| x.to_string()).unwrap_or_else(|| "-".into()),
+        mudancas
+    )
+}
+
+/// contexto vivo injetado em cada passo do agente (MiniSkydive: System 1 e System 2 dividem o mesmo contexto): janela
+/// em primeiro plano agora, cursor, última mudança observada, texto visível e última ação. Barato: só lê o que o
+/// observador já guardou.
+pub(crate) fn contexto_vivo() -> String {
+    let (fg, proc_, mx, my) = frente();
+    let ativo = agora_ms() <= ATIVO_ATE.load(Ordering::Relaxed);
+    let mut s = format!(
+        "foreground=\"{fg}\" ({proc_}) cursor={mx},{my} observer={}",
+        if ativo { "active" } else { "idle" }
+    );
+    {
+        let q = obs_q().lock().unwrap();
+        if let Some(o) = q.back() {
+            let idade = (agora_ms().saturating_sub(o.ts)) / 1000;
+            s += &format!("; last observation {idade}s ago");
+            if o.janela_mudou {
+                s += " (window changed)";
+            }
+            if let Some(r) = o.regiao {
+                s += &format!("; changed region x={},y={},{}x{}", r.0, r.1, r.2, r.3);
+            }
+            let txt: String = o.ocr.chars().take(380).collect();
+            if !txt.is_empty() {
+                s += &format!("; screen text: {txt}");
+            }
+        }
+        let mut mudancas: Vec<String> = q
+            .iter()
+            .filter(|o| o.janela_mudou)
+            .map(|o| format!("[{}s ago] \"{}\"", (agora_ms().saturating_sub(o.ts)) / 1000, o.fg))
+            .collect();
+        if mudancas.len() > 3 {
+            mudancas = mudancas.split_off(mudancas.len() - 3);
+        }
+        if !mudancas.is_empty() {
+            s += &format!("; window timeline: {}", mudancas.join(" -> "));
+        }
+    }
+    let a = acoes_q().lock().unwrap();
+    if let Some((ts, d)) = a.back() {
+        s += &format!("; last action {}s ago: {}", (agora_ms().saturating_sub(*ts)) / 1000, d.chars().take(120).collect::<String>());
+    }
+    s
 }
 
 fn obs_q() -> &'static Mutex<VecDeque<Obs>> {
@@ -598,54 +759,71 @@ pub(crate) fn tocar_atividade() {
     VIGIA.get_or_init(|| {
         std::thread::spawn(|| {
             garante_com();
-            let mut anterior: Vec<u8> = Vec::new();
-            let mut ultimo_ocr = 0u64;
+            const GW: u32 = 32;
+            const GH: u32 = 18;
+            let mut prev_sig: Vec<u8> = Vec::new();
+            let mut prev_fg = String::new();
+            // o mapa de texto atual da tela: o OCR só relê a região que mudou e funde com ele (System 1 contínuo)
+            let mut linhas_atuais: Vec<OcrLinha> = Vec::new();
+            let mut ultimo_jpg = 0u64;
             let mut ultimo_heartbeat = 0u64;
             loop {
-                std::thread::sleep(Duration::from_millis(1400));
+                std::thread::sleep(Duration::from_millis(750));
                 let agora = agora_ms();
                 if agora > ATIVO_ATE.load(Ordering::Relaxed) {
-                    anterior.clear();
+                    prev_sig.clear();
+                    prev_fg.clear();
+                    linhas_atuais.clear();
                     continue;
                 }
                 if sem_foco() {
                     continue; // tela bloqueada/desktop seguro: não há o que observar (e o BitBlt volta preto)
                 }
                 let Ok(b) = captura_bruta(None) else { continue };
-                // assinatura de brilho 24x14 para detectar mudança sem OCR/JPEG a todo instante
-                let (gw, gh) = (24u32, 14u32);
-                let mut sig = vec![0u8; (gw * gh) as usize];
-                for gy in 0..gh {
-                    let sy = ((gy as u64 * b.h as u64) / gh as u64) as usize;
-                    for gx in 0..gw {
-                        let sx = ((gx as u64 * b.w as u64) / gw as u64) as usize;
-                        let i = (sy * b.w as usize + sx) * 4;
-                        sig[(gy * gw + gx) as usize] = ((b.px[i] as u32 * 3 + b.px[i + 1] as u32 * 6 + b.px[i + 2] as u32) / 10) as u8;
-                    }
+                let (fg, proc_, mx, my) = frente();
+                let sig = grade(&b.px, b.w, b.h, GW, GH);
+                let janela_mudou = fg != prev_fg && !prev_fg.is_empty();
+                if janela_mudou {
+                    // trocou de app/janela: tudo pode ter mudado, relê a tela inteira
+                    linhas_atuais.clear();
                 }
-                let mudou = if anterior.len() != sig.len() {
-                    true
+                let reg = if prev_sig.len() != sig.len() || janela_mudou || prev_fg.is_empty() {
+                    Some((b.x, b.y, b.w as i32, b.h as i32))
                 } else {
-                    let dif: u32 = sig.iter().zip(anterior.iter()).map(|(a, c)| (*a as i32 - *c as i32).unsigned_abs()).sum();
-                    dif / sig.len().max(1) as u32 >= 4 || dif > 600
+                    regiao_mudou(&prev_sig, &sig, GW, GH, (b.x, b.y, b.w as i32, b.h as i32))
                 };
-                if !mudou && agora.saturating_sub(ultimo_heartbeat) < 15_000 {
+                prev_sig = sig;
+                if reg.is_none() && agora.saturating_sub(ultimo_heartbeat) < 12_000 {
                     continue;
                 }
-                anterior = sig;
-                ultimo_heartbeat = agora;
-                let com_ocr = mudou && agora.saturating_sub(ultimo_ocr) >= 2800;
-                if com_ocr {
-                    ultimo_ocr = agora;
+                prev_fg = fg.clone();
+                let mut ocr_novo = String::new();
+                let mut reg_efetiva = reg;
+                if let Some(mut r) = reg {
+                    // região grande demais: lê a tela inteira (mais simples e o mapa fica completo)
+                    if (r.2 as i64) * (r.3 as i64) * 100 > (b.w as i64) * (b.h as i64) * 62 {
+                        r = (b.x, b.y, b.w as i32, b.h as i32);
+                        linhas_atuais.clear();
+                    }
+                    let novas = ocr_rect(&b, r);
+                    let dentro = |l: &OcrLinha| {
+                        let cx = l.x + l.w / 2;
+                        let cy = l.y + l.h / 2;
+                        cx >= r.0 - 10 && cx <= r.0 + r.2 + 10 && cy >= r.1 - 10 && cy <= r.1 + r.3 + 10
+                    };
+                    let antigas: Vec<OcrLinha> = linhas_atuais.iter().filter(|l| !dentro(l)).cloned().collect();
+                    linhas_atuais = funde_linhas(&antigas, &novas, r);
+                    ocr_novo = linhas_atuais.iter().map(|l| l.texto.clone()).collect::<Vec<_>>().join(" ").chars().take(2000).collect();
+                    reg_efetiva = Some(r);
+                    // o mapa vivo fica sempre quente: drive_find/click por texto usam este OCR sem repetir
+                    guardar_mapa(&linhas_atuais, &fg, (b.x, b.y, b.w as i32, b.h as i32));
                 }
-                let (fg, proc_, mx, my) = frente();
-                let linhas = if com_ocr { ocr_bgra(&b.px, b.w, b.h, b.x, b.y) } else { Vec::new() };
-                let ocr: String = linhas.iter().map(|l| format!("{} {}", l.texto, "")).collect::<Vec<_>>().join(" ").chars().take(2500).collect();
-                let jpg = if com_ocr {
+                ultimo_heartbeat = agora;
+                let jpg = if reg.is_some() && agora.saturating_sub(ultimo_jpg) >= 1200 {
+                    ultimo_jpg = agora;
                     let (red, lw, lh) = reduzir(&b.px, b.w, b.h, 960);
                     let bgr = para_bgr24(&red, lw, lh);
-                    let pasta = pasta_visao();
-                    let caminho = pasta.join(format!("obs-{}.jpg", agora));
+                    let caminho = pasta_visao().join(format!("obs-{}.jpg", agora));
                     if let Ok(j) = jpeg_wic(&bgr, lw, lh) {
                         let _ = std::fs::write(&caminho, &j);
                         caminho.to_string_lossy().into_owned()
@@ -656,7 +834,19 @@ pub(crate) fn tocar_atividade() {
                     String::new()
                 };
                 let mut q = obs_q().lock().unwrap();
-                q.push_back(Obs { ts: agora, fg, proc_, cursor: (mx, my), w: b.w, h: b.h, mudou, ocr, jpg });
+                q.push_back(Obs {
+                    ts: agora,
+                    fg,
+                    proc_,
+                    cursor: (mx, my),
+                    w: b.w,
+                    h: b.h,
+                    mudou: reg.is_some(),
+                    janela_mudou,
+                    regiao: reg_efetiva,
+                    ocr: ocr_novo,
+                    jpg,
+                });
                 while q.len() > 12 {
                     if let Some(old) = q.pop_front() {
                         // limpa os JPEGs antigos do disco
@@ -753,11 +943,17 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
             w: o.bruta.w,
             h: o.bruta.h,
             mudou: true,
+            janela_mudou: false,
+            regiao: Some((o.bruta.x, o.bruta.y, o.bruta.w as i32, o.bruta.h as i32)),
             ocr: o.linhas.iter().map(|l| l.texto.clone()).collect::<Vec<_>>().join(" "),
             jpg: caminho.to_string_lossy().into_owned(),
         });
         while q.len() > 12 {
-            q.pop_front();
+            if let Some(old) = q.pop_front() {
+                if old.jpg != caminho.to_string_lossy() && !old.jpg.is_empty() {
+                    let _ = std::fs::remove_file(&old.jpg);
+                }
+            }
         }
     }
     registra_acao(&format!("drive_see {}x{} foreground=\"{}\" ocr_lines={}", o.lw, o.lh, fg, o.linhas.len()));
@@ -787,15 +983,51 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
     Ver { texto: t, imagem }
 }
 
-/// ferramenta drive_recall: o que passou na tela e o que o assistente fez (com index, devolve o OCR inteiro de uma observação)
+/// ferramenta drive_recall: o que passou na tela e o que o assistente fez (com index, devolve o OCR inteiro de uma
+/// observação; com query, procura uma palavra no histórico de observações e ações)
 pub(crate) fn ferramenta_recall(args: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     let limit = v.get("limit").and_then(|x| x.as_i64()).unwrap_or(8).clamp(1, 12) as usize;
     let index = v.get("index").and_then(|x| x.as_i64());
     let mostrar_acoes = v.get("actions").and_then(|x| x.as_bool()).unwrap_or(true);
+    let alvo = v.get("query").and_then(|x| x.as_str()).map(normal).filter(|s| !s.is_empty());
     let agora = agora_ms();
     let q = obs_q().lock().unwrap();
     let mut s = String::new();
+    if let Some(alvo) = alvo {
+        // recordação por palavra: procura no OCR das observações e no histórico de ações
+        s.push_str(&format!("recall matches for \"{alvo}\":\n"));
+        let mut achou = 0;
+        for (i, o) in q.iter().enumerate().rev() {
+            if normal(&o.ocr).contains(&alvo) {
+                achou += 1;
+                let resumo: String = o.ocr.chars().take(280).collect();
+                s.push_str(&format!(
+                    "- [#{i}] [{}s ago] \"{}\": {}\n",
+                    (agora.saturating_sub(o.ts)) / 1000,
+                    o.fg,
+                    resumo
+                ));
+                if achou >= 8 {
+                    break;
+                }
+            }
+        }
+        let a = acoes_q().lock().unwrap();
+        for (ts, d) in a.iter().rev() {
+            if normal(d).contains(&alvo) {
+                achou += 1;
+                s.push_str(&format!("- [action, {}s ago] {}\n", agora.saturating_sub(*ts) / 1000, d));
+                if achou >= 14 {
+                    break;
+                }
+            }
+        }
+        if achou == 0 {
+            s.push_str("(nothing in recent screen observations or actions matched)\n");
+        }
+        return s;
+    }
     if let Some(i) = index {
         let n = q.len();
         let pos = if i < 0 { n as i64 + i } else { i };
@@ -803,8 +1035,12 @@ pub(crate) fn ferramenta_recall(args: &str) -> String {
             s.push_str(&format!("no observation at index {i} (have {n})\n"));
         } else {
             let o = &q[pos as usize];
+            let reg = match o.regiao {
+                Some(r) => format!(" region=x={},y={},{}x{}", r.0, r.1, r.2, r.3),
+                None => String::new(),
+            };
             s.push_str(&format!(
-                "observation #{pos} ({}s ago) foreground=\"{}\" ({}) cursor={},{} size={}x{} image={}\nOCR:\n{}\n",
+                "observation #{pos} ({}s ago) foreground=\"{}\" ({}) cursor={},{} size={}x{} window_changed={}{reg} image={}\nOCR:\n{}\n",
                 (agora.saturating_sub(o.ts)) / 1000,
                 o.fg,
                 o.proc_,
@@ -812,8 +1048,9 @@ pub(crate) fn ferramenta_recall(args: &str) -> String {
                 o.cursor.1,
                 o.w,
                 o.h,
+                if o.janela_mudou { "yes" } else { "no" },
                 o.jpg,
-                o.ocr
+                if o.ocr.is_empty() { "(no OCR change)" } else { &o.ocr }
             ));
         }
     } else {
@@ -824,19 +1061,25 @@ pub(crate) fn ferramenta_recall(args: &str) -> String {
             let start = q.len().saturating_sub(limit);
             for (i, o) in q.iter().enumerate().skip(start) {
                 let resumo: String = o.ocr.chars().take(220).collect();
+                let reg = match o.regiao {
+                    Some(r) => format!(" region={},{},{}x{}", r.0, r.1, r.2, r.3),
+                    None => String::new(),
+                };
                 s.push_str(&format!(
-                    "- #{i} [{}s ago] foreground=\"{}\" ({}) cursor={},{} changed={} image={}{}\n",
+                    "- #{i} [{}s ago] foreground=\"{}\" ({}) cursor={},{} changed={}{}{} image={}{}\n",
                     (agora.saturating_sub(o.ts)) / 1000,
                     o.fg,
                     o.proc_,
                     o.cursor.0,
                     o.cursor.1,
                     if o.mudou { "yes" } else { "no" },
+                    if o.janela_mudou { " window_changed=yes" } else { "" },
+                    reg,
                     if o.jpg.is_empty() { "(none)" } else { &o.jpg },
                     if resumo.is_empty() { String::new() } else { format!(" ocr=\"{resumo}\"") }
                 ));
             }
-            s.push_str("(pass index=N for the full OCR of an observation)\n");
+            s.push_str("(pass index=N for the full OCR of an observation, or query=<words> to search the timeline)\n");
         }
     }
     drop(q);
@@ -866,6 +1109,7 @@ pub(crate) fn teste(saida: &str) -> i32 {
             out.push_str(&format!("center {},{}  \"{}\"\n", l.x + l.w / 2, l.y + l.h / 2, espera(&l.texto)));
         }
         out.push_str(&format!("\nOBSERVATION:\n{}\n", observacao(6)));
+        out.push_str(&format!("\nVIVO:\n{}\nESTADO: {}\nRECALL:\n{}\n", contexto_vivo(), resumo_estado(), ferramenta_recall("{\"limit\":3,\"actions\":true}")));
     }
     let _ = std::fs::write(arquivo, &out);
     if ok { 0 } else { 1 }
@@ -885,6 +1129,38 @@ mod testes {
         assert_eq!(normal("文 件 编 辑"), "文件编辑");
         assert_eq!(normal("Send"), "send");
         assert_eq!(normal("Ação Rápida!"), "acaorapida");
+    }
+    #[test]
+    fn regiao_mudou_acha_a_caixa_e_ignora_cursor_piscando() {
+        let tela = (0, 0, 320, 180);
+        let a = vec![50u8; 32 * 18];
+        let mut b = a.clone();
+        // ruído em uma célula só (cursor piscando): não conta
+        b[0] = 90;
+        assert!(regiao_mudou(&a, &b, 32, 18, tela).is_none());
+        // um bloco de células mudou: a caixa cobre o bloco
+        let mut c = a.clone();
+        for gy in 4..7 {
+            for gx in 10..14 {
+                c[gy * 32 + gx] = 200;
+            }
+        }
+        let r = regiao_mudou(&a, &c, 32, 18, tela).expect("region");
+        assert!(r.0 <= 10 * 10 && r.1 <= 4 * 10);
+        assert!(r.0 + r.2 >= 14 * 10 && r.1 + r.3 >= 7 * 10);
+    }
+    #[test]
+    fn funde_linhas_troca_so_o_que_esta_dentro_da_regiao() {
+        let antigas = vec![
+            OcrLinha { x: 10, y: 10, w: 50, h: 14, texto: "fora".into() },
+            OcrLinha { x: 300, y: 300, w: 50, h: 14, texto: "velho".into() },
+        ];
+        let novas = vec![OcrLinha { x: 305, y: 302, w: 60, h: 14, texto: "novo".into() }];
+        let r = funde_linhas(&antigas, &novas, (260, 260, 200, 100));
+        assert_eq!(r.len(), 2);
+        assert!(r.iter().any(|l| l.texto == "fora"));
+        assert!(r.iter().any(|l| l.texto == "novo"));
+        assert!(!r.iter().any(|l| l.texto == "velho"));
     }
     #[test]
     fn casar_acha_texto_no_mapa_e_frase_partida_em_duas_linhas() {

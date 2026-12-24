@@ -171,8 +171,8 @@ pub fn executar(tool: &str, args: &str) -> String {
                 None => "(none)".to_string(),
             };
             format!(
-                "state={estado} screen={}x{} virtual={}x{}@{},{} cursor={},{} foreground_window={}",
-                tela.0, tela.1, tela.4, tela.5, tela.2, tela.3, mx, my, frente
+                "state={estado} screen={}x{} virtual={}x{}@{},{} cursor={},{} foreground_window={} {}",
+                tela.0, tela.1, tela.4, tela.5, tela.2, tela.3, mx, my, frente, crate::visao::resumo_estado()
             )
         }
         "drive_resume" => {
