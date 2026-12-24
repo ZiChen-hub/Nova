@@ -247,6 +247,31 @@ fn ocr_bgra(px: &[u8], w: u32, h: u32, ox: i32, oy: i32) -> Vec<OcrLinha> {
     out
 }
 
+/// a captura é de uma tela apagada ou bloqueada (o BitBlt do desktop seguro volta preto)? Serve para a saída não
+/// dizer "a tela não tem texto" quando na verdade a sessão está bloqueada
+fn quase_preta(px: &[u8], w: u32, h: u32) -> bool {
+    let n = (w as usize) * (h as usize);
+    if n == 0 || px.len() < n * 4 {
+        return false;
+    }
+    let passo = (n / 4096).max(1);
+    let mut soma = 0u64;
+    let mut cont = 0u64;
+    let mut i = 0usize;
+    while i < n {
+        let o = i * 4;
+        soma += (px[o] as u64 + px[o + 1] as u64 + px[o + 2] as u64) / 3;
+        cont += 1;
+        i += passo;
+    }
+    cont > 0 && soma / cont < 6
+}
+
+fn sem_foco() -> bool {
+    use comum::windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe { GetForegroundWindow().0.is_null() }
+}
+
 fn frente() -> (String, String, i32, i32) {
     let (mut titulo, mut proc_) = ("(none)".to_string(), String::new());
     if let Some(j) = nova_drive::uia::janelas().into_iter().find(|j| j.primeiro_plano) {
@@ -278,6 +303,267 @@ fn olhar(regiao: Option<(i32, i32, i32, i32)>, max_w: u32, com_ocr: bool) -> Res
     let bgr = para_bgr24(&red, lw, lh);
     let jpeg = jpeg_wic(&bgr, lw, lh)?;
     Ok(Olhada { bruta, linhas, jpeg, lw, lh })
+}
+
+// ---- System 1: o mapa de texto da tela (OCR) para achar/clicar por texto e ver o resultado de uma ação
+// A UI Automation não vê canvas, jogos, imagens nem UI customizada: quando ela não acha o texto, o mapa do OCR acha
+// (e devolve a caixa, cujo centro é o ponto do clique). O mapa fica em cache por ~1,5 s: clicar e conferir usa a
+// mesma leitura, sem OCR repetido.
+#[derive(Clone)]
+pub(crate) struct Mapa {
+    pub ts: u64,
+    pub fg: String,
+    pub linhas: Vec<OcrLinha>,
+    pub tela: (i32, i32, i32, i32),
+}
+
+fn mapa_slot() -> &'static Mutex<Option<Mapa>> {
+    static M: OnceLock<Mutex<Option<Mapa>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+
+/// o texto normalizado para casar com o OCR: sem acento, sem pontuação e SEM espaços (o OCR separa letras chinesas:
+/// "文 件 编 辑" precisa casar com "文件编辑")
+pub(crate) fn normal(t: &str) -> String {
+    const DE: &str = "áàâãäéèêëíìîïóòôõöúùûüçñ";
+    const PARA: &str = "aaaaaeeeeiiiiooooouuuucn";
+    t.chars()
+        .flat_map(|c| c.to_lowercase())
+        .map(|c| match DE.chars().position(|x| x == c) {
+            Some(i) => PARA.chars().nth(i).unwrap_or(c),
+            None => c,
+        })
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn rect_janela(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use comum::windows::Win32::Foundation::{HWND, RECT};
+    use comum::windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+    let h = HWND(hwnd as *mut std::ffi::c_void);
+    let mut r = RECT::default();
+    unsafe {
+        if IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
+            return None;
+        }
+    }
+    let (w, hh) = (r.right - r.left, r.bottom - r.top);
+    (w > 80 && hh > 60).then_some((r.left, r.top, w, hh))
+}
+
+/// o retângulo de uma janela (título parcial) ou da janela em primeiro plano
+pub(crate) fn rect_da_janela(titulo: Option<&str>) -> Option<(i32, i32, i32, i32)> {
+    let hwnd = match titulo {
+        Some(t) => nova_drive::uia::achar_janela(t).map(|h| h.0 as isize)?,
+        None => {
+            use comum::windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+            let h = unsafe { GetForegroundWindow() };
+            if h.0.is_null() {
+                return None;
+            }
+            h.0 as isize
+        }
+    };
+    rect_janela(hwnd)
+}
+
+fn tela_virtual() -> (i32, i32, i32, i32) {
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    }
+}
+
+fn recorta(r: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let (vx, vy, vw, vh) = tela_virtual();
+    let x0 = r.0.max(vx);
+    let y0 = r.1.max(vy);
+    let x1 = (r.0 + r.2).min(vx + vw);
+    let y1 = (r.1 + r.3).min(vy + vh);
+    (x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+}
+
+/// guarda uma leitura já feita (o drive_see aproveita a dele: achar por texto logo depois não repete o OCR)
+pub(crate) fn guardar_mapa(linhas: &[OcrLinha], fg: &str, tela: (i32, i32, i32, i32)) {
+    let ts = agora_ms();
+    *mapa_slot().lock().unwrap() = Some(Mapa { ts, fg: fg.to_string(), linhas: linhas.to_vec(), tela });
+}
+
+/// o mapa da tela inteira (o desktop virtual), do cache se for recente
+fn mapa_atual(forcar: bool) -> Option<Mapa> {
+    let agora = agora_ms();
+    if !forcar {
+        if let Some(m) = mapa_slot().lock().unwrap().as_ref() {
+            if agora.saturating_sub(m.ts) < 1500 {
+                return Some(m.clone());
+            }
+        }
+    }
+    garante_com();
+    let b = captura_bruta(None).ok()?;
+    let linhas = ocr_bgra(&b.px, b.w, b.h, b.x, b.y);
+    let (fg, _, _, _) = frente();
+    let m = Mapa { ts: agora_ms(), fg, linhas, tela: (b.x, b.y, b.w as i32, b.h as i32) };
+    *mapa_slot().lock().unwrap() = Some(m.clone());
+    Some(m)
+}
+
+/// as linhas da tela que casam com o texto, na ordem em que aparecem (o OCR pode quebrar uma frase em duas linhas:
+/// casar também a linha e a vizinha de baixo)
+pub(crate) fn achar_ocr(alvo: &str) -> (Vec<OcrLinha>, String) {
+    let a = normal(alvo);
+    if a.is_empty() {
+        return (Vec::new(), "cache".into());
+    }
+    let mut achadas: Vec<OcrLinha> = Vec::new();
+    let mut fonte = "cache";
+    if let Some(m) = mapa_atual(false) {
+        achadas = casar(&m, &a);
+    }
+    if achadas.is_empty() {
+        // o cache pode ser de uma região (drive_see com region) ou já antigo: uma leitura nova da tela inteira
+        if let Some(m) = mapa_atual(true) {
+            achadas = casar(&m, &a);
+            fonte = "tela";
+        }
+    }
+    (achadas, fonte.to_string())
+}
+
+fn casar(m: &Mapa, a: &str) -> Vec<OcrLinha> {
+    let norm: Vec<String> = m.linhas.iter().map(|l| normal(&l.texto)).collect();
+    let mut out: Vec<OcrLinha> = Vec::new();
+    for (i, l) in m.linhas.iter().enumerate() {
+        let n = &norm[i];
+        if n.is_empty() {
+            continue;
+        }
+        if n.contains(a) {
+            out.push(l.clone());
+            continue;
+        }
+        // a frase partida em duas linhas ("Enviar" + "mensagem")
+        if let Some(prox) = norm.get(i + 1) {
+            if format!("{n}{prox}").contains(a) {
+                out.push(l.clone());
+            }
+        }
+    }
+    out
+}
+
+/// espera o texto aparecer (ou sumir) da tela, pelo OCR: para "depois de clicar, a página carregou?"
+pub(crate) fn esperar_ocr(alvo: &str, aparecer: bool, segundos: u64) -> String {
+    let fim = agora_ms() + segundos.clamp(1, 60) * 1000;
+    let mut ultimo = String::new();
+    let mut tentativas = 0u32;
+    loop {
+        if sem_foco() {
+            return "the screen is locked or has no foreground window: OCR cannot see anything right now".into();
+        }
+        let (achadas, _) = achar_ocr(alvo);
+        let tem = !achadas.is_empty();
+        tentativas += 1;
+        if tem == aparecer {
+            return if aparecer {
+                let l = &achadas[0];
+                format!("'{alvo}' is on screen at {},{} (center {},{}), after {}s", l.x, l.y, l.x + l.w / 2, l.y + l.h / 2, tentativas)
+            } else {
+                format!("'{alvo}' is gone from the screen, after {}s", tentativas)
+            };
+        }
+        if agora_ms() >= fim {
+            let (fg, _, _, _) = frente();
+            let texto: String = mapa_atual(false).map(|m| m.linhas.iter().take(6).map(|l| l.texto.clone()).collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+            ultimo = format!(
+                "'{alvo}' did not {} in {segundos}s (foreground=\"{fg}\"; screen text now: {})",
+                if aparecer { "appear" } else { "disappear" },
+                if texto.is_empty() { "(none)" } else { &texto }
+            );
+            return ultimo;
+        }
+        std::thread::sleep(Duration::from_millis(700));
+    }
+}
+
+fn assinatura(px: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (gw, gh) = (24u32, 14u32);
+    let mut sig = vec![0u8; (gw * gh) as usize];
+    if w == 0 || h == 0 {
+        return sig;
+    }
+    for gy in 0..gh {
+        let sy = ((gy as u64 * h as u64) / gh as u64) as usize;
+        for gx in 0..gw {
+            let sx = ((gx as u64 * w as u64) / gw as u64) as usize;
+            let i = (sy * w as usize + sx) * 4;
+            if i + 2 < px.len() {
+                sig[(gy * gw + gx) as usize] = ((px[i] as u32 * 3 + px[i + 1] as u32 * 6 + px[i + 2] as u32) / 10) as u8;
+            }
+        }
+    }
+    sig
+}
+
+fn sig_mudou(antes: &[u8], depois: &[u8]) -> bool {
+    if antes.len() != depois.len() {
+        return true;
+    }
+    let dif: u32 = antes.iter().zip(depois.iter()).map(|(a, c)| (*a as i32 - *c as i32).unsigned_abs()).sum();
+    dif / depois.len().max(1) as u32 >= 4 || dif > 600
+}
+
+static ULTIMA_SIG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// a observação que fecha o ciclo (System 1 conferindo o System 2): o que está na tela agora, se mudou desde a última
+/// ação, o texto visível e onde foi o ponteiro. Vai junto da saída de cada drive_act, sem o modelo pedir.
+pub(crate) fn observacao(linhas_max: usize) -> String {
+    garante_com();
+    // a janela da frente é o que importa: recortada, o OCR é rápido e o texto é o do app em uso
+    let regiao = rect_da_janela(None).map(recorta).filter(|r| r.2 > 120 && r.3 > 100);
+    let Some(b) = captura_bruta(regiao).ok() else { return String::new() };
+    let sig = assinatura(&b.px, b.w, b.h);
+    let mudou = {
+        let mut antes = ULTIMA_SIG.lock().unwrap();
+        let m = antes.is_empty() || sig_mudou(&antes, &sig);
+        *antes = sig;
+        m
+    };
+    let linhas = ocr_bgra(&b.px, b.w, b.h, b.x, b.y);
+    let (fg, proc_, mx, my) = frente();
+    let mut s = format!(
+        "screen now: foreground=\"{fg}\" ({proc_}) cursor={mx},{my} changed={}",
+        if mudou { "yes" } else { "no" }
+    );
+    if linhas.is_empty() {
+        if quase_preta(&b.px, b.w, b.h) {
+            s.push_str("; the screen is black (session locked or display off)");
+        } else {
+            s.push_str("; no text recognized (use drive_see for the image)");
+        }
+    } else {
+        s.push_str("; visible text:");
+        let mut vistos: Vec<String> = Vec::new();
+        for l in linhas.iter().take(linhas_max.max(1) * 3) {
+            let t = espera(&l.texto);
+            if t.is_empty() || vistos.last() == Some(&t) {
+                continue;
+            }
+            s.push_str(&format!("\n- {} [{}]", t, if l.h > 0 { format!("{},{}", l.x + l.w / 2, l.y + l.h / 2) } else { format!("{},{}", l.x, l.y) }));
+            vistos.push(t);
+            if vistos.len() >= linhas_max.max(1) {
+                break;
+            }
+        }
+        if linhas.len() > vistos.len() {
+            s.push_str(&format!("\n(+{} more lines)", linhas.len() - vistos.len()));
+        }
+    }
+    s
 }
 
 // ---- observador ambiente (System 1) + histórico de ações
@@ -321,6 +607,9 @@ pub(crate) fn tocar_atividade() {
                 if agora > ATIVO_ATE.load(Ordering::Relaxed) {
                     anterior.clear();
                     continue;
+                }
+                if sem_foco() {
+                    continue; // tela bloqueada/desktop seguro: não há o que observar (e o BitBlt volta preto)
                 }
                 let Ok(b) = captura_bruta(None) else { continue };
                 // assinatura de brilho 24x14 para detectar mudança sem OCR/JPEG a todo instante
@@ -416,9 +705,16 @@ fn pasta_visao() -> std::path::PathBuf {
 pub(crate) fn ferramenta_see(args: &str) -> Ver {
     tocar_atividade();
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
-    let regiao = v.get("region").and_then(|r| r.as_array()).filter(|a| a.len() == 4).map(|a| {
-        (a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32, a[2].as_i64().unwrap_or(0) as i32, a[3].as_i64().unwrap_or(0) as i32)
-    });
+    // region=[x,y,w,h] ou window=<título>: a janela do app em uso (menos ruído, OCR mais rápido)
+    let regiao = match v.get("region").and_then(|r| r.as_array()).filter(|a| a.len() == 4) {
+        Some(a) => Some((a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32, a[2].as_i64().unwrap_or(0) as i32, a[3].as_i64().unwrap_or(0) as i32)),
+        None => v
+            .get("window")
+            .and_then(|x| x.as_str())
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("foreground"))
+            .and_then(|t| rect_da_janela(Some(t)))
+            .or_else(|| v.get("window").and_then(|x| x.as_str()).filter(|t| t.eq_ignore_ascii_case("foreground")).and_then(|_| rect_da_janela(None))),
+    };
     let max_w = v.get("max_width").and_then(|x| x.as_i64()).unwrap_or(1280).clamp(320, 1920) as u32;
     let com_ocr = v.get("ocr").and_then(|x| x.as_bool()).unwrap_or(true);
     let o = match olhar(regiao, max_w, com_ocr) {
@@ -466,10 +762,16 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
     }
     registra_acao(&format!("drive_see {}x{} foreground=\"{}\" ocr_lines={}", o.lw, o.lh, fg, o.linhas.len()));
     if com_ocr {
+        // a leitura fica guardada: drive_find/drive_act por texto usam estas caixas sem repetir o OCR
+        guardar_mapa(&o.linhas, &fg, (o.bruta.x, o.bruta.y, o.bruta.w as i32, o.bruta.h as i32));
         if o.linhas.is_empty() {
-            t.push_str("OCR: (no text recognized; use the screenshot image or drive_tree)\n");
+            if quase_preta(&o.bruta.px, o.bruta.w, o.bruta.h) {
+                t.push_str("OCR: the screen is black (session locked or display off) — nothing can be read or clicked right now\n");
+            } else {
+                t.push_str("OCR: (no text recognized; use the screenshot image or drive_tree)\n");
+            }
         } else {
-            t.push_str("OCR lines (screen pixels x,y,w,h; click center = x+w/2, y+h/2):\n");
+            t.push_str("OCR lines (screen pixels x,y,w,h; click center = x+w/2, y+h/2; drive_act target=... can click any of them):\n");
             let mut n = 0;
             for l in &o.linhas {
                 if n >= 180 || t.chars().count() > 9000 {
@@ -550,11 +852,22 @@ pub(crate) fn ferramenta_recall(args: &str) -> String {
     s
 }
 
-/// --teste-visao=<arquivo>: tira uma captura real e grava o texto (OCR com caixas) no arquivo; 0 se deu certo
+/// --teste-visao=<arquivo>[|palavra]: tira uma captura real, grava o texto (OCR com caixas) no arquivo e, com a
+/// palavra, confere se o mapa do OCR a acha (e em que ponto da tela)
 pub(crate) fn teste(saida: &str) -> i32 {
+    let (arquivo, palavra) = saida.split_once('|').unwrap_or((saida, ""));
     let v = ferramenta_see("{\"max_width\":960}");
     let ok = v.texto.starts_with("screenshot=");
-    let _ = std::fs::write(saida, &v.texto);
+    let mut out = v.texto;
+    if !palavra.is_empty() {
+        let (achadas, fonte) = achar_ocr(palavra);
+        out.push_str(&format!("\nFIND \"{palavra}\" ({fonte}): {} match(es)\n", achadas.len()));
+        for l in achadas.iter().take(6) {
+            out.push_str(&format!("center {},{}  \"{}\"\n", l.x + l.w / 2, l.y + l.h / 2, espera(&l.texto)));
+        }
+        out.push_str(&format!("\nOBSERVATION:\n{}\n", observacao(6)));
+    }
+    let _ = std::fs::write(arquivo, &out);
     if ok { 0 } else { 1 }
 }
 
@@ -566,5 +879,31 @@ mod testes {
         assert_eq!(base64(b"hello"), "aGVsbG8=");
         assert_eq!(base64(b""), "");
         assert_eq!(base64(b"abc"), "YWJj");
+    }
+    #[test]
+    fn normal_casa_texto_chines_do_ocr() {
+        assert_eq!(normal("文 件 编 辑"), "文件编辑");
+        assert_eq!(normal("Send"), "send");
+        assert_eq!(normal("Ação Rápida!"), "acaorapida");
+    }
+    #[test]
+    fn casar_acha_texto_no_mapa_e_frase_partida_em_duas_linhas() {
+        let m = Mapa {
+            ts: 0,
+            fg: String::new(),
+            tela: (0, 0, 100, 100),
+            linhas: vec![
+                OcrLinha { x: 10, y: 20, w: 30, h: 12, texto: "文 件 编 辑".into() },
+                OcrLinha { x: 50, y: 60, w: 40, h: 12, texto: "Enviar".into() },
+                OcrLinha { x: 50, y: 74, w: 40, h: 12, texto: "mensagem".into() },
+            ],
+        };
+        let r = casar(&m, &normal("文件"));
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].x, r[0].y), (10, 20));
+        let r2 = casar(&m, &normal("enviar mensagem"));
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0].y, 60);
+        assert!(casar(&m, &normal("nada disso")).is_empty());
     }
 }

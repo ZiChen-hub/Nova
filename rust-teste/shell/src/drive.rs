@@ -107,13 +107,45 @@ fn indice(v: &serde_json::Value) -> usize {
     v.get("index").and_then(|x| x.as_i64()).unwrap_or(0).max(0) as usize
 }
 
-/// o centro de um elemento achado pelo texto (right_click/middle_click/hover por texto)
-fn centro_de(h: isize, alvo: &str) -> Result<(i32, i32, String), String> {
+/// o centro de um elemento achado pelo texto (right_click/middle_click/hover por texto). Quando a UI Automation do
+/// app não expõe nada (canvas, jogos, Electron, UI desenhada), o OCR da tela acha a caixa e o centro vira o ponto
+fn centro_de(h: isize, alvo: &str, idx: usize) -> Result<(i32, i32, String), String> {
     let m = motor();
-    match m.achar(h, alvo)? {
-        Some(n) => Ok((n.x + n.largura / 2, n.y + n.altura / 2, n.nome)),
-        None => Err(format!("nothing named {alvo} on screen")),
+    if let Some(n) = m.achar(h, alvo)? {
+        return Ok((n.x + n.largura / 2, n.y + n.altura / 2, n.nome));
     }
+    match centro_ocr(alvo, idx) {
+        Some((x, y, t)) => Ok((x, y, t)),
+        None => Err(format!("nothing named {alvo} on screen (UI Automation and OCR)")),
+    }
+}
+
+/// o centro da linha do OCR que casa com o texto (índice = qual das que casam)
+fn centro_ocr(alvo: &str, idx: usize) -> Option<(i32, i32, String)> {
+    let (linhas, _) = crate::visao::achar_ocr(alvo);
+    linhas.get(idx).map(|l| (l.x + l.w / 2, l.y + l.h / 2, l.texto.clone()))
+}
+
+/// o texto do OCR numa linha só (a saída das ferramentas é linha a linha)
+fn sem_quebra(t: &str) -> String {
+    t.replace(['\r', '\n', '\t'], " ")
+}
+
+/// a UI Automation desta janela tem esse texto? (senão o OCR da tela decide)
+fn uia_tem(h: isize, alvo: &str) -> bool {
+    motor().achar_todos(h, alvo).map(|v| !v.is_empty()).unwrap_or(false)
+}
+
+/// o texto clicado por OCR é de risco (enviar, pagar, apagar)? A trava da UI Automation não o vê: pergunta aqui,
+/// com o mesmo diálogo, e a recusa é definitiva
+fn confirma_risco_ocr(alvo: &str, x: i32, y: i32) -> Result<(), String> {
+    if nova_drive::safety::risco_do_texto(alvo) == nova_drive::Risco::Grave {
+        let detalhe = format!("click \"{alvo}\" at {x},{y} (text read from the screen with OCR)");
+        if !motor().confirmar(&detalhe) {
+            return Err(format!("NOT RUN: the user refused this action (click \"{alvo}\")."));
+        }
+    }
+    Ok(())
 }
 
 /// executa uma ferramenta drive_* e devolve o texto para o modelo
@@ -208,7 +240,22 @@ pub fn executar(tool: &str, args: &str) -> String {
             let h = janela(&v);
             let Some(alvo) = alvo_texto(&v) else { return "ERROR: text is required".into() };
             match m.achar_todos(h, &alvo) {
-                Ok(nos) if nos.is_empty() => format!("not found: {alvo}"),
+                Ok(nos) if nos.is_empty() => {
+                    // a UI Automation desta janela não vê o texto: o OCR da tela acha a caixa (e o ponto do clique)
+                    let (linhas, fonte) = crate::visao::achar_ocr(&alvo);
+                    if linhas.is_empty() {
+                        return format!("not found: {alvo} (UI Automation and OCR both found nothing; call drive_see to see the screen)");
+                    }
+                    let mut s = format!("not in the accessibility tree; found on screen by OCR (source={fonte}) matches={}\n", linhas.len());
+                    for (i, l) in linhas.iter().take(12).enumerate() {
+                        s.push_str(&format!("[{i}] text=\"{}\" at {},{},{}x{} center {},{} *\n", sem_quebra(&l.texto), l.x, l.y, l.w, l.h, l.x + l.w / 2, l.y + l.h / 2));
+                    }
+                    if linhas.len() > 1 {
+                        s.push_str("(several match: pass index to click the right one)\n");
+                    }
+                    s.push_str("(click it with drive_act action=click target=... — it clicks the OCR box center)\n");
+                    s
+                }
                 Ok(nos) => {
                     let mut s = format!("matches={}\n", nos.len());
                     for (i, n) in nos.iter().take(12).enumerate() {
@@ -237,6 +284,12 @@ pub fn executar(tool: &str, args: &str) -> String {
                         Err(e) => format!("ERROR: {e}"),
                     }
                 }
+                // texto na tela pelo OCR: vale para canvas, jogos, vídeo, PDFs e qualquer app fora da UI Automation
+                "text" | "text_gone" => {
+                    let Some(alvo) = alvo_texto(&v) else { return "ERROR: wait for text needs text".into() };
+                    let quer = tipo == "text";
+                    format!("{}\n(OCR)", crate::visao::esperar_ocr(&alvo, quer, espera))
+                }
                 _ => {
                     let Some(alvo) = alvo_texto(&v) else { return "ERROR: wait needs text".into() };
                     let h = janela(&v);
@@ -253,62 +306,52 @@ pub fn executar(tool: &str, args: &str) -> String {
             let acao = texto(&v, "action").unwrap_or_default();
             let idx = indice(&v);
             let acao = match acao.as_str() {
-                "click" => {
+                // por texto: a UI Automation primeiro (InvokePattern, sem mexer no ponteiro); se ela não vê o texto
+                // (canvas, jogo, Electron, UI desenhada), o OCR acha a caixa e o clique vai no centro dela
+                "click" | "double_click" => {
+                    let duplo = acao == "double_click";
                     if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
-                        Acao::Click { x, y }
+                        if duplo { Acao::DuploClick { x, y } } else { Acao::Click { x, y } }
                     } else if let Some(t) = alvo_texto(&v) {
-                        if idx > 0 {
-                            Acao::ClickNoTextoIndice { texto: t, indice: idx }
+                        if uia_tem(h, &t) {
+                            if duplo { Acao::DuploClickNoTexto { texto: t, indice: idx } } else if idx > 0 { Acao::ClickNoTextoIndice { texto: t, indice: idx } } else { Acao::ClickNoTexto { texto: t } }
                         } else {
-                            Acao::ClickNoTexto { texto: t }
+                            match centro_ocr(&t, idx) {
+                                Some((x, y, _)) => {
+                                    if let Err(e) = confirma_risco_ocr(&t, x, y) {
+                                        return e;
+                                    }
+                                    if duplo { Acao::DuploClick { x, y } } else { Acao::Click { x, y } }
+                                }
+                                None => return format!("ERROR: nothing named {t} on screen (UI Automation found nothing and OCR did not read it; call drive_see to look at the screen)"),
+                            }
                         }
                     } else {
-                        return "ERROR: click needs target text or x,y".into();
+                        return format!("ERROR: {acao} needs target text or x,y");
                     }
                 }
-                "double_click" => {
-                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
-                        Acao::DuploClick { x, y }
+                "right_click" | "middle_click" | "move" | "hover" => {
+                    let (x, y) = if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                        (x, y)
                     } else if let Some(t) = alvo_texto(&v) {
-                        Acao::DuploClickNoTexto { texto: t, indice: idx }
-                    } else {
-                        return "ERROR: double_click needs target text or x,y".into();
-                    }
-                }
-                "right_click" => {
-                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
-                        Acao::BotaoDireito { x, y }
-                    } else if let Some(t) = alvo_texto(&v) {
-                        match centro_de(h, &t) {
-                            Ok((x, y, _)) => Acao::BotaoDireito { x, y },
+                        match centro_de(h, &t, idx) {
+                            Ok((x, y, _)) => {
+                                if !uia_tem(h, &t) {
+                                    if let Err(e) = confirma_risco_ocr(&t, x, y) {
+                                        return e;
+                                    }
+                                }
+                                (x, y)
+                            }
                             Err(e) => return format!("ERROR: {e}"),
                         }
                     } else {
-                        return "ERROR: right_click needs target text or x,y".into();
-                    }
-                }
-                "middle_click" => {
-                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
-                        Acao::MeioClick { x, y }
-                    } else if let Some(t) = alvo_texto(&v) {
-                        match centro_de(h, &t) {
-                            Ok((x, y, _)) => Acao::MeioClick { x, y },
-                            Err(e) => return format!("ERROR: {e}"),
-                        }
-                    } else {
-                        return "ERROR: middle_click needs target text or x,y".into();
-                    }
-                }
-                "move" | "hover" => {
-                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
-                        Acao::Hover { x, y }
-                    } else if let Some(t) = alvo_texto(&v) {
-                        match centro_de(h, &t) {
-                            Ok((x, y, _)) => Acao::Hover { x, y },
-                            Err(e) => return format!("ERROR: {e}"),
-                        }
-                    } else {
-                        return "ERROR: hover needs target text or x,y".into();
+                        return format!("ERROR: {acao} needs target text or x,y");
+                    };
+                    match acao.as_str() {
+                        "right_click" => Acao::BotaoDireito { x, y },
+                        "middle_click" => Acao::MeioClick { x, y },
+                        _ => Acao::Hover { x, y },
                     }
                 }
                 "type" => match texto(&v, "text") {
@@ -393,10 +436,24 @@ pub fn executar(tool: &str, args: &str) -> String {
                 }
                 outro => return format!("ERROR: unknown action {outro}"),
             };
-            match m.fazer(h, acao) {
+            // hover e pausa não mexem na tela: não vale gastar uma leitura neles
+            let olhar_depois = !matches!(acao, Acao::Pausa { .. } | Acao::Hover { .. });
+            let mut saida = match m.fazer(h, acao) {
                 Ok(msg) => msg,
                 Err(e) => format!("ERROR: {e}"),
+            };
+            // o ciclo fechado (do MiniSkydive): a saída de cada ação já traz o que está na tela depois dela — o modelo
+            // não precisa de um drive_see extra para saber se o clique funcionou
+            if olhar_depois && booleano(&v, "observe", true) && !saida.starts_with("ERROR") && !saida.starts_with("NOT RUN") {
+                std::thread::sleep(std::time::Duration::from_millis(160));
+                let linhas = numero(&v, "observe_lines").unwrap_or(8).clamp(2, 24) as usize;
+                let obs = crate::visao::observacao(linhas);
+                if !obs.is_empty() {
+                    saida.push_str("\n---\n");
+                    saida.push_str(&obs);
+                }
             }
+            saida
         }
         outro => format!("ERROR: unknown tool {outro}"),
     }

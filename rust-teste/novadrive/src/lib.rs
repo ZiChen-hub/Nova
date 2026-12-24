@@ -113,6 +113,12 @@ impl Motor {
         input::soltar_tudo();
     }
 
+    /// pergunta à pessoa antes de uma ação de risco, com o mesmo diálogo da trava. Serve para o clique por
+    /// coordenada que veio de um texto lido pelo OCR (fora da UI Automation, a trava não vê o nome do controle).
+    pub fn confirmar(&self, detalhe: &str) -> bool {
+        self.consent.pedir(Risco::Grave, detalhe)
+    }
+
     /// arvore da janela (hwnd 0 = primeiro plano)
     pub fn arvore(&self, hwnd: isize, profundidade: u32, max_nos: usize) -> Result<Vec<No>, String> {
         let h = uia::janela(hwnd)?;
