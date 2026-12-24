@@ -1279,8 +1279,32 @@ fn reservas_de(motor: &str) -> (bool, Vec<(String, String)>) {
     };
     (nuvem, alternativas)
 }
+/// há internet? (conectar um UDP não manda pacote: serve só para saber se existe rota de saída)
+fn sem_internet() -> bool {
+    use std::net::UdpSocket;
+    match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s.connect("8.8.8.8:53").is_err(),
+        Err(_) => true,
+    }
+}
+
 /// fala um texto com o motor (e as reservas), esperando o áudio chegar; false = nenhuma voz falou
 fn fala_bloqueante(texto: &str, motor: &str, nome_voz: &str, gen: i32, nuvem: bool, alternativas: &[(String, String)]) -> bool {
+    // sem internet as vozes da nuvem (e o Edge, que também é nuvem) só gastariam a espera do tempo limite: fala na hora
+    // com a voz local (Piper, se estiver instalado) e, sem ela, com a do Windows
+    if nuvem || motor == "edge" {
+        if sem_internet() {
+            if fala_local(texto, if motor == "piper" { nome_voz } else { "" }, gen) {
+                log!("voz: sem internet; a voz local falou");
+                return true;
+            }
+            if gen == FALA_GEN.load(Ordering::SeqCst) {
+                fala_windows(texto, if motor == "windows" { nome_voz } else { "" }, gen);
+            }
+            log!("voz: sem internet; voz do Windows falou");
+            return true;
+        }
+    }
     if nuvem && fala_nuvem(texto, motor, nome_voz, gen) {
         return true;
     }

@@ -3454,6 +3454,7 @@ pub fn rodar(args: &[String]) -> i32 {
             return 1;
         }
         shell::load_settings();
+        crate::remoto::talvez_iniciar(); // a ponte do celular (desligada por padrão: ajuste ilha_remoto)
         backdrop::reload();
         anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1" || liquid::system1_ajuste(), Ordering::Relaxed); // System 1: sem animação
         anim::WORKSPACE_ANIMS.store(shell::setting("animar_espacos", "1").trim() != "0", Ordering::Relaxed);

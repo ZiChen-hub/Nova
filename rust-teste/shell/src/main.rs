@@ -56,6 +56,7 @@ mod ilha;
 mod ilha_live; // o modo ao vivo (Gemini Live): microfone e tela em fluxo contínuo, voz em pedaços
 mod permissoes; // os níveis de permissão do assistente (só leitura / limitado / completo) e a auditoria do que ele fez
 mod macros; // macros: gravar uma sequência de ações na tela e repeti-la depois com um nome
+mod remoto; // a ponte do celular: página na rede local (com token) para mandar frases ao Jarvis
 mod isla_bridge;
 mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
 mod espectro; // o espectro da música para o visualizador da Ilha
@@ -197,6 +198,9 @@ fn main() {
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-live=")) {
         std::process::exit(ilha_live::teste(out)); // o modo ao vivo está configurado? (com chave, abre a sessão)
+    }
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-remoto=")) {
+        std::process::exit(remoto::teste(out)); // a ponte do celular: token e rotas em localhost
     }
     if let Some(m) = args.iter().find_map(|a| a.strip_prefix("--teste-falar=")) {
         std::process::exit(voz::teste_falar(m)); // fala uma frase com a voz da nuvem (resultado em %TEMP%\nova-teste-falar.txt)
