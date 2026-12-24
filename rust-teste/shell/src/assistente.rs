@@ -624,6 +624,7 @@ pub const COMANDOS: &str = "@task add <text>   or   @task add <YYYY-MM-DD> <text
 @remember [People|Work|Likes|Health|Places|Other] <fact about the user>   |   @forget <part of the fact>\n\
 @routine <trigger phrase> => <what to do>   |   @routine remove <trigger>\n\
 @event <YYYY-MM-DD HH:MM> <title>   or   @event <YYYY-MM-DD> <title> (all day)   (adds it to the Nova Calendar)\n\
+@macro rec   |   @macro save <name>   |   @macro play <name>   |   @macro list   |   @macro remove <name>   (record the next on-screen actions and replay them later: use rec when the user asks to record a routine they are about to do, save with the name they give, play when they ask to run that routine again)\n\
 Use @remember, @forget and @routine only when the user's own words ask you to remember, forget or create a routine, and store what the user said (in their words), never your own reply. Choose the category that fits the fact; a standing instruction (\"always answer in English\") goes in Other.\n";
 
 fn matches_stamp(input: &[char], pattern: &str) -> bool {
@@ -642,7 +643,7 @@ fn stamp_fields_require_ascii_digits() {
 }
 
 pub fn eh_comando(cmd: &str) -> bool {
-    matches!(cmd, "task" | "remind" | "habit" | "remember" | "forget" | "routine" | "event")
+    matches!(cmd, "task" | "remind" | "habit" | "remember" | "forget" | "routine" | "event" | "macro")
 }
 
 /// faz um comando @ destas listas; devolve o resumo para a ilha ("Tarefa anotada"); vazio = não deu
@@ -655,6 +656,8 @@ pub fn executa(cmd: &str, arg_bruto: &str) -> String {
     };
     let mut r = String::new();
     match cmd {
+        // macros: gravar uma sequência de ações na tela e repeti-la depois
+        "macro" => return crate::macros::comando(&sub, &depois),
         "task" => {
             if sub == "add" && !depois.is_empty() {
                 // o prazo opcional no começo: aaaa-mm-dd [hh:mm]

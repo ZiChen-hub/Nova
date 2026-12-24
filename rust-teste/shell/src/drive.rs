@@ -504,5 +504,9 @@ pub fn executar(tool: &str, args: &str) -> String {
     if matches!(tool, "drive_act" | "drive_wait" | "drive_resume") {
         crate::permissoes::auditar(tool, args, &saida);
     }
+    // gravando uma macro: cada ação que deu certo entra na sequência
+    if !saida.starts_with("ERROR") && !saida.starts_with("BLOCKED") && !saida.starts_with("NOT RUN") {
+        crate::macros::grava(tool, args);
+    }
     saida
 }
