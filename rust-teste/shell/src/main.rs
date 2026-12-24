@@ -54,6 +54,7 @@ mod icns; // .icns do macOS como ícone próprio do Dock
 mod iconpicker;
 mod ilha;
 mod ilha_live; // o modo ao vivo (Gemini Live): microfone e tela em fluxo contínuo, voz em pedaços
+mod permissoes; // os níveis de permissão do assistente (só leitura / limitado / completo) e a auditoria do que ele fez
 mod isla_bridge;
 mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
 mod espectro; // o espectro da música para o visualizador da Ilha

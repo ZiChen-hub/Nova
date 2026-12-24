@@ -286,6 +286,18 @@ pub fn sistema() -> String {
          and listen."
     );
     t.push_str(&crate::assistente::contexto());
+    let perm = crate::permissoes::nivel();
+    if perm != crate::permissoes::Nivel::Completo {
+        t.push_str(&format!(
+            "\nPermission level in effect: {} ({}). If a tool returns BLOCKED, say so briefly instead of retrying.",
+            perm.rotulo(),
+            match perm {
+                crate::permissoes::Nivel::Leitura => "you may only look at the screen: no clicks, typing or scripts",
+                crate::permissoes::Nivel::Limitado => "you may act on the screen, but not run scripts or commands",
+                crate::permissoes::Nivel::Completo => "everything is allowed",
+            }
+        ));
+    }
     t
 }
 

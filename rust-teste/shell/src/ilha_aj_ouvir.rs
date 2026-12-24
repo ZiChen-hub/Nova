@@ -47,6 +47,14 @@ unsafe fn aj_ouvir(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: RectF
         y += fh + 8.0;
     }
     y += 4.0;
+    // o nível de permissão do assistente (completo → limitado → só leitura): vale na hora, para todas as ferramentas
+    let perm = crate::permissoes::nivel();
+    let nm = format!("{}: {}", tr("Permissões"), tr(perm.rotulo()));
+    let w = largura_texto(&nm, &f.sub) + 42.0;
+    let restrito = perm != crate::permissoes::Nivel::Completo;
+    ficha(dc, br, rf(ca.left, y, ca.left + w, y + fh), "lock.shield", &nm, restrito, HitId::AjOuvir, 103, hexcor(if restrito { 0xff9f0a } else { 0x0a84ff }, 1.0));
+    text(dc, br, &tr("Só leitura: apenas olha a tela. Limitado: age na tela, sem scripts nem comandos."), &f.small, rf(ca.left + w + 10.0, y, ca.right, y + fh), if restrito { ORANGE } else { GRAY });
+    y += fh + 8.0;
     if atual == "windows" {
         return y;
     }
@@ -140,6 +148,11 @@ fn aj_ouvir_clique(id: HitId, arg: i32) {
             let on = shell::setting(k, pad) == "1";
             shell::set_setting(k, if on { "0" } else { "1" });
             log!("ilha: {k} = {}", if on { "0" } else { "1" });
+        }
+        HitId::AjOuvir if arg == 103 => {
+            let n = crate::permissoes::proximo();
+            shell::set_setting("ilha_ia_perm", n.codigo());
+            log!("ilha: permissões = {}", n.codigo());
         }
         HitId::AjOuvir if arg == 100 => {
             let on = shell::setting("ilha_ia_continuo", "0") == "1";

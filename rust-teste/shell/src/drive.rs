@@ -148,11 +148,33 @@ fn confirma_risco_ocr(alvo: &str, x: i32, y: i32) -> Result<(), String> {
     Ok(())
 }
 
+/// espera o texto aparecer (ou sumir) olhando a UI Automation e o OCR da tela: é o "espero que X aconteça" que o
+/// modelo declara junto da ação (verificação de verdade, não fé no clique)
+fn espera_texto(h: isize, alvo: &str, aparecer: bool, segs: u64) -> bool {
+    let fim = std::time::Instant::now() + std::time::Duration::from_millis(segs.clamp(500, 30_000));
+    loop {
+        let tem = uia_tem(h, alvo) || !crate::visao::achar_ocr(alvo).0.is_empty();
+        if tem == aparecer {
+            return true;
+        }
+        if std::time::Instant::now() >= fim {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(350));
+    }
+}
+
 /// executa uma ferramenta drive_* e devolve o texto para o modelo
 pub fn executar(tool: &str, args: &str) -> String {
+    // nível de permissão: "só leitura" não deixa clicar nem digitar
+    if tool == "drive_act" && !crate::permissoes::pode_agir() {
+        let r = crate::permissoes::recusa(tool);
+        crate::permissoes::auditar(tool, args, &r);
+        return r;
+    }
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     let m = motor();
-    match tool {
+    let saida = match tool {
         "drive_state" => {
             let estado = if m.parado() {
                 "stopped_by_user"
@@ -442,6 +464,20 @@ pub fn executar(tool: &str, args: &str) -> String {
                 Ok(msg) => msg,
                 Err(e) => format!("ERROR: {e}"),
             };
+            // a verificação que o modelo pediu junto da ação: "espero que X apareça (ou suma)"
+            let exp = texto(&v, "expect").filter(|t| !t.trim().is_empty());
+            let exp_gone = texto(&v, "expect_gone").filter(|t| !t.trim().is_empty());
+            let ms = numero(&v, "expect_ms").unwrap_or(4000).clamp(500, 30_000) as u64;
+            let mut verif = String::new();
+            if !saida.starts_with("ERROR") && !saida.starts_with("NOT RUN") {
+                if let Some(t) = exp.as_ref() {
+                    let ok = espera_texto(h, t, true, ms);
+                    verif = if ok { format!("verify=ok (\"{t}\" appeared)") } else { format!("verify=failed (\"{t}\" did not appear in {ms} ms)") };
+                } else if let Some(t) = exp_gone.as_ref() {
+                    let ok = espera_texto(h, t, false, ms);
+                    verif = if ok { format!("verify=ok (\"{t}\" is gone)") } else { format!("verify=failed (\"{t}\" is still on screen after {ms} ms)") };
+                }
+            }
             // o ciclo fechado (do MiniSkydive): a saída de cada ação já traz o que está na tela depois dela — o modelo
             // não precisa de um drive_see extra para saber se o clique funcionou
             if olhar_depois && booleano(&v, "observe", true) && !saida.starts_with("ERROR") && !saida.starts_with("NOT RUN") {
@@ -453,8 +489,20 @@ pub fn executar(tool: &str, args: &str) -> String {
                     saida.push_str(&obs);
                 }
             }
+            if !verif.is_empty() {
+                saida.push_str("\n");
+                saida.push_str(&verif);
+                if verif.starts_with("verify=failed") {
+                    saida.push_str("\n(the action did not have the expected effect: look at the screen state above, pick another way — scroll it into view, use the exact label, or try drive_see/drive_tree — instead of repeating the same call)");
+                }
+            }
             saida
         }
         outro => format!("ERROR: unknown tool {outro}"),
+    };
+    // auditoria: o que foi executado, com o nível de permissão em vigor
+    if matches!(tool, "drive_act" | "drive_wait" | "drive_resume") {
+        crate::permissoes::auditar(tool, args, &saida);
     }
+    saida
 }

@@ -272,8 +272,116 @@ fn sem_foco() -> bool {
     unsafe { GetForegroundWindow().0.is_null() }
 }
 
-fn frente() -> (String, String, i32, i32) {
-    let (mut titulo, mut proc_) = ("(none)".to_string(), String::new());
+/// caixas de controles achadas por contraste (botões, campos, ícones com moldura) — para telas sem texto e sem UI
+/// Automation, onde o OCR não tem o que ler e o clique por nome não existe. É uma heurística: borda forte + componente
+/// conexo de tamanho plausível; quem clica confirma pelo "screen now" que vem depois.
+fn detectar_controles(b: &Bruta, max: usize) -> Vec<(i32, i32, i32, i32)> {
+    let (bw, bh) = (b.w as usize, b.h as usize);
+    if bw < 64 || bh < 64 {
+        return Vec::new();
+    }
+    let s = ((bw / 720).max(1)) as usize; // reduz para ~720 de largura: rápido mesmo em 4K
+    let (gw, gh) = (bw / s, bh / s);
+    if gw < 32 || gh < 32 {
+        return Vec::new();
+    }
+    let mut lum = vec![0u8; gw * gh];
+    for y in 0..gh {
+        let sy = y * s;
+        for x in 0..gw {
+            let i = (sy * bw + x * s) * 4;
+            if i + 2 < b.px.len() {
+                lum[y * gw + x] = ((b.px[i] as u32 * 3 + b.px[i + 1] as u32 * 6 + b.px[i + 2] as u32) / 10) as u8;
+            }
+        }
+    }
+    // bordas: diferença de brilho entre vizinhos
+    let mut borda = vec![false; gw * gh];
+    for y in 1..gh {
+        for x in 1..gw {
+            let i = y * gw + x;
+            let dx = (lum[i] as i32 - lum[i - 1] as i32).abs();
+            let dy = (lum[i] as i32 - lum[i - gw] as i32).abs();
+            if dx + dy > 34 {
+                borda[i] = true;
+            }
+        }
+    }
+    // engrossa 1 célula: a moldura vira um anel contínuo
+    let mut mascara = borda.clone();
+    for y in 1..gh - 1 {
+        for x in 1..gw - 1 {
+            let i = y * gw + x;
+            if borda[i] || borda[i - 1] || borda[i + 1] || borda[i - gw] || borda[i + gw] || borda[i - gw - 1] || borda[i - gw + 1] || borda[i + gw - 1] || borda[i + gw + 1] {
+                mascara[i] = true;
+            }
+        }
+    }
+    // componentes conexos
+    let mut visto = vec![false; gw * gh];
+    let mut caixas: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut pilha: Vec<usize> = Vec::new();
+    for inicio in 0..gw * gh {
+        if !mascara[inicio] || visto[inicio] {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (gw, gh, 0usize, 0usize);
+        let mut n = 0usize;
+        visto[inicio] = true;
+        pilha.push(inicio);
+        while let Some(i) = pilha.pop() {
+            let (x, y) = (i % gw, i / gw);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            n += 1;
+            if n > 40_000 {
+                break; // área enorme: não é um controle
+            }
+            let vizinhos = [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)];
+            for (nx, ny) in vizinhos {
+                if nx < gw && ny < gh {
+                    let j = ny * gw + nx;
+                    if mascara[j] && !visto[j] {
+                        visto[j] = true;
+                        pilha.push(j);
+                    }
+                }
+            }
+        }
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        // tamanho plausível de controle na tela (em pixels reais), não uma faixa nem a janela inteira
+        let (pw, ph) = (w * s, h * s);
+        let aspecto = pw as f32 / ph.max(1) as f32;
+        if pw >= 36 && ph >= 20 && pw <= bw * 9 / 10 && ph <= bh * 6 / 10 && (0.5..=12.0).contains(&aspecto) && n >= 12 {
+            caixas.push((x0, y0, w, h));
+        }
+    }
+    // funde caixas que se sobrepõem muito (moldura interna + externa do mesmo botão)
+    caixas.sort_by_key(|c| std::cmp::Reverse(c.2 * c.3));
+    let mut saida: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for c in caixas {
+        let sobrepoe = saida.iter().any(|d| {
+            let (ax0, ay0, ax1, ay1) = (c.0, c.1, c.0 + c.2, c.1 + c.3);
+            let (bx0, by0, bx1, by1) = (d.0, d.1, d.0 + d.2, d.1 + d.3);
+            let ix = ax1.min(bx1).saturating_sub(ax0.max(bx0));
+            let iy = ay1.min(by1).saturating_sub(ay0.max(by0));
+            let inter = ix * iy;
+            let menor = (c.2 * c.3).min(d.2 * d.3).max(1);
+            inter * 100 / menor > 55
+        });
+        if !sobrepoe {
+            saida.push(c);
+        }
+        if saida.len() >= max.max(1) {
+            break;
+        }
+    }
+    saida.into_iter().map(|(x, y, w, h)| (b.x + (x * s) as i32, b.y + (y * s) as i32, (w * s) as i32, (h * s) as i32)).collect()
+}
+
+fn frente() -> (String, String, i32, i32) {    let (mut titulo, mut proc_) = ("(none)".to_string(), String::new());
     if let Some(j) = nova_drive::uia::janelas().into_iter().find(|j| j.primeiro_plano) {
         titulo = j.titulo;
         proc_ = j.processo;
@@ -1069,6 +1177,16 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
         }
     }
     let imagem = Some((base64(&o.jpeg), o.lw, o.lh));
+    // controles sem texto (ícones, botões desenhados): caixas por contraste, o centro é o ponto do clique
+    if v.get("controls").and_then(|x| x.as_bool()).unwrap_or(true) {
+        let cx = detectar_controles(&o.bruta, 8);
+        if !cx.is_empty() {
+            t.push_str("\ncontrols found by contrast (no text needed; click center):\n");
+            for (x, y, w, h) in cx {
+                t.push_str(&format!("[{x},{y},{w},{h}] center {},{} *\n", x + w / 2, y + h / 2));
+            }
+        }
+    }
     Ver { texto: t, imagem }
 }
 
@@ -1261,6 +1379,29 @@ mod testes {
         assert!(r.iter().any(|l| l.texto == "fora"));
         assert!(r.iter().any(|l| l.texto == "novo"));
         assert!(!r.iter().any(|l| l.texto == "velho"));
+    }
+    #[test]
+    fn detecta_controle_por_contraste() {
+        // tela clara com um retângulo escuro (um "botão" sem texto) no meio
+        let (w, h) = (400u32, 300u32);
+        let mut px = vec![240u8; (w * h * 4) as usize];
+        for i in 0..(w * h) as usize {
+            px[i * 4 + 3] = 255;
+        }
+        for y in 120..170u32 {
+            for x in 150..250u32 {
+                let i = ((y * w + x) * 4) as usize;
+                px[i] = 40;
+                px[i + 1] = 40;
+                px[i + 2] = 40;
+            }
+        }
+        let b = Bruta { px, x: 0, y: 0, w, h, vx: 0, vy: 0, sw: w, sh: h };
+        let c = detectar_controles(&b, 8);
+        assert!(!c.is_empty(), "o botão sem texto tem de ser achado");
+        let (bx, by, bw_, bh_) = c[0];
+        assert!((bx - 150).abs() <= 12 && (by - 120).abs() <= 12, "caixa fora do lugar: {bx},{by}");
+        assert!((bw_ - 100).abs() <= 20 && (bh_ - 50).abs() <= 20, "tamanho errado: {bw_}x{bh_}");
     }
     #[test]
     fn casar_acha_texto_no_mapa_e_frase_partida_em_duas_linhas() {

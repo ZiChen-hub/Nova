@@ -3811,6 +3811,19 @@ fn monta_sistema(nome_ia: &str, pergunta: &str, texto: bool) -> String {
     if fala(&["pc", "computador", "memoria ram", "ram", "bateria", "disco", "cpu", "processador", "armazenamento", "espaco", "battery", "computer", "disk"]) {
         t += &format!("\n{}", crate::assistente::estado_do_pc());
     }
+    // o nível de permissão em vigor: o modelo precisa saber que às vezes não pode agir
+    let perm = crate::permissoes::nivel();
+    if perm != crate::permissoes::Nivel::Completo {
+        t += &format!(
+            "\nPermission level in effect: {} — {}. If a tool comes back BLOCKED, tell the user briefly instead of retrying.",
+            perm.rotulo(),
+            match perm {
+                crate::permissoes::Nivel::Leitura => "the assistant may only look at the screen: no clicks, typing, key presses or scripts",
+                crate::permissoes::Nivel::Limitado => "the assistant may act on the screen, but may not run scripts or commands",
+                crate::permissoes::Nivel::Completo => "everything is allowed",
+            }
+        );
+    }
     t
 }
 /// o prompt do cérebro único, para a Siri (texto = true) ou o Jarvis (texto = false)
