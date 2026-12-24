@@ -246,10 +246,43 @@ pub struct Resposta {
     pub falha: u32,
     pub corpo: String,
 }
+/// proxy opcional para os serviços na nuvem (o Gemini/Google e outros podem estar bloqueados na rede local):
+/// lê HTTPS_PROXY/HTTP_PROXY do processo ou a primeira linha de %APPDATA%\Shell\proxy.txt (ex.: 127.0.0.1:7890)
+fn proxy_da_rede() -> Option<String> {
+    for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"] {
+        if let Ok(v) = std::env::var(k) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    let p = std::path::PathBuf::from(std::env::var("APPDATA").ok()?).join("Shell").join("proxy.txt");
+    let t = std::fs::read_to_string(p).ok()?;
+    let l = t.lines().map(|x| x.trim()).find(|x| !x.is_empty() && !x.starts_with('#'))?;
+    if l.is_empty() { None } else { Some(l.to_string()) }
+}
+fn proxy_limpo(p: &str) -> String {
+    let p = p.trim().trim_end_matches('/');
+    let p = p.split("://").nth(1).unwrap_or(p);
+    if p.contains(':') { p.to_string() } else { format!("{p}:80") }
+}
 pub fn http(pv: &Provedor, metodo: &str, caminho: &str, cabecalhos: &str, corpo: &[u8], espera_ms: i32) -> Resposta {
     let mut r = Resposta::default();
     unsafe {
         let s = WinHttpOpen(w!("Nova-Siri/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        if !s.is_null() && !pv.host.eq_ignore_ascii_case("localhost") && pv.host != "127.0.0.1" {
+            if let Some(px) = proxy_da_rede() {
+                let (pz, bz) = (wz(&proxy_limpo(&px)), wz("localhost;127.0.0.1"));
+                let info = WINHTTP_PROXY_INFO {
+                    dwAccessType: WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                    lpszProxy: PWSTR(pz.as_ptr() as *mut u16),
+                    lpszProxyBypass: PWSTR(bz.as_ptr() as *mut u16),
+                };
+                let bytes = std::slice::from_raw_parts(&info as *const _ as *const u8, std::mem::size_of::<WINHTTP_PROXY_INFO>());
+                let _ = WinHttpSetOption(Some(s as *const c_void), WINHTTP_OPTION_PROXY, Some(bytes));
+            }
+        }
         let hz = wz(pv.host);
         let c = if s.is_null() { std::ptr::null_mut() } else { WinHttpConnect(s, pc(&hz), pv.porta, 0) };
         let (mz, cz) = (wz(metodo), wz(caminho));

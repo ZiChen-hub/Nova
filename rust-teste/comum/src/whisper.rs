@@ -42,9 +42,10 @@ pub fn pasta() -> PathBuf {
 pub fn tem_nvidia() -> bool {
     PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("nvcuda.dll").is_file()
 }
-/// o modelo padrão: o Turbo inteiro com a NVIDIA; o compacto sem ela
+/// o modelo padrão: o Turbo inteiro com a NVIDIA; sem ela o Base (o Turbo compacto na CPU levava ~11 s por frase,
+/// o que fazia toda fala do Jarvis parecer travada; o Base leva ~1-2 s e já acompanha o uso em tempo real)
 pub fn modelo_padrao() -> &'static str {
-    if tem_nvidia() { "turbo" } else { "turbo-q5" }
+    if tem_nvidia() { "turbo" } else { "base" }
 }
 pub fn modelo(id: &str) -> &'static Modelo {
     MODELOS.iter().find(|m| m.id == id).unwrap_or(&MODELOS[0])

@@ -358,6 +358,20 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         return pergunta_cli(pv, q, num, proprio);
     }
     let mut modelo = shell::setting("siri_modelo", pv.modelos.first().copied().unwrap_or(""));
+    // o modelo salvo pode ser de outro serviço (ex.: deepseek-v4-pro ficou salvo ao trocar para o Google Gemini): o
+    // Gemini recusa qualquer nome sem "gemini"/"gemma", então volta para o preferido dele em vez de dar erro
+    if pv.fmt == Formato::Gemini {
+        let m = modelo.trim().trim_start_matches("models/").to_lowercase();
+        if m.is_empty() || !(m.contains("gemini") || m.contains("gemma")) {
+            let novo = pv.preferido.to_string();
+            log!("siri: modelo \"{modelo}\" não é do Gemini; usando \"{novo}\"");
+            modelo = novo;
+            let m2 = modelo.clone();
+            shell::na_interface(Box::new(move || shell::set_setting("siri_modelo", &m2)));
+        } else {
+            modelo = m;
+        }
+    }
     let chave = if pv.precisa_chave { sr::le_chave(p) } else { String::new() };
     if pv.precisa_chave && chave.is_empty() {
         return (tr("Falta a chave da API. Cole a chave em Ajustes do Sistema > Apple Intelligence e Siri."), true);
@@ -494,7 +508,30 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         if let Some((t, _)) = de.and_then(|d| sr::jle(&r.corpo, chave, d)).filter(|t| !t.0.is_empty()) {
             return (limpa(&t), false);
         }
-        return (tr("O serviço respondeu sem texto."), true);
+        // alguns modelos de raciocínio põem o texto em reasoning_content e deixam content vazio: aproveita
+        if let Some(d) = r.corpo.find("\"choices\"") {
+            if let Some((t, _)) = sr::jle(&r.corpo, "reasoning_content", d).filter(|t| !t.0.is_empty()) {
+                return (limpa(&t), false);
+            }
+        }
+        // resposta 200 sem texto: o motivo quase sempre é um bloqueio de segurança ou um modelo que "pensou" e
+        // terminou vazio. Guarda o trecho no log e diz o motivo em vez do genérico
+        let amostra: String = r.corpo.chars().take(400).collect();
+        log!("siri: resposta 200 sem texto ({modelo}, {} bytes): {}", r.corpo.len(), amostra.replace(['\r', '\n'], " "));
+        let motivo = if let Some(i) = r.corpo.find("blockReason") {
+            sr::jle(&r.corpo, "blockReason", i).map(|x| x.0).unwrap_or_default()
+        } else if let Some(i) = r.corpo.find("finishReason") {
+            sr::jle(&r.corpo, "finishReason", i).map(|x| x.0).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let dica = match motivo.as_str() {
+            "SAFETY" | "PROHIBITED_CONTENT" | "RECITATION" => tr("O serviço bloqueou esta pergunta por política de segurança."),
+            "MAX_TOKENS" => tr("A resposta estourou o limite de tamanho; tente uma pergunta mais curta."),
+            "OTHER" | "STOP" | "FINISH_REASON_UNSPECIFIED" | "" => tr("O serviço respondeu sem texto."),
+            _ => format!("{} ({motivo}).", tr("O serviço respondeu sem texto")),
+        };
+        return (dica, true);
     }
     let mut t = sr::erro_do_servico(&r.corpo);
     if r.status == 429 {

@@ -318,7 +318,20 @@ pub fn clipboard_set_text(owner: HWND, s: &str) -> bool {
     use windows::Win32::System::Memory::*;
     let v = wz(s);
     unsafe {
-        if OpenClipboard(owner).is_err() {
+        // outro app pode estar segurando a área de transferência por alguns ms: tenta algumas vezes
+        let mut abriu = false;
+        for i in 0..6 {
+            if OpenClipboard(owner).is_ok() {
+                abriu = true;
+                break;
+            }
+            if i == 3 && OpenClipboard(HWND::default()).is_ok() {
+                abriu = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(18));
+        }
+        if !abriu {
             return false;
         }
         let _ = EmptyClipboard();

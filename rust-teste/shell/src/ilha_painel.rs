@@ -3087,8 +3087,38 @@ fn rodadas_contexto() -> usize {
     let v = crate::shell::setting("ilha_ia_contexto", "40").trim().parse::<usize>().unwrap_or(40);
     if v == 0 { 300 } else { v.clamp(6, 300) }
 }
+/// teto de caracteres do histórico que vai no prompt (padrão 14000; 0 = sem teto): com 40 trocas inteiras o pedido
+/// ficava enorme e o modelo demorava (ou recusava) — "entrada um pouco longa e trava"
+fn orcamento_hist() -> usize {
+    crate::shell::setting("ilha_ia_contexto_chars", "14000").trim().parse::<usize>().unwrap_or(14000)
+}
+/// pega as trocas mais recentes até `limite` (respeitando o teto de tamanho); resposta muito longa é encurtada no
+/// histórico para não dominar o contexto
+fn hist_recorta(v: &[(String, String)], limite: usize) -> VecDeque<(String, String)> {
+    let orc = orcamento_hist();
+    let encurta = |s: &str, n: usize| -> String {
+        if s.chars().count() > n {
+            format!("{}…", s.chars().take(n).collect::<String>())
+        } else {
+            s.to_string()
+        }
+    };
+    let mut out: VecDeque<(String, String)> = VecDeque::new();
+    let mut total = 0usize;
+    for (u, r) in v.iter().rev().take(limite) {
+        let (u2, r2) = (encurta(u, 600), encurta(r, 1400));
+        let n = u2.chars().count() + r2.chars().count();
+        if orc > 0 && !out.is_empty() && total + n > orc {
+            break;
+        }
+        total += n;
+        out.push_front((u2, r2));
+    }
+    out
+}
 fn hist_do_disco() -> VecDeque<(String, String)> {
-    conversa().iter().rev().take(rodadas_contexto()).rev().cloned().collect()
+    let v: Vec<(String, String)> = conversa().clone();
+    hist_recorta(&v, rodadas_contexto())
 }
 fn conversa_arq() -> String {
     menubar::known_folder(&FOLDERID_RoamingAppData) + "\\Shell\\ilha-conversa.txt"
@@ -3152,8 +3182,8 @@ fn conversa_poe(u: &str, r: &str) {
 }
 /// a história compartilhada entre o Jarvis e a Siri (o mesmo cérebro e a mesma conversa guardada em disco)
 pub(crate) fn historico_compartilhado(max: usize) -> Vec<(String, String)> {
-    let _ = max;
-    conversa().iter().rev().take(rodadas_contexto()).rev().cloned().collect()
+    let v: Vec<(String, String)> = conversa().clone();
+    hist_recorta(&v, max.max(rodadas_contexto())).into_iter().collect()
 }
 /// uma troca nova vinda de qualquer um dos dois assistentes
 pub(crate) fn conversa_compartilhada_poe(u: &str, r: &str) {

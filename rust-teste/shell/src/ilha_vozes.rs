@@ -799,6 +799,8 @@ fn vz_lingua(cod: &str, nativo: &str, regiao: &str) -> String {
         "es_ES" => "Español (España)".into(),
         "es_MX" => "Español (México)".into(),
         "es_AR" => "Español (Argentina)".into(),
+        "zh_CN" => "中文（普通话）".into(),
+        "zh_TW" => "中文（台灣）".into(),
         _ => {
             let mut c = nativo.chars();
             let n = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| cod.to_string());
@@ -827,8 +829,25 @@ struct VzUi {
     visiveis: Vec<VozPiper>,
 }
 static VZ_UI: Global<Option<VzUi>> = Global::new(None);
+/// o idioma que abre a página: o do Nova (antes era sempre pt_BR, e quem usa o Nova em chinês/inglês não achava as
+/// vozes do seu idioma nem as que já estavam baixadas)
+fn vz_lingua_padrao() -> String {
+    let l = comum::idioma::locale().to_lowercase();
+    if l.starts_with("zh") {
+        "zh_CN".into()
+    } else if l.starts_with("en") {
+        "en_US".into()
+    } else if l.starts_with("pt") {
+        "pt_BR".into()
+    } else {
+        String::new() // todos os idiomas: o catálogo mostra as baixadas e as do sistema no topo
+    }
+}
 fn vz_ui() -> &'static mut VzUi {
-    VZ_UI.get().get_or_insert_with(|| VzUi { lingua: shell::setting("ilha_vozes_lingua", "pt_BR"), ..Default::default() })
+    VZ_UI.get().get_or_insert_with(|| VzUi {
+        lingua: shell::setting("ilha_vozes_lingua", &vz_lingua_padrao()),
+        ..Default::default()
+    })
 }
 /// a página das vozes está pedindo quadros (baixando, carregando ou tocando)
 fn vz_ocupado() -> bool {
@@ -858,7 +877,7 @@ unsafe fn px_vozes(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: RectF
     text(dc, br, &imp, &f.small, rf(ir.left + 25.0, ir.top, ir.right, ir.bottom), WHITE);
     add_hit(HitId::VzImporta, ir, 0);
     // a voz em uso
-    let em_uso = if shell::setting("ilha_ia_motor", "windows") == "piper" { shell::setting("ilha_ia_voz_piper", "pt_BR-faber-medium") } else { String::new() };
+    let em_uso = if shell::setting("ilha_ia_motor", "windows") == "piper" { shell::setting("ilha_ia_voz_piper", crate::voz::voz_local_padrao()) } else { String::new() };
     let nota = if !vz_motor_ok() {
         format!("{} · {}", tr("Roda no PC, sem internet"), tr("o motor Piper (22 MB) baixa junto com a primeira voz"))
     } else if em_uso.is_empty() {

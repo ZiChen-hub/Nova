@@ -127,9 +127,12 @@ fn whisper_ocioso() -> bool {
     // WSERV_USO em 0 contra o GetTickCount64 do Windows (ligado há horas) já parecia 10 min de ociosidade no
     // primeiro segundo, e a escuta do nome começava no reconhecimento do Windows, que não pegava o nome; ela
     // só voltava ao Whisper depois que a pessoa usasse o assistente uma vez)
+    // 24/12/2026: com o modelo Base (leve) não vale mais trocar a escuta do nome para o reconhecimento do Windows
+    // depois de 10 min: o do Windows (zh-Hans-CN) nunca pegava "Jarvis" e parecia que o microfone tinha morrido.
+    // O Whisper fica disponível; o vigia ainda o fecha após 30 min parado e ele reabre na próxima fala.
     static INICIO: std::sync::Once = std::sync::Once::new();
     INICIO.call_once(|| WSERV_USO.store(agora(), Ordering::SeqCst));
-    agora().saturating_sub(WSERV_USO.load(Ordering::SeqCst)) > 10 * 60000
+    false
 }
 fn porta_livre() -> Option<u16> {
     std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok().map(|a| a.port())
@@ -223,7 +226,7 @@ fn whisper_vigia() {
             WSERV_VIGIA.store(false, Ordering::SeqCst);
             return;
         }
-        if agora() - WSERV_USO.load(Ordering::SeqCst) > 10 * 60000 {
+        if agora() - WSERV_USO.load(Ordering::SeqCst) > 30 * 60000 {
             if let Some(mut w) = g.take() {
                 let _ = w.ch.kill();
                 let _ = w.ch.wait();
@@ -289,6 +292,13 @@ fn whisper_texto(wav: &[u8], dica: &str) -> std::result::Result<String, String> 
 fn limpa_whisper(t: &str) -> String {
     let s = t.trim();
     if (s.starts_with('[') && s.ends_with(']')) || (s.starts_with('(') && s.ends_with(')')) {
+        return String::new();
+    }
+    // alucinações clássicas do Whisper em ruído/silêncio: legendas de vídeo chinês que ele "ouve" quando não há fala
+    const ALUC: [&str; 10] = [
+        "优优独播剧场", "YoYo Television", "字幕志愿者", "请不吝点赞", "订阅 转发", "打赏支持", "明镜需要您的支持", "感谢观看", "谢谢观看", "Subtitles by",
+    ];
+    if ALUC.iter().any(|a| s.contains(a)) {
         return String::new();
     }
     s.to_string()
@@ -571,7 +581,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             let rms = if a.is_empty() { 0.0 } else { (a.iter().map(|&x| x as f64 * x as f64).sum::<f64>() / a.len() as f64).sqrt() / 32768.0 };
             // o ruído da sala: desce na hora, sobe devagar
             piso = if rms < piso { rms.max(0.0002) } else { piso * 0.995 + rms * 0.005 };
-            let lim = (piso * 2.5).max(0.0025);
+            let lim = (piso * 2.5).max(0.006); // piso maior: o ruído de sala não dispara mais transcrições (que viravam frases inventadas)
             // a própria voz da Ilha falando não conta
             let fala_da_ilha = falando_agora();
             if !falando {

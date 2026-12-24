@@ -790,7 +790,10 @@ fn fala_nuvem(texto: &str, motor: &str, nome_voz: &str, gen: i32) -> bool {
                     return b;
                 }
                 Err((429, corpo)) => {
-                    let d = espera_do_429(&corpo).unwrap_or(60_000).clamp(1000, 24 * 3600 * 1000);
+                    // o Gemini às vezes pede uma espera longa (cota diária); guardar horas em disco deixava o Jarvis
+                    // mudo até reiniciar. Guarda no máximo 90 s: passado isso tenta de novo e, se ainda estiver sem
+                    // cota, a voz local (Piper) canta a resposta no lugar
+                    let d = espera_do_429(&corpo).unwrap_or(60_000).clamp(1000, 90_000);
                     {
                         let mut g = SEM_COTA.lock().unwrap();
                         g.retain(|x| x.0 != *m);
@@ -877,9 +880,19 @@ fn fala_nuvem_um(texto: &str, motor: &str, nome_voz: &str, gen: i32, modelo: &st
     let mut erro_corpo = Vec::new();
     let st = if gemini {
         let caminho = format!("/v1beta/models/{modelo}:streamGenerateContent?alt=sse");
+        // fala expressiva: pede ao modelo um tom natural e usa a pontuação para dar vida (pausas e ênfase vêm do
+        // próprio estilo da instrução; o texto vai entre aspas para o modelo não "responder" à pergunta)
+        let expressivo = shell::setting("ilha_ia_voz_expressivo", "1") != "0";
+        let vel = shell::setting("ilha_ia_voz_velocidade", "0").trim().parse::<i32>().unwrap_or(0).clamp(-50, 100);
+        let ritmo = if vel > 15 { "a brisk, lively pace" } else if vel < -10 { "a calm, unhurried pace" } else { "a natural conversational pace" };
+        let texto_fala = if expressivo {
+            format!("Leia em voz alta com um tom caloroso, natural e levemente expressivo, no ritmo {ritmo}: faça pausas naturais nas vírgulas e pontos, dê ênfase suave em exclamações e perguntas, e soe como um assistente de confiança — nem robótico nem exagerado. Diga exatamente o texto a seguir, sem acrescentar nada:\n\n{texto}")
+        } else {
+            texto.to_string()
+        };
         let body = format!(
             "{{\"contents\":[{{\"parts\":[{{\"text\":{}}}]}}],\"generationConfig\":{{\"responseModalities\":[\"AUDIO\"],\"speechConfig\":{{\"voiceConfig\":{{\"prebuiltVoiceConfig\":{{\"voiceName\":{}}}}}}}}}}}",
-            siri::jstr(texto),
+            siri::jstr(&texto_fala),
             siri::jstr(&voz("Kore"))
         );
         http_aos_pedacos(pv, &caminho, &cab, body.as_bytes(), &mut |d: &[u8]| {
@@ -1062,7 +1075,9 @@ fn frases(t: &str) -> Vec<String> {
             cur.push(c);
         }
         let fim = matches!(c, '.' | '!' | '?' | '…' | ';' | '\n') && cs.get(i + 1).map_or(true, |n| n.is_whitespace());
-        if (fim && cur.trim().chars().count() >= 40) || (cur.chars().count() > 280 && c == ',') {
+        // chinês/japonês não usa espaço depois do ponto: quebra em "。！？；" para a fala começar pela primeira frase
+        let cjk_fim = matches!(c, '。' | '！' | '？' | '；');
+        if (cjk_fim && cur.trim().chars().count() >= 6) || (fim && cur.trim().chars().count() >= 40) || (cur.chars().count() > 280 && (c == ',' || c == '，')) {
             v.push(cur.trim().to_string());
             cur.clear();
         }
@@ -1162,18 +1177,50 @@ fn fala_piper_aberto(texto: &str, exe: &std::path::Path, modelo: &std::path::Pat
 }
 /// a voz local (Piper, baixado pelo Ajustes em %LOCALAPPDATA%\Nova\voz-local): o piper.exe recebe o texto pela entrada e
 /// devolve o áudio cru (16 bits mono) pela saída; cada pedaço toca assim que chega. true = falou
+/// a voz local padrão conforme o idioma do Nova (antes era fixo o Faber em português: com o texto em chinês no
+/// modelo português, o Piper produzia um som embolado que ninguém entendia)
+pub fn voz_local_padrao() -> &'static str {
+    let l = comum::idioma::locale().to_lowercase();
+    if l.starts_with("zh") {
+        "zh_CN-huayan-medium"
+    } else if l.starts_with("pt") {
+        "pt_BR-faber-medium"
+    } else if l.starts_with("es") {
+        "en_US-amy-medium" // não há voz espanhola baixada de fábrica
+    } else {
+        "en_US-amy-medium"
+    }
+}
+/// acha o modelo .onnx: o pedido; senão uma voz instalada do mesmo idioma; senão a padrão do idioma; senão qualquer uma
+fn acha_modelo_local(d: &std::path::Path, pedido: &str) -> Option<std::path::PathBuf> {
+    let vozes = d.join("vozes");
+    let pedido = pedido.trim();
+    if !pedido.is_empty() {
+        let p = vozes.join(format!("{pedido}.onnx"));
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let loc = comum::idioma::locale().to_lowercase();
+    let pref = if loc.starts_with("zh") { "zh" } else if loc.starts_with("pt") { "pt_BR" } else if loc.starts_with("en") { "en_US" } else { "" };
+    let mut candidatos: Vec<std::path::PathBuf> = std::fs::read_dir(&vozes).ok().map(|it| it.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "onnx").unwrap_or(false)).collect()).unwrap_or_default();
+    // ordem: mesma língua que o pedido, depois mesma língua do sistema, depois qualquer
+    candidatos.sort_by_key(|p| {
+        let n = p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        let lang_ok = |pre: &str| if pre.is_empty() { 2 } else if n.starts_with(pre) { 0 } else { 2 };
+        lang_ok(&pedido.chars().take(2).collect::<String>()).min(lang_ok(pref))
+    });
+    if let Some(p) = candidatos.first() {
+        return Some(p.clone());
+    }
+    None
+}
 fn fala_local(texto: &str, voz: &str, gen: i32) -> bool {
     use std::io::{Read, Write};
     use std::os::windows::process::CommandExt;
     let d = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("voz-local");
     let exe = d.join("piper").join("piper.exe");
-    let mut modelo = d.join("vozes").join(format!("{}.onnx", if voz.is_empty() { "pt_BR-faber-medium" } else { voz }));
-    if !modelo.exists() {
-        // a escolhida não está: qualquer uma baixada
-        if let Some(m) = std::fs::read_dir(d.join("vozes")).ok().and_then(|it| it.flatten().map(|e| e.path()).find(|p| p.extension().map(|x| x == "onnx").unwrap_or(false))) {
-            modelo = m;
-        }
-    }
+    let modelo = acha_modelo_local(&d, voz).unwrap_or_else(|| d.join("vozes").join(format!("{}.onnx", voz_local_padrao())));
     if !exe.exists() || !modelo.exists() {
         log!("voz: a voz local não está instalada; voz do Windows");
         return false;
@@ -1282,7 +1329,9 @@ fn reservas_de(motor: &str) -> (bool, Vec<(String, String)>) {
     let alternativas: Vec<(String, String)> = if motor == "windows" {
         Vec::new()
     } else {
-        ["eleven", "fish", "azure", "gemini", "openai", "piper"].iter().filter(|m| **m != motor && (!nuvem || **m != "piper")).map(|m| (m.to_string(), shell::setting(&format!("ilha_ia_voz_{m}"), ""))).collect()
+        // com voz da nuvem, as outras da nuvem primeiro e o Piper local por último: chave sem cota ou serviço fora do
+        // ar não pode deixar o Jarvis mudo (antes a resposta ficava só em texto até o reinício)
+        ["eleven", "fish", "azure", "gemini", "openai", "piper"].iter().filter(|m| **m != motor).map(|m| (m.to_string(), shell::setting(&format!("ilha_ia_voz_{m}"), ""))).collect()
     };
     (nuvem, alternativas)
 }

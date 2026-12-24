@@ -537,12 +537,53 @@ fn edge_sintetiza(texto: &str, voz_curta: &str, gen: i32) -> Option<Vec<u8>> {
     // ajustes finos de voz: % de velocidade (-50..+100) e Hz de tom (-30..+30), somados ao tempero padrão do Jarvis
     let vel = crate::shell::setting("ilha_ia_voz_velocidade", "0").trim().parse::<i32>().unwrap_or(0).clamp(-50, 100);
     let tom = crate::shell::setting("ilha_ia_voz_tom", "0").trim().parse::<i32>().unwrap_or(0).clamp(-30, 30);
+    // fala expressiva (ilha_ia_voz_expressivo, padrão ligado): quebra o texto em frases com <break> nas vírgulas e
+    // nos pontos finais e varia tom/ritmo pelo tipo de frase (exclamação mais aguda e rápida, pergunta um pouco mais
+    // aguda, ponto final calmo). Antes o texto inteiro ia num único <prosody> com os mesmos tom e ritmo.
+    let expressivo = crate::shell::setting("ilha_ia_voz_expressivo", "1") != "0";
+    let corpo = if expressivo {
+        let mut out = String::new();
+        let mut frase = String::new();
+        let flush = |frase: &mut String, out: &mut String, fim: Option<char>| {
+            if frase.trim().is_empty() {
+                frase.clear();
+                return;
+            }
+            let (pt, rt) = match fim {
+                Some('!') | Some('！') => (-2 + tom + 4, 3 + vel + 6),
+                Some('?') | Some('？') => (-2 + tom + 2, 3 + vel + 2),
+                _ => (-2 + tom, 3 + vel),
+            };
+            out.push_str(&format!("<prosody pitch='{pt}Hz' rate='{rt}%' volume='+0%'>{}</prosody>", edge_xml(frase.trim())));
+            frase.clear();
+        };
+        for c in texto.chars() {
+            match c {
+                '，' | ',' | '、' | ';' | '；' | ':' | '：' => {
+                    frase.push(c);
+                    flush(&mut frase, &mut out, None);
+                    out.push_str("<break time='95ms'/>");
+                }
+                '。' | '.' | '！' | '!' | '？' | '?' | '…' => {
+                    flush(&mut frase, &mut out, Some(c));
+                    out.push_str("<break time='250ms'/>");
+                }
+                _ => frase.push(c),
+            }
+        }
+        flush(&mut frase, &mut out, None);
+        if out.is_empty() {
+            format!("<prosody pitch='{}Hz' rate='{}%' volume='+0%'>{}</prosody>", -2 + tom, 3 + vel, edge_xml(texto))
+        } else {
+            out
+        }
+    } else {
+        format!("<prosody pitch='{}Hz' rate='{}%' volume='+0%'>{}</prosody>", -2 + tom, 3 + vel, edge_xml(texto))
+    };
     let ssml = format!(
-        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='{}'><prosody pitch='{}Hz' rate='{}%' volume='+0%'>{}</prosody></voice></speak>",
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='{}'>{}</voice></speak>",
         edge_xml(&edge_nome_completo(voz_curta)),
-        -2 + tom,
-        3 + vel,
-        edge_xml(texto)
+        corpo
     );
     let req = format!("X-RequestId:{}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{ts}Z\r\nPath:ssml\r\n\r\n{ssml}", e_id());
     if let Err(e) = ws.enviar(&req) {

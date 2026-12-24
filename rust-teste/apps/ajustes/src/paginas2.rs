@@ -829,7 +829,9 @@ pub fn ilha_dinamica() -> Page {
                 } else if motor == "piper" {
                     // 02/12/2026: as vozes do Piper agora se escolhem na própria Ilha (página Vozes do painel): o catálogo
                     // inteiro, com amostra, download conferido e remoção. Aqui fica só a voz em uso e o caminho
-                    let id = setting("ilha_ia_voz_piper", VOZES_LOCAIS[0].0);
+                    let loc = comum::idioma::locale().to_lowercase();
+                    let padrao = if loc.starts_with("zh") { "zh_CN-huayan-medium" } else if loc.starts_with("pt") { "pt_BR-faber-medium" } else { "en_US-amy-medium" };
+                    let id = setting("ilha_ia_voz_piper", padrao);
                     ia.push(note(&format!("{} {}", tr("Voz em uso:"), id)));
                     ia.push(note("Para ouvir, baixar e trocar entre as mais de 190 vozes do Piper, abra o painel da Ilha Dinâmica e vá em Vozes. Elas rodam no seu PC, sem internet e sem custo."));
                 } else if motor == "gemini" || motor == "openai" {
@@ -874,6 +876,19 @@ pub fn ilha_dinamica() -> Page {
                         move |i| set_setting("ilha_ia_voz_nome", &if i <= 0 || i as usize > v2.len() { String::new() } else { nome_de(&v2[i as usize - 1]) }),
                     ));
                 }
+                // ajustes finos de voz (24/12/2026): velocidade e tom para todas as vozes (Edge SSML, Windows SAPI e
+                // o ritmo das vozes em nuvem), e o modo expressivo que usa a pontuação para dar ênfase e pausas
+                const VELS: [(&str, &str); 7] = [("-20", "Mais devagar (-20%)"), ("-10", "Devagar (-10%)"), ("0", "Normal"), ("10", "Um pouco mais rápido (+10%)"), ("20", "Rápido (+20%)"), ("30", "Muito rápido (+30%)"), ("40", "Acelerado (+40%)")];
+                ia.push(popup("Velocidade da voz", &VELS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
+                    let v = setting("ilha_ia_voz_velocidade", "0");
+                    VELS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
+                }, |i| set_setting("ilha_ia_voz_velocidade", VELS[(i.max(0) as usize).min(VELS.len() - 1)].0)));
+                const TONS: [(&str, &str); 5] = [("-6", "Mais grave (-6 Hz)"), ("-3", "Grave (-3 Hz)"), ("0", "Normal"), ("3", "Brilhante (+3 Hz)"), ("6", "Agudo (+6 Hz)")];
+                ia.push(popup("Tom da voz", &TONS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
+                    let v = setting("ilha_ia_voz_tom", "0");
+                    TONS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
+                }, |i| set_setting("ilha_ia_voz_tom", TONS[(i.max(0) as usize).min(TONS.len() - 1)].0)));
+                ia.push(toggle("Fala expressiva", || setting("ilha_ia_voz_expressivo", "1") != "0", flag_set_rb("ilha_ia_voz_expressivo"), "Usa a pontuação e o tipo de frase para variar a entonação: pausas nas vírgulas e pontos, ênfase em exclamações e perguntas, e pede ao modelo de voz da nuvem um tom mais natural e caloroso."));
             }
             // o nome é livre (pedido de 01/12/2026): é o que aparece na ilha, o que ela escuta e como a IA se apresenta
             let nome_ia = setting("ilha_ia_nome", "Hey Siri");
@@ -1019,7 +1034,9 @@ fn vozes_do_windows() -> Vec<String> {
 // o motor de voz neural Piper (MIT) e um modelo de voz, baixados só quando a pessoa pede (curl.exe e tar.exe do Windows),
 // para %LOCALAPPDATA%\Nova\voz-local (piper\piper.exe e vozes\<voz>.onnx). O Shell (voz.rs) toca o áudio do piper.exe.
 /// (id, nome, caminho no Hugging Face, MB)
-const VOZES_LOCAIS: [(&str, &str, &str, u32); 6] = [
+const VOZES_LOCAIS: [(&str, &str, &str, u32); 8] = [
+    ("zh_CN-huayan-medium", "Huayan 华燕 (中文普通话，女声)", "zh/zh_CN/huayan/medium/", 63),
+    ("en_US-amy-medium", "Amy (English US, female)", "en/en_US/amy/medium/", 63),
     ("pt_BR-faber-medium", "Faber (português, masculina)", "pt/pt_BR/faber/medium/", 63),
     ("pt_BR-cadu-medium", "Cadu (português, masculina)", "pt/pt_BR/cadu/medium/", 63),
     ("pt_BR-jeff-medium", "Jeff (português, masculina)", "pt/pt_BR/jeff/medium/", 63),
