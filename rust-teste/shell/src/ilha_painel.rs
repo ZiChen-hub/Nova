@@ -3081,9 +3081,14 @@ fn conversa() -> &'static mut Vec<(String, String)> {
     let i = c.1.min(c.0.len() - 1);
     &mut c.0[i].msgs
 }
-/// as últimas 6 trocas da conversa aberta (lidas do disco): o contexto que vai para a IA depois de reiniciar ou pausar
+/// as últimas trocas da conversa aberta (lidas do disco): o contexto que vai para a IA depois de reiniciar ou pausar.
+/// São 40 por padrão (ajuste ilha_ia_contexto; 0 = todas as guardadas, até 300), para não estrangular modelos grandes
+fn rodadas_contexto() -> usize {
+    let v = crate::shell::setting("ilha_ia_contexto", "40").trim().parse::<usize>().unwrap_or(40);
+    if v == 0 { 300 } else { v.clamp(6, 300) }
+}
 fn hist_do_disco() -> VecDeque<(String, String)> {
-    conversa().iter().rev().take(6).rev().cloned().collect()
+    conversa().iter().rev().take(rodadas_contexto()).rev().cloned().collect()
 }
 fn conversa_arq() -> String {
     menubar::known_folder(&FOLDERID_RoamingAppData) + "\\Shell\\ilha-conversa.txt"
@@ -3125,7 +3130,7 @@ fn conversa_grava() {
 fn conversa_poe(u: &str, r: &str) {
     let c = conversa();
     c.push((u.to_string(), r.to_string()));
-    while c.len() > 60 {
+    while c.len() > 300 {
         c.remove(0);
     }
     let (v, i) = convs();
@@ -3147,7 +3152,8 @@ fn conversa_poe(u: &str, r: &str) {
 }
 /// a história compartilhada entre o Jarvis e a Siri (o mesmo cérebro e a mesma conversa guardada em disco)
 pub(crate) fn historico_compartilhado(max: usize) -> Vec<(String, String)> {
-    conversa().iter().rev().take(max).rev().cloned().collect()
+    let _ = max;
+    conversa().iter().rev().take(rodadas_contexto()).rev().cloned().collect()
 }
 /// uma troca nova vinda de qualquer um dos dois assistentes
 pub(crate) fn conversa_compartilhada_poe(u: &str, r: &str) {
@@ -3185,7 +3191,7 @@ fn conversa_abre(k: usize) {
         *i = k;
     }
     let a = ia();
-    a.hist = v[*i].msgs.iter().rev().take(6).rev().cloned().collect();
+    a.hist = v[*i].msgs.iter().rev().take(rodadas_contexto()).rev().cloned().collect();
     a.hist_at = unsafe { GetTickCount64() };
     let p = px();
     (p.chat_n, p.rev_i, p.chat_seguir) = (Some(v[*i].msgs.len()), usize::MAX, true);

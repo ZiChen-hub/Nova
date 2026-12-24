@@ -522,6 +522,13 @@ pub fn calar() {
 }
 fn sintetiza(texto: &str, nome_voz: &str) -> Result<(Vec<u8>, String)> {
     let s = SpeechSynthesizer::new()?;
+    // o mesmo ajuste de velocidade da voz Edge vale para a voz do Windows (0 = padrão, +50% = mais rápido)
+    let vel = crate::shell::setting("ilha_ia_voz_velocidade", "0").trim().parse::<f64>().unwrap_or(0.0);
+    if vel != 0.0 {
+        if let Ok(op) = s.Options() {
+            let _ = op.SetSpeakingRate((1.0 + vel / 100.0).clamp(0.5, 2.5));
+        }
+    }
     // automática: a voz padrão do Windows (a resposta vem na língua que a pessoa falou, não na da interface);
     // escolhida no Ajustes: a de mesmo nome
     if !nome_voz.is_empty() {

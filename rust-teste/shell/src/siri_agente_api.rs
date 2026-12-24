@@ -14,8 +14,12 @@
 //   - só a IA da Ilha (a Siri nunca age); a chave fica só no cabeçalho, como no resto do siri.rs
 // Incluído no siri.rs.
 
-/// rodadas de ferramenta por pergunta (cada uma é uma ida ao serviço)
-const AG_PASSOS: usize = 16;
+/// rodadas de ferramenta por pergunta (cada uma é uma ida ao serviço). O modelo costuma parar sozinho; o teto é
+/// configurável (siri_agente_passos, padrão 64; 0 = só o teto de segurança de 200) para não cortar tarefas longas
+fn ag_passos_max() -> usize {
+    let v = shell::setting("siri_agente_passos", "64").trim().parse::<usize>().unwrap_or(64);
+    if v == 0 { 200 } else { v.clamp(8, 200) }
+}
 /// tempo de cada script, em segundos
 const AG_LIMITE_CMD: u64 = 60;
 /// tempo de cada chamada de computer use (Stormrider), em segundos
@@ -336,7 +340,8 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
     let mut pode_imagem = modelo_ve_imagem(&modelo) && shell::setting("siri_visao", "1") != "0";
     // passos seguidos sem efeito: na segunda vez o modelo é obrigado a repensar em vez de repetir a mesma chamada
     let mut falhas: u32 = 0;
-    for passo in 0..=AG_PASSOS {
+    let ag_passos = ag_passos_max();
+    for passo in 0..=ag_passos {
         if cancel() {
             return (String::new(), true);
         }
@@ -352,7 +357,7 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             }
         }
         // na última rodada, sem ferramentas: ele tem de responder com o que já fez
-        let body = if passo < AG_PASSOS {
+        let body = if passo < ag_passos {
             format!("{{\"model\":{},\"messages\":[{}],\"tools\":{ferramentas},\"tool_choice\":\"auto\"}}", sr::jstr(modelo), msgs.join(","))
         } else {
             format!("{{\"model\":{},\"messages\":[{}]}}", sr::jstr(modelo), msgs.join(","))

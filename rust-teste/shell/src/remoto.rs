@@ -7,8 +7,31 @@
 //! execução arbitrária: o texto entra pelo mesmo caminho de uma frase digitada no Jarvis.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::OnceLock;
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::{Mutex, OnceLock};
+
+/// última pergunta/resposta para o celular ver o que o Jarvis respondeu (o /api/last)
+fn ultima_slot() -> &'static Mutex<(u64, String, String)> {
+    static U: OnceLock<Mutex<(u64, String, String)>> = OnceLock::new();
+    U.get_or_init(|| Mutex::new((0, String::new(), String::new())))
+}
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// chamado pelo Jarvis quando uma resposta fica pronta: o celular lê em /api/last
+pub fn registra_resposta(_pergunta: &str, resposta: &str) {
+    if let Ok(mut u) = ultima_slot().lock() {
+        u.1 = resposta.to_string();
+    }
+}
+pub fn registra_pergunta(pergunta: &str) -> u64 {
+    let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut u) = ultima_slot().lock() {
+        u.0 = id;
+        u.1.clear();
+        u.2 = pergunta.to_string();
+    }
+    id
+}
 
 fn pasta() -> std::path::PathBuf {
     let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova");
@@ -71,6 +94,15 @@ pub fn talvez_iniciar() {
             }
         }
         crate::log!("remoto: ponte aberta em http://{ip}:{porta}/?t={t} (ajuste ilha_remoto=1)");
+        // acesso pela internet: o ajuste ilha_remoto_wan (padrão ligado quando a ponte liga) tenta abrir a porta no
+        // roteador pelo UPnP e mostra o endereço externo; sem UPnP, é encaminhar a porta {porta} TCP no roteador
+        if crate::shell::setting("ilha_remoto_wan", "1") != "0" {
+            let p = porta;
+            std::thread::spawn(move || match mapeia_porta_upnp(p) {
+                Ok(ext) => crate::log!("remoto: WAN (UPnP) http://{ext}:{p}/?t={} — abra no celular em qualquer rede", token()),
+                Err(e) => crate::log!("remoto: WAN: UPnP não respondeu ({e}); encaminhe a porta {p} TCP no roteador para este PC"),
+            });
+        }
         let tok = t.clone();
         for conn in listener.incoming().flatten() {
             let tok = tok.clone();
@@ -167,8 +199,18 @@ fn atende(mut c: TcpStream, token: &str) {
                 return;
             }
             crate::log!("remoto: frase do celular ({} letras)", t.chars().count());
+            let id = registra_pergunta(&t);
             crate::ilha::assistente_texto(&t);
-            let _ = responde(&mut c, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+            let _ = responde(&mut c, 200, "application/json; charset=utf-8", &format!("{{\"ok\":true,\"id\":{id}}}"));
+        }
+        ("GET", "/api/last") => {
+            let (id, a, q) = ultima_slot().lock().map(|u| u.clone()).unwrap_or((0, String::new(), String::new()));
+            let corpo = format!(
+                "{{\"id\":{id},\"q\":{},\"a\":{}}}",
+                serde_json::to_string(&q).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&a).unwrap_or_else(|_| "\"\"".into())
+            );
+            let _ = responde(&mut c, 200, "application/json; charset=utf-8", &corpo);
         }
         _ => {
             let _ = responde(&mut c, 404, "text/plain; charset=utf-8", "nao encontrado");
@@ -206,25 +248,154 @@ h1{{font-size:18px;font-weight:600;margin:0 0 12px}}
 textarea{{width:100%;box-sizing:border-box;min-height:96px;padding:12px;border-radius:12px;border:1px solid #333a3d;background:#1b1f21;color:inherit;font:inherit;resize:vertical}}
 button{{margin-top:10px;width:100%;padding:14px;border:0;border-radius:12px;background:#3fbf86;color:#08130d;font:600 16px/1 inherit}}
 #st{{margin-top:14px;font-size:13px;color:#9aa7ab;white-space:pre-wrap}}
+#a{{margin-top:14px;padding:12px;border-radius:12px;background:#1b1f21;border:1px solid #333a3d;white-space:pre-wrap;min-height:24px}}
 </style></head><body>
 <h1>Jarvis · Nova</h1>
 <textarea id="q" placeholder="Escreva ou dite uma frase…"></textarea>
 <button id="b">Enviar</button>
+<div id="a">…</div>
 <div id="st">pronto</div>
 <script>
 const T=%T%;
 const st=document.getElementById('st');
+const an=document.getElementById('a');
+let ultimoId=0;
 async function estado(){{try{{const r=await fetch('/api/state?t='+T);const j=await r.json();st.textContent=j.versao+' · '+j.visao;}}catch(e){{}}}}
+async function espera(id){{
+  for(let i=0;i<120;i++){{
+    try{{const r=await fetch('/api/last?t='+T);const j=await r.json();
+      if(j.id===id && j.a){{an.textContent=j.a;return;}}}}catch(e){{}}
+    await new Promise(x=>setTimeout(x,800));
+  }}
+  an.textContent='(sem resposta ainda)';
+}}
 document.getElementById('b').addEventListener('click',async()=>{{
   const q=document.getElementById('q');const t=q.value.trim();if(!t)return;
-  st.textContent='enviando…';q.value='';
+  st.textContent='enviando…';q.value='';an.textContent='pensando…';
   try{{const r=await fetch('/api/say?t='+T,{{method:'POST',headers:{{'Content-Type':'text/plain; charset=utf-8'}},body:t}});
-    st.textContent=r.ok?'enviado':'falhou ('+r.status+')';}}catch(e){{st.textContent='sem ligação';}}
+    if(!r.ok){{st.textContent='falhou ('+r.status+')';return;}}
+    const j=await r.json();ultimoId=j.id;st.textContent='enviado';espera(ultimoId);
+  }}catch(e){{st.textContent='sem ligação';}}
 }});
 estado();setInterval(estado,5000);
 </script></body></html>"#
     )
     .replace("%T%", &serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into()))
+}
+
+// ---- UPnP IGD: abre a porta TCP no roteador da casa para o celular acessar de fora (sem app, sem relay)
+fn mapeia_porta_upnp(porta: u16) -> Result<String, String> {
+    // 1) descobre o roteador (SSDP M-SEARCH)
+    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    sock.set_read_timeout(Some(std::time::Duration::from_millis(1800))).map_err(|e| e.to_string())?;
+    let msg = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+    sock.send_to(msg.as_bytes(), "239.255.255.250:1900").map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 4096];
+    let mut location = String::new();
+    for _ in 0..6 {
+        let Ok((n, _)) = sock.recv_from(&mut buf) else { break };
+        let s = String::from_utf8_lossy(&buf[..n]).to_string();
+        for l in s.lines() {
+            if l.to_lowercase().starts_with("location:") {
+                location = l[9..].trim().to_string();
+            }
+        }
+        if !location.is_empty() {
+            break;
+        }
+    }
+    if location.is_empty() {
+        return Err("nenhum roteador respondeu ao SSDP".into());
+    }
+    // 2) lê a descrição do dispositivo e acha o controlURL do WANIPConnection/WANPPPConnection
+    let (host, porta_http, path) = quebra_url(&location).ok_or("LOCATION inválido")?;
+    let xml = http_get(&host, porta_http, &path).map_err(|e| format!("descrição: {e}"))?;
+    let ctrl = acha_controle_upnp(&xml).ok_or("o roteador não anunciou WANIPConnection")?;
+    let ctrl_url = if ctrl.starts_with("http://") { ctrl.clone() } else { format!("http://{host}:{porta_http}{}", if ctrl.starts_with('/') { ctrl.clone() } else { format!("/{ctrl}") }) };
+    let (ch, cp, cpath) = quebra_url(&ctrl_url).ok_or("controlURL inválido")?;
+    // 3) consulta o IP externo e pede o mapeamento TCP (1 hora, renovável)
+    let base = if cpath.contains('/') { cpath.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default() } else { String::new() };
+    let svc = if xml.contains("WANIPConnection") { "urn:schemas-upnp-org:service:WANIPConnection:1" } else { "urn:schemas-upnp-org:service:WANPPPConnection:1" };
+    let soap = |acao: &str, corpo: &str| {
+        let env = format!("<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{acao} xmlns:u=\"{svc}\">{corpo}</u:{acao}></s:Body></s:Envelope>");
+        http_post_soap(&ch, cp, &format!("{base}/"), svc, acao, &env)
+    };
+    let ext = soap("GetExternalIPAddress", "")
+        .ok()
+        .and_then(|r| entre_tag(&r, "NewExternalIPAddress").map(|x| x.trim().to_string()))
+        .unwrap_or_default();
+    let ip_local = local_ips().into_iter().next().unwrap_or_else(|| "127.0.0.1".into());
+    let corpo = format!(
+        "<NewRemoteHost></NewRemoteHost><NewExternalPort>{porta}</NewExternalPort><NewProtocol>TCP</NewProtocol><NewInternalPort>{porta}</NewInternalPort><NewInternalClient>{ip_local}</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>Nova Jarvis</NewPortMappingDescription><NewLeaseDuration>3600</NewLeaseDuration>"
+    );
+    soap("AddPortMapping", &corpo).map_err(|e| format!("AddPortMapping: {e}"))?;
+    if ext.is_empty() { Err("IP externo desconhecido".into()) } else { Ok(ext) }
+}
+
+fn quebra_url(u: &str) -> Option<(String, u16, String)> {
+    let r = u.strip_prefix("http://")?;
+    let (hostport, path) = match r.find('/') {
+        Some(i) => (&r[..i], r[i..].to_string()),
+        None => (r, "/".to_string()),
+    };
+    let (h, p) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse::<u16>().ok()?),
+        None => (hostport.to_string(), 80),
+    };
+    Some((h, p, path))
+}
+
+fn acha_controle_upnp(xml: &str) -> Option<String> {
+    // pega o <service> que tem WANIPConnection/WANPPPConnection e o <controlURL> dele
+    let mut i = 0usize;
+    while let Some(k) = xml[i..].find("<service>") {
+        let ini = i + k;
+        let fim = xml[ini..].find("</service>").map(|x| ini + x + 10).unwrap_or(xml.len());
+        let bloco = &xml[ini..fim];
+        if bloco.contains("WANIPConnection") || bloco.contains("WANPPPConnection") {
+            if let Some(c) = entre_tag(bloco, "controlURL") {
+                return Some(c.trim().to_string());
+            }
+        }
+        i = fim.max(ini + 9);
+    }
+    None
+}
+
+fn entre_tag(s: &str, tag: &str) -> Option<String> {
+    let a = format!("<{tag}>");
+    let b = format!("</{tag}>");
+    let i = s.find(&a)? + a.len();
+    let j = s[i..].find(&b)? + i;
+    Some(s[i..j].to_string())
+}
+
+fn http_get(host: &str, porta: u16, path: &str) -> Result<String, String> {
+    let mut c = TcpStream::connect((host, porta)).map_err(|e| e.to_string())?;
+    let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(4)));
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}:{porta}\r\nConnection: close\r\n\r\n");
+    c.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut s = String::new();
+    let _ = c.read_to_string(&mut s);
+    Ok(s.split("\r\n\r\n").nth(1).unwrap_or(&s).to_string())
+}
+
+fn http_post_soap(host: &str, porta: u16, path: &str, svc: &str, acao: &str, env: &str) -> Result<String, String> {
+    let mut c = TcpStream::connect((host, porta)).map_err(|e| e.to_string())?;
+    let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(6)));
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}:{porta}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{svc}#{acao}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{env}",
+        env.len()
+    );
+    c.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut s = String::new();
+    let _ = c.read_to_string(&mut s);
+    let status_ok = s.lines().next().map(|l| l.contains("200")).unwrap_or(false);
+    if status_ok || s.contains("AddPortMappingResponse") || s.contains("GetExternalIPAddressResponse") {
+        Ok(s)
+    } else {
+        Err(s.lines().next().unwrap_or("sem resposta").to_string())
+    }
 }
 
 #[cfg(test)]

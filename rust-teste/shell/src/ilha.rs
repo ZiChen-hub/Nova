@@ -2652,7 +2652,21 @@ fn read_clipboard() {
 fn copy_text(t: &str) {
     let st = s();
     unsafe {
-        if OpenClipboard(st.wnd).is_err() {
+        // outro app pode estar segurando a área de transferência por alguns ms: tenta algumas vezes
+        let mut ok = false;
+        for i in 0..6 {
+            if OpenClipboard(st.wnd).is_ok() {
+                ok = true;
+                break;
+            }
+            if i == 3 && OpenClipboard(HWND::default()).is_ok() {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(18));
+        }
+        if !ok {
+            log!("ilha: não abriu a área de transferência para copiar");
             return;
         }
         let _ = EmptyClipboard();
@@ -9406,6 +9420,8 @@ fn click_hit(h: Hit, p: Ponto) {
             if !t.is_empty() {
                 copy_text(&t);
                 ia().copiado_at = anim::now();
+                show_hud(Hud::Copy, 1300); // o mesmo aviso "Copiado" do resto do sistema
+                log!("ilha: resposta copiada ({} letras)", t.chars().count());
                 start_frames();
             }
         }
@@ -9748,7 +9764,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             if !f.erro {
                 a.hist.push_back((a.ouvido.clone(), f.bruto.clone()));
                 conversa_poe(&a.ouvido, &f.bruto); // a conversa do painel, guardada em disco
-                while a.hist.len() > 6 {
+                let max_hist = rodadas_contexto();
+                while a.hist.len() > max_hist {
                     a.hist.pop_front();
                 }
                 a.hist_at = GetTickCount64();
@@ -9770,6 +9787,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 }
             }
             log!("ilha: IA respondeu ({} letras, {} ações{})", fala.chars().count(), f.acoes.len(), if f.erro { ", erro" } else { "" });
+            crate::remoto::registra_resposta(&a.ouvido, &fala); // a resposta também aparece no celular (/api/last)
             let falar = a.voz && !f.erro;
             ia_resposta(fala, f.erro, falar);
             return LRESULT(0);

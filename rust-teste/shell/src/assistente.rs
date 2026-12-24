@@ -606,7 +606,7 @@ pub fn turno_concluido(usuario: &str, resposta: &str) {
         log!("aprendizado: nova preferência/hábito guardado ({} na memória)", d.memoria.len());
     }
     let refletir = turno % 4 == 0 && !resposta.is_empty();
-    let lembrancas: Vec<String> = d.memoria.iter().take(40).cloned().collect();
+    let lembrancas: Vec<String> = d.memoria.iter().take(200).cloned().collect();
     if mudou || turno % 4 == 0 {
         salva();
     }

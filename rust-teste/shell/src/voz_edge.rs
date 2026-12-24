@@ -534,9 +534,14 @@ fn edge_sintetiza(texto: &str, voz_curta: &str, gen: i32) -> Option<Vec<u8>> {
         ws.fechar();
         return None;
     }
+    // ajustes finos de voz: % de velocidade (-50..+100) e Hz de tom (-30..+30), somados ao tempero padrão do Jarvis
+    let vel = crate::shell::setting("ilha_ia_voz_velocidade", "0").trim().parse::<i32>().unwrap_or(0).clamp(-50, 100);
+    let tom = crate::shell::setting("ilha_ia_voz_tom", "0").trim().parse::<i32>().unwrap_or(0).clamp(-30, 30);
     let ssml = format!(
-        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='{}'><prosody pitch='-2Hz' rate='+3%' volume='+0%'>{}</prosody></voice></speak>",
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='{}'><prosody pitch='{}Hz' rate='{}%' volume='+0%'>{}</prosody></voice></speak>",
         edge_xml(&edge_nome_completo(voz_curta)),
+        -2 + tom,
+        3 + vel,
         edge_xml(texto)
     );
     let req = format!("X-RequestId:{}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{ts}Z\r\nPath:ssml\r\n\r\n{ssml}", e_id());
@@ -713,37 +718,40 @@ pub fn fala_edge(texto: &str, nome_voz: &str, gen: i32) -> bool {
             }
         }
     } else {
-        let mut feitos: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
-        let mut i = 0usize;
-        while i < partes.len() {
-            if gen != FALA_GEN.load(Ordering::SeqCst) {
-                return true;
-            }
-            let fim = (i + 3).min(partes.len());
-            let mut hs = Vec::new();
-            for k in i..fim {
-                let (p, v) = (partes[k].clone(), voz.clone());
-                hs.push((k, std::thread::spawn(move || edge_sintetiza(&p, &v, gen))));
-            }
-            for (k, h) in hs {
-                feitos.push((k, h.join().unwrap_or(None)));
-            }
-            i = fim;
-        }
-        feitos.sort_by_key(|x| x.0);
-        for (_, r) in feitos {
-            match r {
-                Some(mut b) => todos.append(&mut b),
-                None => {
-                    if gen == FALA_GEN.load(Ordering::SeqCst) {
+        // texto longo: fala em fluxo — sintetiza a primeira parte e já toca enquanto as seguintes são sintetizadas
+        // (antes esperava TODAS as partes ficarem prontas e só então começava a falar: quanto maior a resposta, maior o
+        // silêncio entre o texto aparecer e a voz começar)
+        FALA_FIM.store(agora() + 90_000, Ordering::SeqCst);
+        let (voz2, gen2, partes2) = (voz.clone(), gen, partes.clone());
+        std::thread::spawn(move || {
+            for (i, p) in partes2.iter().enumerate() {
+                if gen2 != FALA_GEN.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Some(b) = edge_sintetiza(p, &voz2, gen2) else {
+                    if gen2 == FALA_GEN.load(Ordering::SeqCst) {
                         FALA_FIM.store(0, Ordering::SeqCst);
                     }
                     EDGE_FALHA_ATE.store(agora() + 5 * 60_000, Ordering::SeqCst);
-                    log!("voz: edge ({voz}) não falou; tenta a voz do Windows");
-                    return false;
+                    log!("voz: edge ({voz2}) não falou uma parte; para");
+                    return;
+                };
+                if gen2 != FALA_GEN.load(Ordering::SeqCst) {
+                    return;
                 }
+                let dur = edge_toca_parte(&b, &voz2, gen2, i, t0);
+                // um respiro de 80 ms entre frases e a próxima parte já emendando
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                if gen2 != FALA_GEN.load(Ordering::SeqCst) {
+                    return;
+                }
+                let _ = dur;
+                FALA_FIM.store(agora() + 250, Ordering::SeqCst);
             }
-        }
+            EDGE_FALHA_ATE.store(0, Ordering::SeqCst);
+            FALA_FIM.store(agora() + 250, Ordering::SeqCst);
+        });
+        return true;
     }
     if gen != FALA_GEN.load(Ordering::SeqCst) {
         return true;
@@ -759,4 +767,50 @@ pub fn fala_edge(texto: &str, nome_voz: &str, gen: i32) -> bool {
         EDGE_FALHA_ATE.store(0, Ordering::SeqCst);
     }
     ok
+}
+
+/// toca uma parte do MP3 pelo MCI e espera ela terminar (para o fluxo do texto longo); devolve a duração em ms
+fn edge_toca_parte(mp3: &[u8], voz: &str, gen: i32, idx: usize, t0: u64) -> u64 {
+    let dir = std::env::temp_dir();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("nova-edge-parte-") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let path = dir.join(format!("nova-edge-parte-{}-{}-{}.mp3", std::process::id(), gen, idx));
+    if std::fs::write(&path, mp3).is_err() {
+        return 0;
+    }
+    let vol = (volume_voz() * 1000.0).round() as i32;
+    let _ = edge_cmd("close nova_voz_edge".into(), false);
+    let (code, _) = edge_cmd(format!("open \"{}\" type mpegvideo alias nova_voz_edge", path.display()), false);
+    if code != 0 {
+        let _ = std::fs::remove_file(&path);
+        return 0;
+    }
+    let _ = edge_cmd(format!("setaudio nova_voz_edge volume to {vol}"), false);
+    let (ok_len, s) = edge_cmd("status nova_voz_edge length".into(), true);
+    let dur = if ok_len == 0 { s.parse::<u64>().ok().filter(|&x| x > 50).unwrap_or((mp3.len() as u64) / 6) } else { (mp3.len() as u64) / 6 };
+    let (code, _) = edge_cmd("play nova_voz_edge".into(), false);
+    if code != 0 {
+        let _ = edge_cmd("close nova_voz_edge".into(), false);
+        let _ = std::fs::remove_file(&path);
+        return 0;
+    }
+    log!("voz: edge ({voz}) parte {idx} tocando {dur} ms (desde o pedido: {} ms)", agora() - t0);
+    // espera a duração (em fatias curtas: se outra fala começar, sai e o próximo comando fecha o alias)
+    let fim = agora() + dur;
+    while agora() < fim {
+        if gen != FALA_GEN.load(Ordering::SeqCst) {
+            let _ = edge_cmd("stop nova_voz_edge".into(), false);
+            let _ = edge_cmd("close nova_voz_edge".into(), false);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let _ = std::fs::remove_file(&path);
+    dur
 }
