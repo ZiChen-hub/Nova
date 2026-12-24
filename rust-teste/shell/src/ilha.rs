@@ -3266,6 +3266,8 @@ struct Ia {
     digitando: bool,
     /// a conversa está sendo por texto: depois da resposta o campo de escrever volta sozinho para a próxima frase
     texto_modo: bool,
+    /// o modo ao vivo está aberto (Gemini Live): microfone e tela em fluxo contínuo, a voz chega em pedaços
+    live: bool,
     escrito: String,
     escrito_at: f64,
     /// Personalizar: a expressão escolhida para ver no mascote grande
@@ -3383,6 +3385,8 @@ fn janela_ativavel(ativa: bool) {
 }
 fn ia_fecha() {
     let a = ia();
+    crate::ilha_live::para(); // o modo ao vivo termina junto (e cala a voz que estiver tocando)
+    a.live = false;
     a.texto_modo = false;
     IAFIM_ESPERA.store(0, Ordering::Relaxed);
     let estava = a.fase != IaFase::Nada || a.digitando;
@@ -3422,6 +3426,8 @@ fn ia_fecha() {
 fn ia_digitar_inicia() {
     let st = s();
     let a = ia();
+    crate::ilha_live::para(); // escrever encerra o modo ao vivo (o microfone volta para o modo normal)
+    a.live = false;
     if !a.on || st.full {
         return;
     }
@@ -3460,6 +3466,23 @@ fn ia_comeca() {
     }
     if st.full {
         log!("ilha: IA chamada com tela cheia; ignorada");
+        return;
+    }
+    // modo ao vivo (Ajustes > Siri > Tempo real): o Win+J abre/fecha a sessão de tempo real em vez da escuta local
+    if crate::ilha_live::ligado() {
+        if a.live || crate::ilha_live::ativo() || crate::ilha_live::conectando() {
+            ia_fecha();
+        } else {
+            escrita_fim();
+            a.texto_modo = false;
+            a.num += 1;
+            crate::voz::calar();
+            crate::voz::palavra_parar();
+            a.pal_atual.clear();
+            a.no_painel = false;
+            let _ = unsafe { KillTimer(st.wnd, TM_IAFIM) };
+            crate::ilha_live::comeca();
+        }
         return;
     }
     a.texto_modo = false; // Win+J é voz: a próxima resposta não volta para o campo de escrever
@@ -6394,6 +6417,17 @@ unsafe fn draw_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) 
     let linha = rf(ox + if a.mascote { 50.0 } else { 23.0 }, cy - 9.0, zl - 6.0, cy + 9.0);
     match a.fase {
         IaFase::Ouvindo => {
+            if a.live {
+                // modo ao vivo: a legenda do que o Jarvis está falando (ou o convite, antes da primeira fala)
+                if a.resp.is_empty() {
+                    text(dc, br, &tr("Ao vivo · fale à vontade"), &f.title, linha, WHITE);
+                } else {
+                    let n = a.resp.chars().count();
+                    let t = if n > 60 { format!("…{}", a.resp.chars().skip(n - 59).collect::<String>()) } else { a.resp.clone() };
+                    text(dc, br, &t, &f.title, linha, WHITE);
+                }
+                return;
+            }
             let n = a.ouvido.chars().count();
             if n == 0 {
                 text(dc, br, &tr("Ouvindo…"), &f.title, linha, GRAY);
@@ -11111,6 +11145,83 @@ pub fn on() -> bool {
 pub fn ia_on() -> bool {
     ia().on
 }
+/// o nome com que a IA se apresenta (Ajustes da Ilha): usado também pelo modo ao vivo
+pub fn nome_atual() -> String {
+    ia().nome.clone()
+}
+
+/// o estado do modo ao vivo (chamado na thread da interface): conectando, ao vivo, erro ou fechado
+pub fn live_estado(estado: &str, msg: &str) {
+    if s().wnd.0.is_null() && s().foto.is_none() {
+        return;
+    }
+    let a = ia();
+    match estado {
+        "conectando" => {
+            a.live = true;
+            a.erro = false;
+            a.fase = IaFase::Pensando;
+            a.fase_at = anim::now();
+            a.ouvido = tr("Conectando ao modo ao vivo…");
+            a.resp.clear();
+            a.feito.clear();
+        }
+        "ao_vivo" => {
+            a.live = true;
+            a.erro = false;
+            a.fase = IaFase::Ouvindo;
+            a.fase_at = anim::now();
+            a.ouvido = tr("Ao vivo");
+            a.resp.clear();
+            a.feito.clear();
+            a.no_painel = false;
+        }
+        "erro" => {
+            a.live = false;
+            a.fase = IaFase::Resposta;
+            a.fase_at = anim::now();
+            a.erro = true;
+            a.fim_marcado = false;
+            a.ouvido = tr("Modo ao vivo");
+            a.resp = if msg.is_empty() { tr("Não consegui abrir o modo ao vivo.") } else { format!("{}: {msg}", tr("Modo ao vivo")) };
+            unsafe {
+                SetTimer(s().wnd, TM_IAFIM, 9000, None);
+            }
+        }
+        _ => {
+            a.live = false;
+            a.resp.clear();
+            a.fase = IaFase::Nada;
+            a.no_painel = false;
+            crate::voz::calar();
+        }
+    }
+    update();
+    start_frames();
+    if !ia().live {
+        ia_palavra_liga(); // fechou o modo ao vivo: a escuta do nome volta
+    }
+}
+
+/// a legenda do que o modelo está dizendo/falando no modo ao vivo
+pub fn live_caption(t: &str) {
+    let a = ia();
+    if !a.live {
+        return;
+    }
+    if a.resp.chars().count() > 360 {
+        a.resp.clear();
+    }
+    if !a.resp.is_empty() {
+        a.resp.push(' ');
+    }
+    a.resp.push_str(t.trim());
+    if !s().running {
+        paint();
+    }
+    start_frames();
+}
+
 /// qualquer thread: abre a escuta (de novo enquanto ouve: desiste)
 pub fn assistente() {
     if ia_on() {

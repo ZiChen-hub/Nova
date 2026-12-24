@@ -767,6 +767,7 @@ pub(crate) fn tocar_atividade() {
             let mut linhas_atuais: Vec<OcrLinha> = Vec::new();
             let mut ultimo_jpg = 0u64;
             let mut ultimo_heartbeat = 0u64;
+            let mut ultimo_epi = 0u64;
             loop {
                 std::thread::sleep(Duration::from_millis(750));
                 let agora = agora_ms();
@@ -836,7 +837,7 @@ pub(crate) fn tocar_atividade() {
                 let mut q = obs_q().lock().unwrap();
                 q.push_back(Obs {
                     ts: agora,
-                    fg,
+                    fg: fg.clone(),
                     proc_,
                     cursor: (mx, my),
                     w: b.w,
@@ -844,7 +845,7 @@ pub(crate) fn tocar_atividade() {
                     mudou: reg.is_some(),
                     janela_mudou,
                     regiao: reg_efetiva,
-                    ocr: ocr_novo,
+                    ocr: ocr_novo.clone(),
                     jpg,
                 });
                 while q.len() > 12 {
@@ -854,6 +855,12 @@ pub(crate) fn tocar_atividade() {
                             let _ = std::fs::remove_file(&old.jpg);
                         }
                     }
+                }
+                drop(q);
+                // memória episódica: troca de janela ou mudança relevante, no máximo a cada 20 s
+                if reg.is_some() && (janela_mudou || agora.saturating_sub(ultimo_epi) >= 20_000) {
+                    ultimo_epi = agora;
+                    episodio("tela", &fg, &ocr_novo);
                 }
             }
         });
@@ -869,6 +876,88 @@ pub(crate) fn registra_acao(descricao: &str) {
         q.pop_front();
     }
     ATIVO_ATE.store(agora + 180_000, Ordering::Relaxed);
+    drop(q);
+    episodio("acao", "", descricao);
+}
+
+// ---- memória episódica em disco: o que aconteceu na tela e o que o assistente fez, por dia, para o drive_recall
+// encontrar depois de reiniciar (ou no dia seguinte). Uma linha JSON por episódio, em %LOCALAPPDATA%\Nova\visao.
+fn dia_local() -> String {
+    use comum::windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
+fn episodios_arq_do(dia: &str) -> std::path::PathBuf {
+    pasta_visao().join(format!("episodios-{dia}.jsonl"))
+}
+
+fn episodios_arq() -> std::path::PathBuf {
+    episodios_arq_do(&dia_local())
+}
+
+/// acrescenta um episódio (texto curto, uma linha). O arquivo do dia não passa de ~4 MB: passando, recomeça
+pub(crate) fn episodio(tipo: &str, fg: &str, texto: &str) {
+    let texto: String = texto.replace(['\r', '\n', '\t'], " ");
+    let texto: String = texto.chars().take(700).collect();
+    if texto.trim().is_empty() {
+        return;
+    }
+    let arq = episodios_arq();
+    if std::fs::metadata(&arq).map(|m| m.len() > 4 * 1024 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&arq);
+    }
+    let linha = format!(
+        "{{\"ts\":{},\"tipo\":\"{}\",\"fg\":{},\"texto\":{}}}\n",
+        agora_ms(),
+        tipo,
+        serde_json::to_string(fg).unwrap_or_else(|_| "\"\"".into()),
+        serde_json::to_string(&texto).unwrap_or_else(|_| "\"\"".into())
+    );
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&arq) {
+        let _ = f.write_all(linha.as_bytes());
+    }
+}
+
+/// procura no disco por episódios que casem com o texto, do mais novo para o mais antigo (os dois arquivos de dia
+/// mais recentes: hoje e ontem)
+fn episodios_busca(alvo: &str, limite: usize) -> Vec<(u64, String, String)> {
+    let mut out: Vec<(u64, String, String)> = Vec::new();
+    let pasta = pasta_visao();
+    let mut arquivos: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&pasta)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.starts_with("episodios-") && n.ends_with(".jsonl") {
+                        Some((n, e.path()))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    arquivos.sort_by(|a, b| b.0.cmp(&a.0));
+    arquivos.truncate(2);
+    for (_, caminho) in arquivos {
+        let Ok(txt) = std::fs::read_to_string(&caminho) else { continue };
+        for linha in txt.lines().rev() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(linha) else { continue };
+            let t = v.get("texto").and_then(|x| x.as_str()).unwrap_or("");
+            if !normal(t).contains(alvo) {
+                continue;
+            }
+            let ts = v.get("ts").and_then(|x| x.as_u64()).unwrap_or(0);
+            let fg = v.get("fg").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            out.push((ts, fg, t.to_string()));
+            if out.len() >= limite {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 // ---- base64 (para o data URL do modelo com visão)
@@ -1025,6 +1114,17 @@ pub(crate) fn ferramenta_recall(args: &str) -> String {
         }
         if achou == 0 {
             s.push_str("(nothing in recent screen observations or actions matched)\n");
+        }
+        // o que ficou gravado no disco (sessões anteriores, hoje e ontem)
+        let disco = episodios_busca(&alvo, 8);
+        if !disco.is_empty() {
+            s.push_str("from earlier sessions (on disk):\n");
+            for (ts, fg, texto) in disco {
+                let idade = agora.saturating_sub(ts) / 1000;
+                let quando = if idade < 120 { format!("{idade}s ago") } else if idade < 7200 { format!("{}min ago", idade / 60) } else { format!("{}h ago", idade / 3600) };
+                let resumo: String = texto.chars().take(240).collect();
+                s.push_str(&format!("- [{quando}] \"{fg}\": {resumo}\n"));
+            }
         }
         return s;
     }

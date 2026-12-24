@@ -18,12 +18,16 @@ use std::time::{Duration, Instant};
 
 /// quem recebe o que o modelo diz e executa o que ele pede (o Shell liga no nova-drive)
 pub trait Brain: Send + Sync {
-    /// texto do modelo (legenda/legenda falada pelo Jarvis)
+    /// texto do modelo (legenda do que ele está falando, ou a transcrição do que a pessoa disse)
     fn texto(&self, t: &str);
     /// executa uma ferramenta e devolve o resultado para o modelo
     fn ferramenta(&self, nome: &str, args: &str) -> String;
-    /// avisos de estado ("conectado", "sem chave"...), opcional
+    /// avisos de estado ("connected", "interrupted", "closed"...), opcional
     fn estado(&self, _s: &str) {}
+    /// um pedaço de áudio da resposta (PCM16 mono, a `taxa` Hz): quem chama toca na hora, sem esperar a frase toda
+    fn audio(&self, _pcm: &[u8], _taxa: u32) {}
+    /// a pessoa falou por cima: calar o que está tocando na hora (o modelo já parou de gerar)
+    fn interrompido(&self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +60,8 @@ pub struct Config {
     pub fps: u32,
     /// instrucoes do sistema (personalidade do Jarvis)
     pub sistema: String,
+    /// a voz da resposta falada (prebuiltVoiceConfig do Gemini Live; vazio = a do serviço)
+    pub voz: String,
 }
 
 impl Config {
@@ -94,6 +100,7 @@ pub struct Handle {
     parar: Arc<AtomicBool>,
     erro: Arc<Mutex<Option<String>>>,
     vivo: Arc<AtomicBool>,
+    tx: Sender<Fluxo>,
 }
 
 impl Handle {
@@ -109,6 +116,10 @@ impl Handle {
     }
     pub fn erro(&self) -> Option<String> {
         self.erro.lock().ok().and_then(|e| e.clone())
+    }
+    /// manda uma frase escrita no meio da sessão (o mesmo microfone, sem falar)
+    pub fn texto(&self, t: &str) {
+        let _ = self.tx.send(Fluxo::Texto(t.to_string()));
     }
 }
 
@@ -179,7 +190,7 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
         parar2.store(true, Ordering::SeqCst);
     });
 
-    Ok(Handle { parar, erro, vivo })
+    Ok(Handle { parar, erro, vivo, tx })
 }
 
 struct Sessao {
@@ -237,11 +248,27 @@ impl Sessao {
         if let Some(resp) = gemini::tool_response(&self.cfg, texto, self.brain.as_ref()) {
             self.ws.enviar_texto(&resp)?;
         }
+        // a voz da resposta chega em pedaços: toca na hora (o Jarvis fala enquanto o modelo ainda gera)
+        for (pcm, taxa) in gemini::audio_parts(&self.cfg, texto) {
+            self.brain.audio(&pcm, taxa);
+        }
+        // legendas: o que a pessoa falou e o que o Jarvis está falando
+        for (quem, t) in gemini::transcricoes(&self.cfg, texto) {
+            let _ = quem;
+            self.brain.texto(&t);
+        }
         for t in gemini::textos(&self.cfg, texto) {
             self.brain.texto(&t);
         }
-        if texto.contains("\"goAway\"") || texto.contains("\"interrupted\"") {
+        if texto.contains("\"interrupted\"") {
+            self.brain.interrompido(); // falou por cima: para o áudio agora
             self.brain.estado("interrupted");
+        }
+        if texto.contains("\"goAway\"") {
+            self.brain.estado("go_away");
+        }
+        if texto.contains("\"turnComplete\"") {
+            self.brain.estado("turn_complete");
         }
         Ok(())
     }
@@ -269,6 +296,31 @@ pub fn base64(dados: &[u8]) -> String {
     saida
 }
 
+/// o caminho de volta: o áudio da resposta chega em base64
+pub fn de_base64(t: &str) -> Vec<u8> {
+    let mut saida = Vec::with_capacity(t.len() / 4 * 3);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for c in t.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => continue,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            saida.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    saida
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -283,8 +335,17 @@ mod testes {
     }
 
     #[test]
+    fn de_base64_volta_ao_original() {
+        for n in [0usize, 1, 2, 3, 4, 17, 3000] {
+            let dados: Vec<u8> = (0..n).map(|i| (i * 37 % 251) as u8).collect();
+            assert_eq!(de_base64(&base64(&dados)), dados, "n={n}");
+        }
+        assert_eq!(de_base64("Zm9vYmFy"), b"foobar");
+    }
+
+    #[test]
     fn sem_chave_nao_abre() {
-        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new() };
+        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new() };
         struct B;
         impl Brain for B {
             fn texto(&self, _t: &str) {}

@@ -53,6 +53,7 @@ mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
 mod iconpicker;
 mod ilha;
+mod ilha_live; // o modo ao vivo (Gemini Live): microfone e tela em fluxo contínuo, voz em pedaços
 mod isla_bridge;
 mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
 mod espectro; // o espectro da música para o visualizador da Ilha
@@ -191,6 +192,9 @@ fn main() {
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-visao=")) {
         std::process::exit(visao::teste(out)); // captura de tela real + OCR com caixas (MiniSkydive)
+    }
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-live=")) {
+        std::process::exit(ilha_live::teste(out)); // o modo ao vivo está configurado? (com chave, abre a sessão)
     }
     if let Some(m) = args.iter().find_map(|a| a.strip_prefix("--teste-falar=")) {
         std::process::exit(voz::teste_falar(m)); // fala uma frase com a voz da nuvem (resultado em %TEMP%\nova-teste-falar.txt)
