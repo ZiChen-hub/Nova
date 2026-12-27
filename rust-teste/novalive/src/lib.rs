@@ -156,6 +156,10 @@ impl Handle {
     pub fn texto(&self, t: &str) {
         let _ = self.tx.send(Fluxo::Texto(t.to_string()));
     }
+    /// injeta áudio PCM16 mono 16 kHz na entrada (teste/diagnóstico e texto falado)
+    pub fn audio(&self, pcm: &[u8]) {
+        let _ = self.tx.send(Fluxo::Audio(pcm.to_vec()));
+    }
 }
 
 /// le mensagens ate uma que satisfaca `contem` (ou um erro do servico); limite total de tempo
@@ -181,7 +185,12 @@ fn le_setup(ws: &ws::Ws, contem: &dyn Fn(&str) -> bool, limite: Duration) -> Res
 
 /// erro de conexao com uma dica util quando o servico recusa a chave (o Doubao usa uma chave propria do console de voz)
 fn dica_de_erro(prov: Provedor, e: &str) -> String {
-    if e.contains("HTTP 401") {
+    if e.contains("not granted") {
+        match prov {
+            Provedor::Doubao => format!("{e} — 豆包语音账号尚未开通/授权该实时服务：请到火山引擎「豆包语音控制台」开通 Seed-Realtime / Seeduplex，并确认 API Key 所属项目已授权该资源；也可以在上方改用 Qwen-Omni-Realtime"),
+            _ => e.to_string(),
+        }
+    } else if e.contains("HTTP 401") {
         match prov {
             Provedor::Doubao => format!("{e} — 豆包语音需要「豆包语音控制台 > API Key 管理」(console.volcengine.com/speech) 创建的语音 API Key，不是火山方舟 (ark-) 的密钥；也可以在上方改用 Qwen-Omni-Realtime"),
             Provedor::Qwen => format!("{e} — 请检查阿里云百炼 API Key 是否正确（百炼控制台 > API-KEY 管理）"),
@@ -276,6 +285,16 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
     Ok(Handle { parar, erro, vivo, tx })
 }
 
+/// diagnostico opcional: com NOVA_LIVE_DEBUG=<arquivo>, grava cada mensagem enviada/recebida (sem a chave)
+pub(crate) fn debug(msg: &str) {
+    if let Some(p) = std::env::var_os("NOVA_LIVE_DEBUG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
 /// estado de um turno: ferramentas pendentes e se o serviço já mandou deltas (evita repetir o texto completo no ".done")
 #[derive(Default)]
 pub(crate) struct EstadoTurno {
@@ -295,10 +314,13 @@ struct Sessao {
 impl Sessao {
     fn rodar(self) -> Option<String> {
         let Sessao { ws, brain, cfg, parar, rx } = self;
+        debug("rodar: start");
         let mut ultimo_quadro = Instant::now();
         let intervalo = Duration::from_millis((1000 / cfg.fps.clamp(1, 4)) as u64);
         let mut estado = EstadoTurno::default();
         let mut enviou_audio = false;
+        let mut audio_desde: Option<Instant> = None;
+        let mut respondendo = false;
         let fecha = || {
             if let Some(m) = omni::fecha(&cfg) {
                 let _ = ws.enviar_texto(&m);
@@ -315,6 +337,9 @@ impl Sessao {
                 let mut msgs: Vec<String> = Vec::new();
                 match f {
                     Fluxo::Audio(pcm) => {
+                        if audio_desde.is_none() {
+                            audio_desde = Some(Instant::now());
+                        }
                         enviou_audio = true;
                         msgs.push(match cfg.provedor {
                             Provedor::Gemini => gemini::audio(&cfg, &pcm),
@@ -328,12 +353,16 @@ impl Sessao {
                         ultimo_quadro = Instant::now();
                         match cfg.provedor {
                             Provedor::Gemini => msgs.push(gemini::quadro(&cfg, &jpg)),
-                            _ => {
-                                // o Qwen exige ao menos um pedaco de audio antes da primeira imagem
-                                if enviou_audio {
+                            Provedor::Doubao => {
+                                if enviou_audio && !respondendo {
                                     msgs.push(omni::quadro(&cfg, &jpg));
                                 }
                             }
+                            Provedor::Qwen => {
+                                // Qwen-Omni-Realtime 目前会对 input_image_buffer.append 返回 "append image before append audio"；
+                                // 先只发送音频/文字，等图像协议确认后再开启
+                            }
+                            Provedor::OpenAi => {}
                         }
                     }
                     Fluxo::Texto(t) => match cfg.provedor {
@@ -354,6 +383,7 @@ impl Sessao {
                     if msg.is_empty() {
                         continue;
                     }
+                    debug(&format!(">> {}", msg.chars().take(400).collect::<String>()));
                     if let Err(e) = ws.enviar_texto(&msg) {
                         return Some(format!("send failed: {e}"));
                     }
@@ -363,6 +393,13 @@ impl Sessao {
             match ws.receber_com_limite(Duration::from_millis(60)) {
                 Ok((dados, _binario)) => {
                     let texto = String::from_utf8_lossy(&dados).to_string();
+                    debug(&format!("<< {}", texto.chars().take(600).collect::<String>()));
+                    let tipo = serde_json::from_str::<serde_json::Value>(&texto).ok().and_then(|v| v.get("type").and_then(|x| x.as_str()).map(|s| s.to_string())).unwrap_or_default();
+                    if tipo == "response.created" {
+                        respondendo = true;
+                    } else if tipo == "response.done" || tipo == "response.canceled" {
+                        respondendo = false;
+                    }
                     if let Err(e) = trata_msg(&cfg, &ws, brain.as_ref(), &texto, &mut estado) {
                         return Some(e);
                     }

@@ -27,6 +27,7 @@ fn nome_motor(m: &str) -> &'static str {
         "openai" => "OpenAI",
         "piper" => "Piper",
         "edge" => "Edge Neural",
+        "qwen" => "Qwen TTS",
         _ => "Windows",
     }
 }

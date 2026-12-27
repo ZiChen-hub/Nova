@@ -159,6 +159,10 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, estado: &mut crate::E
                 .or_else(|| v.get("message").and_then(|x| x.as_str()))
                 .unwrap_or("realtime error");
             brain.estado(&format!("error: {msg}"));
+            // 图像帧相关错误是瞬时/可恢复的，不终止整个会话
+            if msg.to_lowercase().contains("append image") {
+                return Ok(enviar);
+            }
             return Err(format!("realtime error: {msg}"));
         }
         "input_audio_buffer.speech_started" => {

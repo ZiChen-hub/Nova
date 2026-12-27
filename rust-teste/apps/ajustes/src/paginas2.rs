@@ -34,6 +34,59 @@ fn not0(k: &'static str, d: &'static str) -> impl Fn() -> bool {
 fn num(k: &str, d: &str) -> f32 {
     setting(k, d).trim().parse().unwrap_or(0.0)
 }
+/// 实时服务商代码（与 shell 的 ilha_live::cod_provedor 一致）：模型/音色按服务商分别保存，互不串改
+fn live_cod(prov: &str) -> &'static str {
+    match prov.trim().to_lowercase().as_str() {
+        "qwen" | "dashscope" | "aliyun" | "bailian" | "qwen-omni" => "qwen",
+        "doubao" | "volc" | "volcengine" | "seeduplex" | "seed-realtime" => "doubao",
+        "openai" | "1" => "openai",
+        _ => "gemini",
+    }
+}
+fn live_modelo_combina(cod: &str, m: &str) -> bool {
+    let l = m.to_lowercase();
+    match cod {
+        "qwen" => l.contains("qwen") || l.contains("omni"),
+        "doubao" => l.contains("doubao") || l.contains("seed") || l.starts_with("1.") || l.starts_with("2."),
+        "gemini" => l.contains("gemini"),
+        "openai" => l.contains("gpt") || l.contains("realtime"),
+        _ => false,
+    }
+}
+fn live_voz_mostrar(prov: &str, def: &str) -> String {
+    let cod = live_cod(prov);
+    let v = setting(&format!("ilha_live_voz_{cod}"), "");
+    if !v.trim().is_empty() {
+        return v;
+    }
+    let antigo = setting("ilha_live_voz", "");
+    let l = antigo.to_lowercase();
+    let ok = match cod {
+        "qwen" => ["tina", "cherry", "jennifer", "ethan", "dylan", "jiajia", "nofish", "aisha", "serena"].iter().any(|x| l.contains(x)),
+        "doubao" => l.contains("zh_female") || l.contains("zh_male") || l.contains("uranus") || l.contains("bigtts") || l.contains("saturn") || l.contains("vivi") || l.contains("xiaohe"),
+        "gemini" => !l.contains("neural") && !l.starts_with("zh") && !l.contains("zh_"),
+        "openai" => ["marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse", "nova", "onyx", "fable"].contains(&l.as_str()),
+        _ => true,
+    };
+    if !antigo.trim().is_empty() && ok {
+        antigo
+    } else {
+        def.to_string()
+    }
+}
+fn live_modelo_mostrar(prov: &str, def: &str) -> String {
+    let cod = live_cod(prov);
+    let v = setting(&format!("ilha_live_modelo_{cod}"), "");
+    if !v.trim().is_empty() {
+        return v;
+    }
+    let antigo = setting("ilha_live_modelo", "");
+    if !antigo.trim().is_empty() && live_modelo_combina(cod, &antigo) {
+        antigo
+    } else {
+        def.to_string()
+    }
+}
 pub fn set_num2(k: &'static str) -> impl Fn(f32) {
     move |v| set_setting(k, &format!("{v:.2}"))
 }
@@ -444,18 +497,9 @@ pub fn inteligencia() -> Page {
             },
             |i| {
                 let codigos = ["gemini", "qwen", "doubao", "openai"];
-                let modelos = ["gemini-2.0-flash-exp", "qwen3.5-omni-flash-realtime", "Doubao-Seed-Realtime-1.0", ""];
-                let vozes = ["Puck", "Tina", "zh_female_vv_uranus_bigtts", ""];
                 let i = (i.max(0) as usize).min(3);
                 set_setting("ilha_live_provedor", codigos[i]);
-                let atual_m = setting("ilha_live_modelo", "");
-                if atual_m.trim().is_empty() || modelos.contains(&atual_m.as_str()) || (i == 2 && (atual_m == "1.2.6.1" || atual_m == "Doubao-Seed-Realtime-1.0")) {
-                    set_setting("ilha_live_modelo", modelos[i]);
-                }
-                let atual_v = setting("ilha_live_voz", "");
-                if atual_v.trim().is_empty() || vozes.contains(&atual_v.as_str()) {
-                    set_setting("ilha_live_voz", vozes[i]);
-                }
+                // 模型与音色按服务商分别保存（ilha_live_modelo_<prov> / ilha_live_voz_<prov>），切换服务商不会改动另一家
                 rebuild();
             },
         ));
@@ -486,22 +530,27 @@ pub fn inteligencia() -> Page {
             "doubao" | "volc" | "volcengine" | "seeduplex" => ("Doubao-Seed-Realtime-1.0", "zh_female_vv_uranus_bigtts"),
             _ => ("gemini-2.0-flash-exp", "Puck"),
         };
+        let cod = live_cod(&prov);
+        let chave_modelo = format!("ilha_live_modelo_{cod}");
+        let chave_voz = format!("ilha_live_voz_{cod}");
+        let modelo_mostrado = live_modelo_mostrar(&prov, modelo_def);
+        let voz_mostrada = live_voz_mostrar(&prov, voz_def);
         r.push(button("实时模型", "粘贴名称", move || {
             let t = texto_copiado();
             let t = t.trim();
             if !t.is_empty() && t.chars().count() < 80 && !t.contains([' ', '\r', '\n', '\t', '"']) {
-                set_setting("ilha_live_modelo", t);
+                set_setting(&chave_modelo, t);
             }
             rebuild();
-        }, &setting("ilha_live_modelo", modelo_def)));
+        }, &modelo_mostrado));
         r.push(button("实时音色", "粘贴名称", move || {
             let t = texto_copiado();
             let t = t.trim();
             if !t.is_empty() && t.chars().count() < 80 && !t.contains([' ', '\r', '\n', '\t', '"']) {
-                set_setting("ilha_live_voz", t);
+                set_setting(&chave_voz, t);
             }
             rebuild();
-        }, &setting("ilha_live_voz", voz_def)));
+        }, &voz_mostrada));
         if prov == "qwen" || prov == "dashscope" || prov == "aliyun" || prov == "bailian" {
             r.push(button("百炼业务空间 ID", "粘贴 ID", || {
                 let t = texto_copiado();
@@ -511,15 +560,50 @@ pub fn inteligencia() -> Page {
                 }
                 rebuild();
             }, &setting("ilha_live_workspace", "留空则使用 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 需填业务空间 ID")));
-            r.push(note("Qwen-Omni-Realtime：实时音频 + 画面输入，语音 + 文本流式输出，支持 Function Calling 控制电脑。默认 qwen3.5-omni-flash-realtime 走 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 必须填业务空间 ID。"));
+            r.push(note("Qwen-Omni-Realtime：实时音频输入，语音 + 文字流式输出，支持 Function Calling 控制电脑。默认 qwen3.5-omni-flash-realtime 走 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 必须填业务空间 ID。每个服务商的模型与音色分别保存，可安全切换对比。"));
         } else if prov == "doubao" || prov == "volc" || prov == "volcengine" || prov == "seeduplex" {
-            r.push(note("豆包实时：Doubao-Seed-Realtime-1.0 支持音频 + 屏幕画面（2 FPS）输入、音频 + 文字流式输出、Function Calling，服务端模型 1.3.0.0；想只用语音、减少带宽时把模型改为 1.2.6.1（Seeduplex）。"));
+            r.push(note("豆包实时：Doubao-Seed-Realtime-1.0 支持音频 + 文字流式输出、Function Calling；想只用语音时把模型改为 1.2.6.1（Seeduplex）。若提示 requested resource not granted，说明火山引擎账号还未开通对应语音服务，请到豆包语音控制台开通/授权。"));
         }
         r.push(note("开启总开关后，实时模型同时接管 Siri 与 Jarvis：Jarvis 播放模型音频 + 字幕，Siri 只显示文字（静音）。关闭总开关后，两者语音输入用各自 ASR，Jarvis 用下方独立的 TTS 引擎与音色。"));
-        r.push(button("测试实时会话（10 分钟）", "开始测试", || {
-            let exe = comum::install_dir().join("bin").join("NovaLiveProbe.exe");
-            let _ = std::process::Command::new(exe).arg("--run").arg("600").spawn();
-        }, "打开一个 10 分钟的实时会话：直接说话即可；连按两次 Esc 立即停止电脑操作。"));
+        r.push(button("测试实时连接", "开始测试", || {
+            let exe = comum::install_dir().join("bin").join("NovaShell.exe");
+            let arq = std::env::temp_dir().join(format!("nova-live-teste-{}.txt", std::process::id()));
+            let _ = std::fs::remove_file(&arq);
+            let arq_c = arq.clone();
+            std::thread::spawn(move || {
+                use std::os::windows::process::CommandExt;
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.arg(format!("--teste-live={}", arq_c.to_string_lossy())).creation_flags(0x0800_0000);
+                let texto = match cmd.spawn() {
+                    Ok(mut filho) => {
+                        let inicio = std::time::Instant::now();
+                        loop {
+                            match filho.try_wait() {
+                                Ok(Some(_)) => break,
+                                Ok(None) => {
+                                    if inicio.elapsed().as_secs() > 30 {
+                                        let _ = filho.kill();
+                                        break;
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(150));
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        std::fs::read_to_string(&arq_c).unwrap_or_else(|_| "测试没有返回结果（可能超时或被系统拦截）。".into())
+                    }
+                    Err(e) => format!("无法启动测试：{e}"),
+                };
+                let _ = std::fs::remove_file(&arq_c);
+                crate::na_interface(Box::new(move || {
+                    let t = wz(&texto);
+                    let c = wz("实时连接测试");
+                    unsafe {
+                        MessageBoxW(None, pc(&t), pc(&c), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+                    }
+                }));
+            });
+        }, "用当前服务商、模型与 Key 测试一次实时握手（约 8 秒），结果以弹窗显示，不会打开终端窗口。"));
         p.groups.push(g(r, "实时全双工会话（Realtime · 全双工多模态）", "麦克风和屏幕会持续发送到所选服务商。Key 加密保存在当前 Windows 账户中，不会上传到任何仓库；缺 Key 时会提示并保持原模式。"));
     }
     {
@@ -1052,8 +1136,8 @@ pub fn assistente_voz_rows() -> Vec<Row> {
             ia.push(toggle("朗读回复", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), "关闭实时全双工开关时，Jarvis 的语音输出使用这里的语音引擎、音色、语速与音调。"));
             if setting("ilha_ia_voz", "1") == "1" {
                 // 语音引擎：Windows 本地、Edge Neural（免费）、Gemini/OpenAI/Azure/Fish/ElevenLabs 云端、Piper 本地
-                const MOTORES: [&str; 8] = ["windows", "edge", "gemini", "openai", "piper", "azure", "fish", "eleven"];
-                ia.push(popup("语音引擎", &["Windows 本地语音（免费）", "Edge Neural（自然，免费）", "Gemini（真人感）", "OpenAI（真人感）", "Piper 本地自然语音（免费）", "Azure 微软神经语音", "Fish Audio（真人感）", "ElevenLabs（真人感）"], || {
+                const MOTORES: [&str; 9] = ["windows", "edge", "qwen", "gemini", "openai", "piper", "azure", "fish", "eleven"];
+                ia.push(popup("语音引擎", &["Windows 本地语音（免费）", "Edge Neural（自然，免费）", "Qwen3 TTS（阿里云百炼，自然中文）", "Gemini（真人感）", "OpenAI（真人感）", "Piper 本地自然语音（免费）", "Azure 微软神经语音", "Fish Audio（真人感）", "ElevenLabs（真人感）"], || {
                     let v = setting("ilha_ia_motor", "windows");
                     MOTORES.iter().position(|x| *x == v).unwrap_or(0) as i32
                 }, |i| {
@@ -1061,7 +1145,28 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     rebuild();
                 }));
                 let motor = setting("ilha_ia_motor", "windows");
-                if motor == "edge" {
+                if motor == "qwen" {
+                    const VOZES_QWEN: [(&str, &str); 8] = [
+                        ("Cherry", "Cherry · 温柔自然女声（推荐）"),
+                        ("Serena", "Serena · 亲和女声"),
+                        ("Ethan", "Ethan · 阳光男声"),
+                        ("Chelsie", "Chelsie · 甜美女声"),
+                        ("Tina", "Tina · 清晰女声"),
+                        ("Dylan", "Dylan · 北京男声"),
+                        ("Jada", "Jada · 活力女声"),
+                        ("Sunny", "Sunny · 四川女声"),
+                    ];
+                    ia.push(popup_v("Qwen TTS 音色", VOZES_QWEN.iter().map(|v| v.1.to_string()).collect(), move || {
+                        let n = setting("ilha_ia_voz_qwen", "Cherry");
+                        VOZES_QWEN.iter().position(|v| v.0 == n).unwrap_or(0) as i32
+                    }, |i| set_setting("ilha_ia_voz_qwen", VOZES_QWEN[(i.max(0) as usize).min(VOZES_QWEN.len() - 1)].0)));
+                    let tem = !comum::siri::le_chave_live_de("qwen").trim().is_empty();
+                    ia.push(note(if tem {
+                        "Qwen3 TTS：使用上方「实时全双工会话」里填写的 Qwen（DashScope）Key 与百炼业务空间 ID，国内直连、延迟低、中文自然。按输入字符数计费（很便宜）。"
+                    } else {
+                        "Qwen3 TTS 还没有 Key：请到上方「实时全双工会话」选择 Qwen-Omni-Realtime 并粘贴百炼 API Key（填好业务空间 ID 后效果最佳）。没有 Key 时会自动退回 Windows 本地语音。"
+                    }));
+                } else if motor == "edge" {
                     // as vozes neurais do Edge Read Aloud (grátis, sem chave; precisa de internet)
                     const VOZES_EDGE: [(&str, &str); 10] = [
                         ("zh-CN-YunxiNeural", "云希 · 中文男声，自然（推荐 Jarvis）"),

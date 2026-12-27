@@ -3767,13 +3767,13 @@ fn monta_sistema(nome_ia: &str, pergunta: &str, texto: bool) -> String {
         (
             "the same assistant brain as Jarvis, living in the Dynamic Island of Nova (a macOS-style desktop for Windows), shown now in the Siri panel as text: you have no voice output here",
             "text confirmation",
-            "The user's words come from typing or speech recognition and may have small mistakes: understand the intent.",
+            "The user's words may come from typing or speech recognition and can contain homophone errors or typos (for example 性 instead of 行). Infer the intended meaning from the conversation context and answer what they meant; never ask what a single mistaken character or word means.",
         )
     } else {
         (
             "a voice assistant that lives in the Dynamic Island at the top of the screen of Nova (a macOS-style desktop for Windows)",
             "spoken confirmation",
-            "The user's words come from speech recognition and may have small mistakes: understand the intent.",
+            "The user's words come from speech recognition and can contain homophone errors or typos (for example 性 instead of 行, or 在吗 heard as 再吗). Infer the intended meaning from the conversation context and answer what they meant; never ask what a single mistaken character or word means.",
         )
     };
     let saida = if texto { "Your reply is shown as text in the Siri panel" } else { "Your reply is read aloud" };
@@ -10105,7 +10105,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     step_ia_bars();
                     let a = ia();
                     // a voz acabou: fica mais um pouco para ler e fecha
-                    if a.fase == IaFase::Resposta && !a.fim_marcado && !crate::voz::falando() {
+                    if a.fase == IaFase::Resposta && !a.fim_marcado && !a.live && !crate::voz::falando() {
                         a.fim_marcado = true;
                         if px().liga && LIGA_FIM.swap(false, Ordering::SeqCst) {
                             px_liga_encerra(); // pediram para encerrar: a ligação acaba depois da despedida
@@ -10113,7 +10113,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             px_liga_proxima(350); // a ligação: acabou de falar, volta a ouvir
                         } else if CONTINUO.load(Ordering::SeqCst) {
                             SetTimer(h, TM_CONT, 450, None); // a conversa contínua: volta a ouvir
-                        } else if a.texto_modo && texto_continuar() {
+                        } else if a.texto_modo && !a.live && texto_continuar() {
                             // conversa por texto: o campo de escrever já voltou para a próxima frase
                         } else {
                             SetTimer(h, TM_IAFIM, 2600, None);
@@ -10141,7 +10141,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     } else if ia().fase == IaFase::Resposta && CONTINUO.load(Ordering::SeqCst) {
                         cont_ouvir(); // sem voz, depois do tempo de ler
                     } else if ia().fase == IaFase::Resposta {
-                        if ia().texto_modo && texto_continuar() {
+                        if ia().texto_modo && !ia().live && texto_continuar() {
                             // a resposta por texto acabou (sem voz): o campo já voltou sozinho
                         } else if st.hover_in {
                             // o ponteiro em cima segura a resposta à vista, mas não para sempre: depois de 30 s fecha

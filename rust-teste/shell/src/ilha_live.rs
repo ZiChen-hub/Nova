@@ -512,7 +512,7 @@ fn permissoes_texto() -> String {
 pub fn modelo_padrao(prov: &str) -> &'static str {
     match prov.trim().to_lowercase().as_str() {
         "qwen" | "dashscope" | "aliyun" | "bailian" => "qwen3.5-omni-flash-realtime",
-        "doubao" | "volc" | "volcengine" | "seeduplex" => "1.2.6.1",
+        "doubao" | "volc" | "volcengine" | "seeduplex" => "Doubao-Seed-Realtime-1.0",
         _ => "gemini-2.0-flash-exp",
     }
 }
@@ -521,6 +521,49 @@ pub fn voz_padrao(prov: &str) -> &'static str {
         "qwen" | "dashscope" | "aliyun" | "bailian" => "Tina",
         "doubao" | "volc" | "volcengine" | "seeduplex" => "zh_female_vv_uranus_bigtts",
         _ => "Puck",
+    }
+}
+/// código canônico do provedor para as chaves de ajuste por provedor (qwen/doubao/gemini/openai)
+pub fn cod_provedor(prov: &str) -> &'static str {
+    match prov.trim().to_lowercase().as_str() {
+        "qwen" | "dashscope" | "aliyun" | "bailian" | "qwen-omni" => "qwen",
+        "doubao" | "volc" | "volcengine" | "seeduplex" | "seed-realtime" => "doubao",
+        "openai" | "1" => "openai",
+        _ => "gemini",
+    }
+}
+/// o valor salvo do provedor (ilha_live_modelo_<prov>); se ainda não existe, aceita o ajuste antigo global só quando
+/// ele realmente pertence a este provedor (evita herdar o modelo de outro provedor ao trocar de serviço)
+pub fn live_valor(prov: &str, base: &str, padrao: &str, combina: fn(&str, &str) -> bool) -> String {
+    let cod = cod_provedor(prov);
+    let v = crate::shell::setting(&format!("{base}_{cod}"), "");
+    if !v.trim().is_empty() {
+        return v;
+    }
+    let antigo = crate::shell::setting(base, "");
+    if !antigo.trim().is_empty() && combina(cod, &antigo) {
+        return antigo;
+    }
+    padrao.to_string()
+}
+pub fn modelo_combina(cod: &str, m: &str) -> bool {
+    let l = m.to_lowercase();
+    match cod {
+        "qwen" => l.contains("qwen") || l.contains("omni"),
+        "doubao" => l.contains("doubao") || l.contains("seed") || l.starts_with("1.") || l.starts_with("2."),
+        "gemini" => l.contains("gemini"),
+        "openai" => l.contains("gpt") || l.contains("realtime"),
+        _ => false,
+    }
+}
+pub fn voz_combina(cod: &str, v: &str) -> bool {
+    let l = v.to_lowercase();
+    match cod {
+        "qwen" => ["tina", "cherry", "jennifer", "ethan", "dylan", "jiajia", "nofish", "aisha", "serena"].iter().any(|x| l.contains(x)),
+        "doubao" => l.contains("zh_female") || l.contains("zh_male") || l.contains("uranus") || l.contains("bigtts") || l.contains("saturn") || l.contains("vivi") || l.contains("xiaohe"),
+        "gemini" => !l.contains("neural") && !l.starts_with("zh") && !l.contains("zh_"),
+        "openai" => ["marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse", "nova", "onyx", "fable"].contains(&l.as_str()),
+        _ => true,
     }
 }
 
@@ -532,10 +575,8 @@ fn config(alvo: Alvo) -> Result<Config, String> {
     if chave.trim().is_empty() {
         return Err(format!("实时模式缺少 {} 的 API Key（系统设置 > Siri 与 Jarvis > 实时全双工会话 里粘贴）", provedor.codigo()));
     }
-    let m = crate::shell::setting("ilha_live_modelo", "");
-    let modelo = if m.trim().is_empty() { modelo_padrao(&prov_txt).to_string() } else { m };
-    let v = crate::shell::setting("ilha_live_voz", "");
-    let voz = if v.trim().is_empty() { voz_padrao(&prov_txt).to_string() } else { v };
+    let modelo = live_valor(&prov_txt, "ilha_live_modelo", modelo_padrao(&prov_txt), modelo_combina);
+    let voz = live_valor(&prov_txt, "ilha_live_voz", voz_padrao(&prov_txt), voz_combina);
     let workspace = crate::shell::setting("ilha_live_workspace", "");
     // a tela vai a 1 quadro por segundo por padrão: no modo ao vivo o modelo também recebe o áudio contínuo
     let fps = crate::shell::setting("ilha_live_fps", "1").parse::<u32>().unwrap_or(1).clamp(1, 4);

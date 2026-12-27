@@ -528,6 +528,7 @@ fn wo_toca_taxa(pcm: &[u8], gen: i32, taxa: u32) -> bool {
 include!("voz_azure.rs");
 include!("voz_ouvir.rs");
 include!("voz_fish_eleven.rs");
+include!("voz_qwen.rs");
 include!("voz_edge.rs");
 /// o volume da voz do assistente (Ajustes da Ilha, ilha_ia_volume 0..100)
 pub fn volume_voz() -> f32 {
@@ -800,6 +801,9 @@ fn espera_do_429(corpo: &str) -> Option<u64> {
 fn fala_nuvem(texto: &str, motor: &str, nome_voz: &str, gen: i32) -> bool {
     if motor == "edge" {
         return fala_edge(texto, nome_voz, gen);
+    }
+    if motor == "qwen" {
+        return fala_qwen(texto, nome_voz, gen);
     }
     if motor == "azure" {
         return fala_azure(texto, nome_voz, gen);
@@ -1372,13 +1376,13 @@ fn reservas_de(motor: &str) -> (bool, Vec<(String, String)>) {
     // as outras naturais (01/12/2026: com a OpenAI sem chave, a pessoa ouvia a do Windows e achava que a troca não pegava)
     // (01/12/2026: "sem voz local, elas são péssimas") com uma voz da nuvem escolhida, a reserva é só a outra da nuvem; sem
     // nenhuma falar, a resposta fica em texto (a próxima tenta de novo). O Piper e a voz do Windows só quando escolhidos
-    let nuvem = matches!(motor, "gemini" | "openai" | "azure" | "fish" | "eleven");
+    let nuvem = matches!(motor, "gemini" | "openai" | "azure" | "fish" | "eleven" | "qwen");
     let alternativas: Vec<(String, String)> = if motor == "windows" {
         Vec::new()
     } else {
         // com voz da nuvem, as outras da nuvem primeiro e o Piper local por último: chave sem cota ou serviço fora do
         // ar não pode deixar o Jarvis mudo (antes a resposta ficava só em texto até o reinício)
-        ["eleven", "fish", "azure", "gemini", "openai", "piper"].iter().filter(|m| **m != motor).map(|m| (m.to_string(), shell::setting(&format!("ilha_ia_voz_{m}"), ""))).collect()
+        ["qwen", "eleven", "fish", "azure", "gemini", "openai", "piper"].iter().filter(|m| **m != motor).map(|m| (m.to_string(), shell::setting(&format!("ilha_ia_voz_{m}"), ""))).collect()
     };
     (nuvem, alternativas)
 }

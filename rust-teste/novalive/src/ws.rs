@@ -2,13 +2,17 @@
 //! e le mensagens com limite de tempo, para o laco do modo em tempo real nunca ficar preso.
 
 use std::ffi::c_void;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use comum::windows::core::PCWSTR;
 use comum::windows::Win32::Networking::WinHttp::*;
 
 pub struct Ws {
     sock: *mut c_void,
+    /// thread própria de recepção: WinHttpWebSocketReceive bloqueia sem prazo; ela manda cada mensagem inteira por aqui
+    rx: Mutex<Receiver<Result<(Vec<u8>, bool), String>>>,
 }
 
 // o ponteiro do WinHTTP e usado por uma thread so (a da sessao)
@@ -79,6 +83,31 @@ impl Ws {
             let mut status = 0u32;
             let mut sz = 4u32;
             let _ = WinHttpQueryHeaders(pedido, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut _ as *mut c_void), &mut sz, std::ptr::null_mut());
+            if status != 0 && status != 101 {
+                // lê o corpo do erro (ex.: "requested resource not granted", "invalid api key") para mostrar o motivo real
+                let mut corpo: Vec<u8> = Vec::new();
+                loop {
+                    let mut disp = 0u32;
+                    if WinHttpQueryDataAvailable(pedido, &mut disp).is_err() || disp == 0 || corpo.len() > 2048 {
+                        break;
+                    }
+                    let mut b = vec![0u8; disp.min(2048) as usize];
+                    let mut lido = 0u32;
+                    if WinHttpReadData(pedido, b.as_mut_ptr() as *mut c_void, b.len() as u32, &mut lido).is_err() || lido == 0 {
+                        break;
+                    }
+                    corpo.extend_from_slice(&b[..lido as usize]);
+                }
+                let _ = WinHttpCloseHandle(pedido);
+                let _ = WinHttpCloseHandle(conexao);
+                let _ = WinHttpCloseHandle(sessao);
+                let detalhe = String::from_utf8_lossy(&corpo).trim().to_string();
+                return Err(if detalhe.is_empty() {
+                    format!("the WebSocket upgrade was refused (HTTP {status}; check endpoint and API key)")
+                } else {
+                    format!("HTTP {status}: {}", detalhe.chars().take(300).collect::<String>())
+                });
+            }
             let sock = WinHttpWebSocketCompleteUpgrade(pedido, 0);
             let _ = WinHttpCloseHandle(pedido);
             let _ = WinHttpCloseHandle(conexao);
@@ -86,10 +115,49 @@ impl Ws {
             if sock.is_null() {
                 return Err(format!("the WebSocket upgrade was refused (HTTP {status}; check endpoint and API key)"));
             }
-            // 118 = WINHTTP_OPTION_WEB_SOCKET_RECEIVE_TIMEOUT: sem isso o receber trava para sempre
-            let ms: u32 = 60;
-            let _ = WinHttpSetOption(Some(sock as *const c_void), 118, Some(&ms.to_le_bytes()));
-            Ok(Ws { sock })
+            // leitura bloqueante em fio proprio: o laço da sessão nunca fica preso e continua mandando áudio/texto
+            let (tx, rx) = channel::<Result<(Vec<u8>, bool), String>>();
+            let p = sock as usize;
+            std::thread::spawn(move || unsafe {
+                let sock = p as *const c_void;
+                let mut total: Vec<u8> = Vec::new();
+                let mut binario = false;
+                loop {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let mut lido: u32 = 0;
+                    let mut tipo = WINHTTP_WEB_SOCKET_BUFFER_TYPE(0);
+                    let r = WinHttpWebSocketReceive(sock, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut lido, &mut tipo);
+                    if r != 0 {
+                        let _ = tx.send(Err(format!("WebSocket receive failed ({r})")));
+                        break;
+                    }
+                    buf.truncate(lido as usize);
+                    if tipo == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE {
+                        total.extend_from_slice(&buf);
+                        if tx.send(Ok((std::mem::take(&mut total), false))).is_err() {
+                            break;
+                        }
+                    } else if tipo == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE {
+                        total.extend_from_slice(&buf);
+                    } else if tipo == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE {
+                        total.extend_from_slice(&buf);
+                        if tx.send(Ok((std::mem::take(&mut total), true))).is_err() {
+                            break;
+                        }
+                    } else if tipo == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE {
+                        total.extend_from_slice(&buf);
+                        binario = true;
+                    } else if tipo == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE {
+                        let _ = tx.send(Err("the server closed the session".into()));
+                        break;
+                    } else {
+                        if tx.send(Ok((std::mem::take(&mut total), binario))).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+            Ok(Ws { sock, rx: Mutex::new(rx) })
         }
     }
 
@@ -106,55 +174,11 @@ impl Ws {
 
     /// le uma mensagem inteira ate `limite`; devolve Err("timeout") quando nao chegou nada
     pub fn receber_com_limite(&self, limite: Duration) -> Result<(Vec<u8>, bool), String> {
-        let fim = Instant::now() + limite;
-        let mut total: Vec<u8> = Vec::new();
-        let mut binario = false;
-        loop {
-            if Instant::now() > fim {
-                return Err("timeout".into());
-            }
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut lido: u32 = 0;
-            let mut tipo = WINHTTP_WEB_SOCKET_BUFFER_TYPE(0);
-            let r = unsafe {
-                WinHttpWebSocketReceive(
-                    self.sock,
-                    buf.as_mut_ptr() as *mut c_void,
-                    buf.len() as u32,
-                    &mut lido,
-                    &mut tipo,
-                )
-            };
-            if r != 0 {
-                // 12002 = ERROR_WINHTTP_TIMEOUT; qualquer outro erro encerra
-                if r == 12002 {
-                    return Err("timeout".into());
-                }
-                return Err(format!("WebSocket receive failed ({r})"));
-            }
-            buf.truncate(lido as usize);
-            if tipo == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE {
-                total.extend_from_slice(&buf);
-                return Ok((total, false));
-            }
-            if tipo == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE {
-                total.extend_from_slice(&buf);
-                continue;
-            }
-            if tipo == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE {
-                total.extend_from_slice(&buf);
-                return Ok((total, true));
-            }
-            if tipo == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE {
-                total.extend_from_slice(&buf);
-                binario = true;
-                continue;
-            }
-            if tipo == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE {
-                return Err("the server closed the session".into());
-            }
-            let _ = binario;
-            return Ok((total, binario));
+        let rx = self.rx.lock().map_err(|_| "receive channel poisoned".to_string())?;
+        match rx.recv_timeout(limite) {
+            Ok(r) => r,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("timeout".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("the server closed the session".into()),
         }
     }
 
