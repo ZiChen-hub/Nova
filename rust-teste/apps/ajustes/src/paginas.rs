@@ -177,7 +177,7 @@ pub fn hero(glyph: u16, color: u32, title: &str, txt: &str) -> Row {
     let id = match title {
         "Wi\u{2011}Fi" => "wifi",
         "Bluetooth" => "bluetooth",
-        "Siri" | "Assistente e Fala" => "inteligencia",
+        "Siri 与 Jarvis" | "Siri" | "Assistente e Fala" => "sirijarvis",
         "Windows Hello e Senha" => "senha",
         "Foco" => "foco",
         "Tempo de Uso" => "tempo",

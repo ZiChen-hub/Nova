@@ -118,12 +118,19 @@ pub fn le_chave(prov: usize) -> String {
         s
     }
 }
-/// a chave como aparece nos Ajustes: só os 4 últimos caracteres/// a chave do modo em tempo real (Gemini Live / OpenAI Realtime): arquivo próprio, mesma cifra do DPAPI
+/// a chave como aparece nos Ajustes: só os 4 últimos caracteres
 pub fn arquivo_chave_live() -> std::path::PathBuf {
     data_path(&"live-chave.bin".to_string())
 }
-pub fn grava_chave_live(chave: &str) -> bool {
-    let f = arquivo_chave_live();
+/// chave do modo em tempo real por provedor: "gemini" usa o arquivo antigo (compatível); os demais têm o seu
+pub fn arquivo_chave_live_de(prov: &str) -> std::path::PathBuf {
+    match prov.trim().to_lowercase().as_str() {
+        "" | "gemini" => arquivo_chave_live(),
+        p => data_path(&format!("live-chave-{p}.bin")),
+    }
+}
+pub fn grava_chave_live_de(prov: &str, chave: &str) -> bool {
+    let f = arquivo_chave_live_de(prov);
     if chave.is_empty() {
         let _ = std::fs::remove_file(&f);
         return true;
@@ -141,8 +148,8 @@ pub fn grava_chave_live(chave: &str) -> bool {
         ok
     }
 }
-pub fn le_chave_live() -> String {
-    let Ok(b) = std::fs::read(arquivo_chave_live()) else { return String::new() };
+pub fn le_chave_live_de(prov: &str) -> String {
+    let Ok(b) = std::fs::read(arquivo_chave_live_de(prov)) else { return String::new() };
     if b.is_empty() || b.len() >= 65536 {
         return String::new();
     }
@@ -157,6 +164,12 @@ pub fn le_chave_live() -> String {
         let _ = LocalFree(HLOCAL(out.pbData as *mut c_void));
         s
     }
+}
+pub fn grava_chave_live(chave: &str) -> bool {
+    grava_chave_live_de("gemini", chave)
+}
+pub fn le_chave_live() -> String {
+    le_chave_live_de("gemini")
 }
 /// a chave como aparece nos Ajustes: só os 4 últimos caracteres
 pub fn chave_mascarada(k: &str) -> String {
@@ -309,6 +322,111 @@ pub fn http(pv: &Provedor, metodo: &str, caminho: &str, cabecalhos: &str, corpo:
                     break;
                 }
                 bytes.extend_from_slice(&b[..lido as usize]);
+            }
+            r.corpo = String::from_utf8_lossy(&bytes).to_string();
+        } else {
+            r.falha = GetLastError().0.max(1);
+        }
+        for h in [q, c, s] {
+            if !h.is_null() {
+                let _ = WinHttpCloseHandle(h);
+            }
+        }
+    }
+    r
+}
+/// decodifica UTF-8 em pedaços: guarda o que ficou incompleto no fim para o próximo pedaço (um caractere chinês pode
+/// ser cortado entre duas leituras); no fim, o que sobrou vira perda com U+FFFD
+fn utf8_em_pedacos(pend: &mut Vec<u8>, fim: bool) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pend) {
+            Ok(s) => {
+                out.push_str(s);
+                pend.clear();
+                break;
+            }
+            Err(e) => {
+                let v = e.valid_up_to();
+                if v > 0 {
+                    out.push_str(std::str::from_utf8(&pend[..v]).unwrap_or(""));
+                    pend.drain(..v);
+                }
+                match e.error_len() {
+                    Some(n) => {
+                        out.push('\u{FFFD}');
+                        pend.drain(..n);
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    if fim && !pend.is_empty() {
+        out.push_str(&String::from_utf8_lossy(pend));
+        pend.clear();
+    }
+    out
+}
+/// como `http`, mas entrega cada pedaço da resposta assim que chega (SSE / streaming de texto).
+/// `on_chunk` recebe os bytes decodificados e devolve false para interromper. O corpo inteiro também é devolvido em `corpo`.
+pub fn http_sse(pv: &Provedor, metodo: &str, caminho: &str, cabecalhos: &str, corpo: &[u8], on_chunk: &mut dyn FnMut(&str) -> bool, espera_ms: i32) -> Resposta {
+    let mut r = Resposta::default();
+    unsafe {
+        let s = WinHttpOpen(w!("Nova-Siri/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        if !s.is_null() && !pv.host.eq_ignore_ascii_case("localhost") && pv.host != "127.0.0.1" {
+            if let Some(px) = proxy_da_rede() {
+                let (pz, bz) = (wz(&proxy_limpo(&px)), wz("localhost;127.0.0.1"));
+                let info = WINHTTP_PROXY_INFO {
+                    dwAccessType: WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                    lpszProxy: PWSTR(pz.as_ptr() as *mut u16),
+                    lpszProxyBypass: PWSTR(bz.as_ptr() as *mut u16),
+                };
+                let bytes = std::slice::from_raw_parts(&info as *const _ as *const u8, std::mem::size_of::<WINHTTP_PROXY_INFO>());
+                let _ = WinHttpSetOption(Some(s as *const c_void), WINHTTP_OPTION_PROXY, Some(bytes));
+            }
+        }
+        let hz = wz(pv.host);
+        let c = if s.is_null() { std::ptr::null_mut() } else { WinHttpConnect(s, pc(&hz), pv.porta, 0) };
+        let (mz, cz) = (wz(metodo), wz(caminho));
+        let q = if c.is_null() {
+            std::ptr::null_mut()
+        } else {
+            WinHttpOpenRequest(c, pc(&mz), pc(&cz), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), if pv.porta == 443 { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) })
+        };
+        if !s.is_null() {
+            let _ = WinHttpSetTimeouts(s, 10000, 10000, 20000, espera_ms);
+        }
+        let cab: Vec<u16> = cabecalhos.encode_utf16().collect();
+        let ok = !q.is_null()
+            && WinHttpSendRequest(q, if cab.is_empty() { None } else { Some(&cab) }, if corpo.is_empty() { None } else { Some(corpo.as_ptr() as *const c_void) }, corpo.len() as u32, corpo.len() as u32, 0).is_ok()
+            && WinHttpReceiveResponse(q, std::ptr::null_mut()).is_ok();
+        if ok {
+            let mut sz = 4u32;
+            let _ = WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut r.status as *mut _ as *mut c_void), &mut sz, std::ptr::null_mut());
+            let mut bytes = Vec::new();
+            let mut pend: Vec<u8> = Vec::new();
+            let mut seguir = true;
+            while seguir {
+                let mut n = 0u32;
+                if WinHttpQueryDataAvailable(q, &mut n).is_err() || n == 0 || bytes.len() >= 8 << 20 {
+                    break;
+                }
+                let mut b = vec![0u8; n as usize];
+                let mut lido = 0u32;
+                if WinHttpReadData(q, b.as_mut_ptr() as *mut c_void, n, &mut lido).is_err() || lido == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&b[..lido as usize]);
+                pend.extend_from_slice(&b[..lido as usize]);
+                let texto = utf8_em_pedacos(&mut pend, false);
+                if !texto.is_empty() && !on_chunk(&texto) {
+                    seguir = false;
+                }
+            }
+            let resto = utf8_em_pedacos(&mut pend, true);
+            if seguir && !resto.is_empty() {
+                let _ = on_chunk(&resto);
             }
             r.corpo = String::from_utf8_lossy(&bytes).to_string();
         } else {

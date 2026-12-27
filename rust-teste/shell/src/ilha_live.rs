@@ -301,17 +301,38 @@ pub fn sistema() -> String {
     t
 }
 
-fn config() -> Result<Config, String> {
-    let chave = comum::siri::le_chave_live();
-    if chave.trim().is_empty() {
-        return Err("falta a chave do modo em tempo real (Ajustes > Apple Intelligence e Siri > Tempo real)".into());
+/// o modelo padrão de cada provedor do modo ao vivo (usado quando o ajuste está vazio ou ainda é o de outro)
+pub fn modelo_padrao(prov: &str) -> &'static str {
+    match prov.trim().to_lowercase().as_str() {
+        "qwen" | "dashscope" | "aliyun" | "bailian" => "qwen3.5-omni-flash-realtime",
+        "doubao" | "volc" | "volcengine" | "seeduplex" => "1.2.6.1",
+        _ => "gemini-2.0-flash-exp",
     }
-    let provedor = Provedor::de_codigo(&crate::shell::setting("ilha_live_provedor", "gemini"));
-    let modelo = crate::shell::setting("ilha_live_modelo", "gemini-2.0-flash-exp");
-    let voz = crate::shell::setting("ilha_live_voz", "Puck");
+}
+pub fn voz_padrao(prov: &str) -> &'static str {
+    match prov.trim().to_lowercase().as_str() {
+        "qwen" | "dashscope" | "aliyun" | "bailian" => "Tina",
+        "doubao" | "volc" | "volcengine" | "seeduplex" => "zh_female_vv_uranus_bigtts",
+        _ => "Puck",
+    }
+}
+
+fn config() -> Result<Config, String> {
+    let prov_txt = crate::shell::setting("ilha_live_provedor", "gemini");
+    let provedor = Provedor::de_codigo(&prov_txt);
+    // cada provedor tem a sua própria chave (o Gemini usa o arquivo antigo live-chave.bin)
+    let chave = comum::siri::le_chave_live_de(&prov_txt);
+    if chave.trim().is_empty() {
+        return Err(format!("falta a chave do modo em tempo real do {} (Ajustes do Sistema > Siri 与 Jarvis > Tempo real)", provedor.codigo()));
+    }
+    let m = crate::shell::setting("ilha_live_modelo", "");
+    let modelo = if m.trim().is_empty() { modelo_padrao(&prov_txt).to_string() } else { m };
+    let v = crate::shell::setting("ilha_live_voz", "");
+    let voz = if v.trim().is_empty() { voz_padrao(&prov_txt).to_string() } else { v };
+    let workspace = crate::shell::setting("ilha_live_workspace", "");
     // a tela vai a 1 quadro por segundo por padrão: no modo ao vivo o modelo também recebe o áudio contínuo
     let fps = crate::shell::setting("ilha_live_fps", "1").parse::<u32>().unwrap_or(1).clamp(1, 4);
-    Ok(Config { provedor, chave, modelo, fps, sistema: sistema(), voz })
+    Ok(Config { provedor, chave, modelo, fps, sistema: sistema(), voz, workspace })
 }
 
 /// abre a sessão ao vivo (fora da thread da interface: o handshake leva alguns segundos)
@@ -405,14 +426,16 @@ pub fn alternar() {
 pub fn teste(saida: &str) -> i32 {
     crate::shell::load_settings();
     let (arquivo, quer_audio) = saida.split_once('|').map(|(a, b)| (a, b == "audio")).unwrap_or((saida, false));
-    let chave = comum::siri::le_chave_live();
+    let prov_txt = crate::shell::setting("ilha_live_provedor", "gemini");
+    let chave = comum::siri::le_chave_live_de(&prov_txt);
     let mut t = format!(
-        "ligado={} provedor={} modelo={} voz={} fps={} chave={}\n",
+        "ligado={} provedor={} modelo={} voz={} fps={} workspace={} chave={}\n",
         ligado(),
-        crate::shell::setting("ilha_live_provedor", "gemini"),
-        crate::shell::setting("ilha_live_modelo", "gemini-2.0-flash-exp"),
-        crate::shell::setting("ilha_live_voz", "Puck"),
+        prov_txt,
+        crate::shell::setting("ilha_live_modelo", modelo_padrao(&prov_txt)),
+        crate::shell::setting("ilha_live_voz", voz_padrao(&prov_txt)),
         crate::shell::setting("ilha_live_fps", "1"),
+        crate::shell::setting("ilha_live_workspace", ""),
         if chave.trim().is_empty() { "ausente" } else { "presente" }
     );
     t += &format!("sistema tem {} letras\n", sistema().chars().count());

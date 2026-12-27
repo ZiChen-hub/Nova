@@ -959,6 +959,7 @@ version = "0.1.0"
 dependencies = [
  "nova-comum",
  "nova-drive",
+ "nova-live",
  "serde_json",
  "webview2-com",
  "windows-core",

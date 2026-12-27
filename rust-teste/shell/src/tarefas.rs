@@ -1,0 +1,250 @@
+//! Tarefas em segundo plano ("o Jarvis que se divide"): pedidos longos ou complexos (um resumo de livro inteiro, um
+//! relatório, um PDF, uma página interativa) não podem prender a conversa nem estourar o tempo de uma resposta.
+//!
+//! Fluxo:
+//! - `deve_background(q)` reconhece o pedido (palavras como "em segundo plano / termine e me avise", ou um pedido longo
+//!   com cara de entregável: resumo, documento, PDF, HTML, código, revisão, relatório...);
+//! - `inicia(q, origem)` responde na hora, cria `%LOCALAPPDATA%\Nova\tarefas\<id>\` e roda numa thread:
+//!   - delegando ao Codex CLI ou ao Claude Code CLI quando existem e o pedido é de produção longa (documento/código);
+//!   - ou ao agente interno (Nova Drive + PowerShell) usando o mesmo serviço de IA configurado;
+//!   - ao terminar, chama `ilha::tarefa_concluida` (aviso na Ilha, voz para o Jarvis, resumo e pasta de saída).
+//! O estado fica em arquivos (`status.txt`, `resultado.txt`), então não some com um reinício.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use comum::*;
+use crate::log;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn base() -> PathBuf {
+    let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("tarefas");
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+fn agora() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// o pedido é para fazer em segundo plano? (pelo tamanho e/ou pelas palavras do usuário)
+pub fn deve_background(q: &str) -> bool {
+    let t = q.trim();
+    if t.chars().count() < 16 {
+        return false;
+    }
+    let l = t.to_lowercase();
+    // pedido explícito de segundo plano / aviso ao terminar
+    if ["后台", "背景", "分身在", "分身去", "完成后通知我", "做完通知我", "弄完通知我", "完成后告诉我", "in background", "em segundo plano"].iter().any(|w| l.contains(w)) {
+        return true;
+    }
+    if t.chars().count() < 70 {
+        return false;
+    }
+    // pedido longo com cara de produção de conteúdo/arquivo/software
+    let kws = [
+        "总结", "整理", "生成", "编写", "撰写", "写一份", "写一篇", "写个", "文档", "报告", "PDF", "pdf", "HTML", "html", "网页", "复习", "试卷", "测试卷", "习题", "笔记", "教案",
+        "课件", "PPT", "幻灯片", "代码", "程序", "项目", "脚本", "方案", "计划书", "论文", "翻译整", "全书", "整本书", "重点", "大纲", "思维导图",
+    ];
+    kws.iter().any(|k| t.contains(k))
+}
+
+/// começa uma tarefa em segundo plano; devolve a resposta imediata para a conversa.
+/// `origem`: "jarvis" (avisa falando), "siri" (só texto) ou "remoto"
+pub fn inicia(q: String, origem: &str) -> String {
+    let id = SEQ.fetch_add(1, Ordering::SeqCst);
+    let carimbo = agora() % 100000;
+    let pasta = base().join(format!("t-{carimbo}-{id}"));
+    let _ = std::fs::create_dir_all(&pasta);
+    let _ = std::fs::write(pasta.join("pedido.txt"), &q);
+    let _ = std::fs::write(pasta.join("status.txt"), "working");
+    let titulo: String = q.chars().take(38).collect::<String>().replace(['\r', '\n'], " ");
+    log!("tarefas: #{} iniciada ({} letras): {}", carimbo, q.chars().count(), titulo);
+    let origem = origem.to_string();
+    let pasta2 = pasta.clone();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = comum::windows::Win32::System::Com::CoInitializeEx(None, comum::windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let (motor, saida) = executa(&q, &pasta2, &origem);
+        let resumo: String = saida.chars().rev().take(220).collect::<Vec<_>>().into_iter().rev().collect::<String>().replace(['\r', '\n'], " ");
+        let _ = std::fs::write(pasta2.join("status.txt"), "done");
+        let _ = std::fs::write(pasta2.join("resultado.txt"), &saida);
+        log!("tarefas: #{} concluída via {motor} ({} letras): {}", carimbo, saida.chars().count(), resumo.chars().take(120).collect::<String>());
+        let arquivos = lista_arquivos(&pasta2);
+        let dir = pasta2.to_string_lossy().to_string();
+        let resumo2 = resumo.clone();
+        let origem2 = origem.clone();
+        let titulo2 = titulo.clone();
+        crate::shell::na_interface(Box::new(move || {
+            crate::ilha::tarefa_concluida(&titulo2, &resumo2, &dir, &arquivos, &origem2);
+        }));
+    });
+    format!("收到。这个任务比较复杂，我已经把它转到后台去做了（任务 #{carimbo}）。你可以先做别的事，完成后我会通知你；结果会放在任务文件夹里。")
+}
+
+fn executa(q: &str, pasta: &Path, origem: &str) -> (String, String) {
+    let l = q.to_lowercase();
+    // pedido de produção longa (documento, código, página, PDF...): prefere um CLI de agente local, que pode trabalhar
+    // dezenas de minutos e escrever arquivos grandes
+    let longo = q.chars().count() >= 120
+        && ["总结", "整理", "生成", "编写", "文档", "报告", "pdf", "html", "网页", "复习", "试卷", "代码", "项目", "ppt", "幻灯片", "全书", "整本书", "论文", "笔记"]
+            .iter()
+            .any(|k| l.contains(k));
+    if longo {
+        if let Some(saida) = roda_codex(q, pasta) {
+            return ("Codex".into(), saida);
+        }
+        if let Some(saida) = roda_claude(q, pasta) {
+            return ("Claude Code".into(), saida);
+        }
+    }
+    // agente interno (mesmo cérebro configurado, com ferramentas do PC)
+    let sistema = format!(
+        "You are the background worker of Nova's assistant, running a long task for the user on their Windows PC. Work steadily and finish the job by yourself; do not ask the user questions. The working folder for this task is {} — put every deliverable file (PDF, HTML, Markdown, code, images) inside it, creating files with run_powershell (for example a PowerShell or Python script that writes the file). If the task asks for a document or an interactive page, really produce the file(s), not just an explanation. When finished, reply with a short summary in the user's language: what you created (file names) and the key points. Never type passwords; before anything truly destructive ask instead of doing it.",
+        pasta.display()
+    );
+    let (r, erro) = crate::siri::tarefa_ia(&sistema, q);
+    if erro && r.is_empty() {
+        return ("agente interno".into(), "A tarefa não conseguiu terminar: o serviço de IA respondeu vazio. Tente dividir o pedido em partes ou configurar um CLI (Codex/Claude Code) nos Ajustes.".into());
+    }
+    let _ = origem;
+    ("agente interno".into(), r)
+}
+
+fn lista_arquivos(pasta: &Path) -> String {
+    let mut v: Vec<String> = std::fs::read_dir(pasta)
+        .ok()
+        .map(|it| {
+            it.flatten()
+                .filter(|e| e.path().is_file())
+                .filter(|e| !matches!(e.file_name().to_string_lossy().as_ref(), "pedido.txt" | "status.txt" | "resultado.txt"))
+                .map(|e| format!("{} ({} KB)", e.file_name().to_string_lossy(), e.metadata().map(|m| m.len() / 1024).unwrap_or(0)))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v.truncate(8);
+    v.join(", ")
+}
+
+/// acha o Codex CLI (o mesmo `acha_codex` do resto do app)
+fn acha(exe: &str) -> Option<String> {
+    if exe == "codex" {
+        return crate::siri::acha_codex();
+    }
+    let out = std::process::Command::new("cmd").args(["/C", &format!("where {exe}")]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.lines().next().map(|x| x.trim().to_string()).filter(|x| !x.is_empty())
+}
+
+fn prompt_cli(q: &str, pasta: &Path) -> String {
+    format!(
+        "{q}\n\n---\nYou are working as a background task for the user on their Windows PC. Your current working directory is {}. Create every deliverable as real files inside this directory (e.g. a PDF, an HTML file, Markdown). If the request is about studying, make the document detailed, well structured and truly useful (with diagrams if you can render them, examples and practice questions with answers). Work for as long as needed to finish; do not ask questions. When you are done, write a short final message in Chinese summarizing what you produced and the file names.",
+        pasta.display()
+    )
+}
+
+fn roda_cli(cmdline: &str, prompt: &str, pasta: &Path, timeout_s: u64) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    log!("tarefas: rodando CLI em {}: {}", pasta.display(), cmdline.chars().take(120).collect::<String>());
+    let mut ch = std::process::Command::new("cmd")
+        .args(["/C", cmdline])
+        .current_dir(pasta)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    if let Some(mut e) = ch.stdin.take() {
+        let _ = e.write_all(prompt.as_bytes());
+        let _ = e.flush();
+    }
+    // lê as duas saídas em paralelo para não travar o pipe
+    let (mut so, mut se) = (ch.stdout.take()?, ch.stderr.take()?);
+    let t_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let fim = std::time::Instant::now() + std::time::Duration::from_secs(timeout_s);
+    let mut ok = false;
+    loop {
+        match ch.try_wait() {
+            Ok(Some(st)) => {
+                ok = st.success();
+                break;
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        if std::time::Instant::now() >= fim {
+            log!("tarefas: CLI passou do tempo ({timeout_s} s); encerrando");
+            let _ = ch.kill();
+            let _ = ch.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let out = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).to_string();
+    let err = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).to_string();
+    // o Codex grava a última mensagem em ultima.txt
+    let mut r = if let Ok(u) = std::fs::read_to_string(pasta.join("ultima.txt")) {
+        if !u.trim().is_empty() { u } else { out.clone() }
+    } else {
+        out.clone()
+    };
+    if r.trim().is_empty() {
+        r = err.clone();
+    }
+    if !ok && lista_arquivos(pasta).is_empty() && r.trim().is_empty() {
+        log!("tarefas: CLI não respondeu nem produziu arquivos");
+        let _ = std::fs::write(pasta.join("cli-falhou.log"), format!("cmd: {cmdline}\nstdout:\n{out}\nstderr:\n{err}"));
+        return None;
+    }
+    if r.trim().is_empty() && !ok {
+        log!("tarefas: CLI terminou sem mensagem final, mas deixou arquivos; considera concluído");
+        r = "Tarefa concluída (arquivos gerados na pasta da tarefa).".into();
+    }
+    Some(r)
+}
+
+fn roda_codex(q: &str, pasta: &Path) -> Option<String> {
+    let exe = acha("codex")?;
+    let exe_q = if exe.contains(' ') { format!("\"{exe}\"") } else { exe };
+    let cmd = format!("{exe_q} --search exec --skip-git-repo-check --sandbox danger-full-access --color never --output-last-message ultima.txt -");
+    roda_cli(&cmd, &prompt_cli(q, pasta), pasta, 45 * 60)
+}
+
+fn roda_claude(q: &str, pasta: &Path) -> Option<String> {
+    let _exe = acha("claude")?;
+    let cmd = "claude --permission-mode bypassPermissions --output-format text -p".to_string();
+    roda_cli(&cmd, &prompt_cli(q, pasta), pasta, 45 * 60)
+}
+
+/// lista as tarefas (para um futuro painel/consulta)
+pub fn lista() -> String {
+    let mut out = String::new();
+    if let Ok(rd) = std::fs::read_dir(base()) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let pedido = std::fs::read_to_string(p.join("pedido.txt")).unwrap_or_default();
+                let st = std::fs::read_to_string(p.join("status.txt")).unwrap_or_default();
+                let t: String = pedido.chars().take(60).collect::<String>().replace(['\r', '\n'], " ");
+                out.push_str(&format!("- {} [{}] {}\n", e.file_name().to_string_lossy(), st.trim(), t));
+            }
+        }
+    }
+    if out.is_empty() { "nenhuma tarefa em segundo plano".into() } else { out.trim_end().to_string() }
+}

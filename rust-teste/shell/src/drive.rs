@@ -173,6 +173,30 @@ pub fn executar(tool: &str, args: &str) -> String {
         return r;
     }
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    // plano curto numa só chamada (ideia do sayhand): steps=[{action:...}, {action:...}] executa em ordem, para no
+    // primeiro erro ou verificação falha e devolve o resultado de cada passo (menos idas e voltas com o modelo)
+    if tool == "drive_act" {
+        if let Some(steps) = v.get("steps").and_then(|s| s.as_array()) {
+            if !steps.is_empty() {
+                let mut out = String::new();
+                let mut feitos = 0usize;
+                let total = steps.len().min(30);
+                for (i, passo) in steps.iter().take(total).enumerate() {
+                    let txt = executar("drive_act", &passo.to_string());
+                    out.push_str(&format!("step {}: {}\n", i + 1, txt));
+                    feitos += 1;
+                    if txt.starts_with("ERROR") || txt.starts_with("BLOCKED") || txt.starts_with("NOT RUN") || txt.contains("verify=failed") {
+                        out.push_str(&format!("(stopped at step {}/{total}: fix that and continue with the remaining steps)", i + 1));
+                        break;
+                    }
+                }
+                if feitos == total {
+                    out.push_str(&format!("steps_done={feitos}/{total}"));
+                }
+                return out;
+            }
+        }
+    }
     let m = motor();
     let saida = match tool {
         "drive_state" => {

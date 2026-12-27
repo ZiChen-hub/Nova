@@ -50,11 +50,11 @@ fn disponivel(f: Fonte) -> bool {
         Fonte::Gemini => !siri::le_chave(1).is_empty(),
     }
 }
-/// a ordem de tentar; vazia = o reconhecimento do Windows
+/// a ordem de tentar. "windows" (ditado antigo do Windows, que abria a barra flutuante de acessibilidade por cima da
+/// barra de menus) agora usa o mesmo caminho do automático: Whisper no PC e Groq de reserva
 fn cadeia() -> Vec<Fonte> {
     let esc = shell::setting("ilha_ia_ouvir", "auto");
     let primeira = match esc.as_str() {
-        "windows" => return Vec::new(),
         "whisper" => Some(Fonte::Whisper),
         "groq" => Some(Fonte::Groq),
         "openai" => Some(Fonte::OpenAI),

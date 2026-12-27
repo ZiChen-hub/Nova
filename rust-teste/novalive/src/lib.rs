@@ -9,6 +9,7 @@
 pub mod audio;
 pub mod frame;
 pub mod gemini;
+pub mod omni;
 pub mod ws;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,12 +35,18 @@ pub trait Brain: Send + Sync {
 pub enum Provedor {
     Gemini,
     OpenAi,
+    /// Aliyun DashScope Qwen-Omni-Realtime (国内直连)
+    Qwen,
+    /// Volcengine Doubao Seeduplex / Seed-Realtime (国内直连)
+    Doubao,
 }
 
 impl Provedor {
     pub fn de_codigo(s: &str) -> Self {
-        match s.trim() {
+        match s.trim().to_lowercase().as_str() {
             "openai" | "1" => Provedor::OpenAi,
+            "qwen" | "dashscope" | "aliyun" | "bailian" | "qwen-omni" => Provedor::Qwen,
+            "doubao" | "volc" | "volcengine" | "seeduplex" | "seed-realtime" => Provedor::Doubao,
             _ => Provedor::Gemini,
         }
     }
@@ -47,6 +54,8 @@ impl Provedor {
         match self {
             Provedor::Gemini => "gemini",
             Provedor::OpenAi => "openai",
+            Provedor::Qwen => "qwen",
+            Provedor::Doubao => "doubao",
         }
     }
 }
@@ -62,6 +71,8 @@ pub struct Config {
     pub sistema: String,
     /// a voz da resposta falada (prebuiltVoiceConfig do Gemini Live; vazio = a do serviço)
     pub voz: String,
+    /// espaco de trabalho do Aliyun Bailian (vazio = dominio geral dashscope.aliyuncs.com)
+    pub workspace: String,
 }
 
 impl Config {
@@ -73,6 +84,16 @@ impl Config {
                 self.chave.trim()
             ),
             Provedor::OpenAi => format!("wss://api.openai.com/v1/realtime?model={}", self.modelo.trim()),
+            Provedor::Qwen => {
+                let modelo = if self.modelo.trim().is_empty() { "qwen3.5-omni-flash-realtime" } else { self.modelo.trim() };
+                let host = if self.workspace.trim().is_empty() {
+                    "dashscope.aliyuncs.com".to_string()
+                } else {
+                    format!("{}.cn-beijing.maas.aliyuncs.com", self.workspace.trim())
+                };
+                format!("wss://{host}/api-ws/v1/realtime?model={modelo}")
+            }
+            Provedor::Doubao => "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue".to_string(),
         }
     }
     /// cabecalhos extras (o OpenAI Realtime usa Authorization; o Gemini leva a chave na URL)
@@ -80,11 +101,16 @@ impl Config {
         match self.provedor {
             Provedor::Gemini => String::new(),
             Provedor::OpenAi => format!("Authorization: Bearer {}\r\nOpenAI-Beta: realtime=v1\r\n", self.chave.trim()),
+            Provedor::Qwen => format!("Authorization: Bearer {}\r\n", self.chave.trim()),
+            Provedor::Doubao => format!("X-Api-Key: {}\r\n", self.chave.trim()),
         }
     }
     /// o primeiro quadro do protocolo (o setup)
     pub fn setup(&self) -> String {
-        gemini::setup(self)
+        match self.provedor {
+            Provedor::Gemini => gemini::setup(self),
+            _ => omni::setup(self),
+        }
     }
 }
 
@@ -123,29 +149,58 @@ impl Handle {
     }
 }
 
+/// le mensagens ate uma que satisfaca `contem` (ou um erro do servico); limite total de tempo
+fn le_setup(ws: &ws::Ws, contem: &dyn Fn(&str) -> bool, limite: Duration) -> Result<String, String> {
+    let inicio = Instant::now();
+    loop {
+        let resta = limite.checked_sub(inicio.elapsed()).unwrap_or(Duration::ZERO);
+        if resta.is_zero() {
+            return Err("timeout".into());
+        }
+        let (dados, _) = ws.receber_com_limite(resta)?;
+        let texto = String::from_utf8_lossy(&dados).to_string();
+        if texto.contains("error") || texto.contains("\"code\"") {
+            return Err(format!("refused the setup: {}", resumo(&texto)));
+        }
+        if contem(&texto) {
+            return Ok(texto);
+        }
+    }
+}
+
 /// abre a sessao de tempo real. Devolve erro se faltar chave, se a conexao falhar ou se o setup for
 /// recusado (assim o Jarvis sabe que deve continuar no modo normal).
 pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
-    if cfg.provedor != Provedor::Gemini {
-        return Err("OpenAI Realtime is not wired yet: choose Gemini Live in Settings > Siri > Realtime".into());
+    if cfg.provedor == Provedor::OpenAi {
+        return Err("OpenAI Realtime is not wired yet: choose Gemini Live, Qwen-Omni or Doubao in Settings > Siri & Jarvis > Realtime".into());
     }
     if cfg.chave.trim().is_empty() {
-        return Err("no API key for the realtime mode: paste one in Settings > Siri > Realtime".into());
+        return Err("no API key for the realtime mode: paste one in Settings > Siri & Jarvis > Realtime".into());
     }
     let ws = ws::Ws::conectar(&cfg.url(), &cfg.cabecalhos())?;
-    ws.enviar_texto(&cfg.setup())?;
-    // o servidor confirma o setup: a primeira mensagem precisa ser setupComplete (Gemini)
-    let (primeira, _) = match ws.receber_com_limite(Duration::from_secs(20)) {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = ws.fechar();
-            return Err(format!("the realtime service did not answer the setup: {e}"));
+    let prepara = || -> Result<(), String> {
+        match cfg.provedor {
+            Provedor::Gemini => {
+                // o servidor confirma o setup: a primeira mensagem precisa ser setupComplete
+                ws.enviar_texto(&cfg.setup())?;
+                le_setup(&ws, &|t| t.contains("setupComplete"), Duration::from_secs(20)).map(|_| ())
+            }
+            Provedor::Qwen => {
+                // o Qwen manda session.created ao conectar; depois do session.update responde session.updated
+                le_setup(&ws, &|t| t.contains("session.created"), Duration::from_secs(20)).map_err(|e| format!("no session.created: {e}"))?;
+                ws.enviar_texto(&cfg.setup())?;
+                le_setup(&ws, &|t| t.contains("session.updated"), Duration::from_secs(20)).map(|_| ())
+            }
+            Provedor::Doubao => {
+                ws.enviar_texto(&cfg.setup())?;
+                le_setup(&ws, &|t| t.contains("session.created"), Duration::from_secs(20)).map(|_| ())
+            }
+            Provedor::OpenAi => Err("not wired".into()),
         }
     };
-    let texto = String::from_utf8_lossy(&primeira);
-    if texto.contains("error") || texto.contains("\"code\"") {
+    if let Err(e) = prepara() {
         let _ = ws.fechar();
-        return Err(format!("the realtime service refused the setup: {}", resumo(&texto)));
+        return Err(format!("the realtime service did not accept the setup: {e}"));
     }
 
     let parar = Arc::new(AtomicBool::new(false));
@@ -203,75 +258,121 @@ struct Sessao {
 
 impl Sessao {
     fn rodar(self) -> Option<String> {
+        let Sessao { ws, brain, cfg, parar, rx } = self;
         let mut ultimo_quadro = Instant::now();
-        let intervalo = Duration::from_millis((1000 / self.cfg.fps.clamp(1, 4)) as u64);
+        let intervalo = Duration::from_millis((1000 / cfg.fps.clamp(1, 4)) as u64);
+        let mut pendentes = 0usize;
+        let mut enviou_audio = false;
+        let fecha = || {
+            if let Some(m) = omni::fecha(&cfg) {
+                let _ = ws.enviar_texto(&m);
+            }
+            let _ = ws.fechar();
+        };
         loop {
-            if self.parar.load(Ordering::SeqCst) {
-                let _ = self.ws.fechar();
+            if parar.load(Ordering::SeqCst) {
+                fecha();
                 return None;
             }
             // 1) manda o que as capturas produziram desde a ultima volta
-            while let Ok(f) = self.rx.try_recv() {
-                let msg = match f {
-                    Fluxo::Audio(pcm) => gemini::audio(&self.cfg, &pcm),
+            while let Ok(f) = rx.try_recv() {
+                let mut msgs: Vec<String> = Vec::new();
+                match f {
+                    Fluxo::Audio(pcm) => {
+                        enviou_audio = true;
+                        msgs.push(match cfg.provedor {
+                            Provedor::Gemini => gemini::audio(&cfg, &pcm),
+                            _ => omni::audio(&cfg, &pcm),
+                        });
+                    }
                     Fluxo::Quadro(jpg) => {
                         if ultimo_quadro.elapsed() < intervalo {
                             continue;
                         }
                         ultimo_quadro = Instant::now();
-                        gemini::quadro(&self.cfg, &jpg)
+                        match cfg.provedor {
+                            Provedor::Gemini => msgs.push(gemini::quadro(&cfg, &jpg)),
+                            _ => {
+                                // o Qwen exige ao menos um pedaco de audio antes da primeira imagem
+                                if enviou_audio {
+                                    msgs.push(omni::quadro(&cfg, &jpg));
+                                }
+                            }
+                        }
                     }
-                    Fluxo::Texto(t) => gemini::texto(&self.cfg, &t),
+                    Fluxo::Texto(t) => match cfg.provedor {
+                        Provedor::Gemini => msgs.push(gemini::texto(&cfg, &t)),
+                        _ => {
+                            msgs.push(omni::texto(&cfg, &t));
+                            if let Some(r) = omni::pede_resposta(&cfg) {
+                                msgs.push(r);
+                            }
+                        }
+                    },
                     Fluxo::Fim => {
-                        let _ = self.ws.fechar();
+                        fecha();
                         return None;
                     }
                 };
-                if let Err(e) = self.ws.enviar_texto(&msg) {
-                    return Some(format!("send failed: {e}"));
+                for msg in msgs {
+                    if msg.is_empty() {
+                        continue;
+                    }
+                    if let Err(e) = ws.enviar_texto(&msg) {
+                        return Some(format!("send failed: {e}"));
+                    }
                 }
             }
             // 2) le o que o modelo respondeu (com limite curto, para nao travar o audio)
-            match self.ws.receber_com_limite(Duration::from_millis(60)) {
+            match ws.receber_com_limite(Duration::from_millis(60)) {
                 Ok((dados, _binario)) => {
                     let texto = String::from_utf8_lossy(&dados).to_string();
-                    if let Err(e) = self.trata(&texto) {
+                    if let Err(e) = trata_msg(&cfg, &ws, brain.as_ref(), &texto, &mut pendentes) {
                         return Some(e);
                     }
                 }
-                Err(_) => {}
+                Err(e) => {
+                    if e != "timeout" {
+                        return Some(e);
+                    }
+                }
             }
         }
     }
+}
 
-    fn trata(&self, texto: &str) -> Result<(), String> {
-        if let Some(resp) = gemini::tool_response(&self.cfg, texto, self.brain.as_ref()) {
-            self.ws.enviar_texto(&resp)?;
+fn trata_msg(cfg: &Config, ws: &ws::Ws, brain: &dyn Brain, texto: &str, pendentes: &mut usize) -> Result<(), String> {
+    if cfg.provedor == Provedor::Gemini {
+        if let Some(resp) = gemini::tool_response(cfg, texto, brain) {
+            ws.enviar_texto(&resp)?;
         }
         // a voz da resposta chega em pedaços: toca na hora (o Jarvis fala enquanto o modelo ainda gera)
-        for (pcm, taxa) in gemini::audio_parts(&self.cfg, texto) {
-            self.brain.audio(&pcm, taxa);
+        for (pcm, taxa) in gemini::audio_parts(cfg, texto) {
+            brain.audio(&pcm, taxa);
         }
         // legendas: o que a pessoa falou e o que o Jarvis está falando
-        for (quem, t) in gemini::transcricoes(&self.cfg, texto) {
-            let _ = quem;
-            self.brain.texto(&t);
+        for (_quem, t) in gemini::transcricoes(cfg, texto) {
+            brain.texto(&t);
         }
-        for t in gemini::textos(&self.cfg, texto) {
-            self.brain.texto(&t);
+        for t in gemini::textos(cfg, texto) {
+            brain.texto(&t);
         }
         if texto.contains("\"interrupted\"") {
-            self.brain.interrompido(); // falou por cima: para o áudio agora
-            self.brain.estado("interrupted");
+            brain.interrompido(); // falou por cima: para o áudio agora
+            brain.estado("interrupted");
         }
         if texto.contains("\"goAway\"") {
-            self.brain.estado("go_away");
+            brain.estado("go_away");
         }
         if texto.contains("\"turnComplete\"") {
-            self.brain.estado("turn_complete");
+            brain.estado("turn_complete");
         }
-        Ok(())
+        return Ok(());
     }
+    for m in omni::trata(cfg, texto, brain, pendentes)? {
+        ws.enviar_texto(&m)?;
+    }
+    Ok(())
 }
 
 fn resumo(s: &str) -> String {
@@ -345,7 +446,7 @@ mod testes {
 
     #[test]
     fn sem_chave_nao_abre() {
-        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new() };
+        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new() };
         struct B;
         impl Brain for B {
             fn texto(&self, _t: &str) {}

@@ -41,7 +41,7 @@ pub fn agente_api_ativo() -> bool {
 enum Jv {
     Nulo,
     Bool(bool),
-    Num,
+    Num(f64),
     Txt(String),
     Lista(Vec<Jv>),
     Obj(Vec<(String, Jv)>),
@@ -176,10 +176,12 @@ impl JLeitor<'_> {
                 Jv::Nulo
             }
             c if c == b'-' || c.is_ascii_digit() => {
+                let ini = self.i;
                 while self.i < self.b.len() && matches!(self.b[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
                     self.i += 1;
                 }
-                Jv::Num
+                let n = std::str::from_utf8(&self.b[ini..self.i]).ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+                Jv::Num(n)
             }
             _ => return None,
         };
@@ -292,7 +294,7 @@ fn ag_roda_pc(tool: &str, args: &str, cancel: &dyn Fn() -> bool) -> String {
 const AG_TOOL_PS: &str = r#"{"type":"function","function":{"name":"run_powershell","description":"Run a Windows PowerShell 5.1 script on the user's PC (no window, 60 s limit) and return its text output and errors.","parameters":{"type":"object","properties":{"command":{"type":"string","description":"The PowerShell script to run."},"user_confirmed":{"type":"boolean","description":"true only if the user explicitly confirmed this exact destructive or hard-to-undo action in the conversation."}},"required":["command"]}}}"#;
 const AG_TOOLS_PC: &str = r#",{"type":"function","function":{"name":"pc_state","description":"Check the local computer-use engine (Stormrider): watcher ready/settled, hub mode (running, paused_by_user, stopped), pending confirmations. Use it if a pc_ tool is refused or blocked.","parameters":{"type":"object","properties":{}}}},{"type":"function","function":{"name":"pc_tree","description":"Get the Windows UI Automation tree of a window as compact text: element ids (e1, e2...), role, name, value and screen bbox. Prefer this first to see buttons, menus and fields in standard Windows apps. If the tree is empty or only the window (Chromium/Electron), use pc_read instead.","parameters":{"type":"object","properties":{"window":{"type":"string","description":"'foreground' (default), 'screen', a window handle (hwnd), or a title substring."},"max_depth":{"type":"integer","description":"Max tree depth (default 6)."},"max_nodes":{"type":"integer","description":"Max nodes to return (default 120; keep it small)."}}}}},{"type":"function","function":{"name":"pc_read","description":"Read all visible text from a window or screen region: browser/document text when available, else local OCR. Use it to read pages, dialogs, documents and to verify the result of an action.","parameters":{"type":"object","properties":{"window":{"type":"string","description":"'foreground' (default), 'screen', a hwnd or a title substring."},"region":{"type":"array","items":{"type":"number"},"description":"Optional [x,y,w,h] in screen pixels."},"source":{"type":"string","enum":["auto","ocr"],"description":"auto (default) or ocr to read text inside images/video."}}}}},{"type":"function","function":{"name":"pc_find","description":"Locate an element on screen by visible text (for example 'Send', 'Search', '发送', '搜索') using UI Automation and OCR; returns its bbox, click point and confidence. If you know the element id from pc_tree, prefer passing that id directly to pc_act.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Visible text to find on the screen (or a visual description if a local vision model is configured)."},"window":{"type":"string","description":"'foreground' (default), 'screen', a hwnd or a title substring."},"mode":{"type":"string","enum":["precise","fast"]},"region":{"type":"array","items":{"type":"number"},"description":"Optional [x,y,w,h] in screen pixels."}},"required":["query"]}}},{"type":"function","function":{"name":"pc_act","description":"Perform ONE UI action on the Windows desktop. Actions: click, double_click, right_click, type, hotkey, scroll, drag, focus_window, launch. Target by element id from pc_tree (preferred), or by visible target text/description, or by x,y screen pixels. Examples: open an app: {\"action\":\"launch\",\"app\":\"Notepad\"}; click a button by its label: {\"action\":\"click\",\"target\":\"发送\"}; type into the focused field: {\"action\":\"type\",\"text\":\"hello\"}; save: {\"action\":\"hotkey\",\"keys\":\"ctrl+s\"}. The engine has its own safety gate: risky actions (send/delete/buy/pay/...) need the user's confirmation in the Stormrider widget, and the user can interrupt at any time by moving the mouse or pressing Esc twice. Inspect with pc_tree/pc_read first; use pc_do for several steps.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["click","double_click","right_click","type","hotkey","scroll","drag","focus_window","launch"]},"id":{"type":"string","description":"Element id from pc_tree, e.g. 'e12'."},"target":{"type":"string","description":"Visible text or visual description to find and act on."},"x":{"type":"number","description":"Screen x in physical pixels."},"y":{"type":"number","description":"Screen y in physical pixels."},"text":{"type":"string","description":"Text for action=type."},"keys":{"type":"string","description":"Key combo for action=hotkey, e.g. 'ctrl+s'."},"direction":{"type":"string","enum":["up","down"],"description":"Scroll direction."},"amount":{"type":"integer","description":"Scroll steps."},"from":{"type":"array","items":{"type":"number"},"description":"Drag start [x,y]."},"to":{"type":"array","items":{"type":"number"},"description":"Drag end [x,y]."},"duration_ms":{"type":"integer","description":"Drag duration in ms."},"window":{"type":"string","description":"Window to look at / focus for type or hotkey: 'foreground' (default), 'screen', a hwnd or a title substring."},"app":{"type":"string","description":"App name as typed in the Start menu for action=launch, e.g. 'Notepad'."},"background":{"type":"boolean","description":"Act without touching the real mouse/keyboard (UI Automation only)."},"min_conf":{"type":"number","description":"Minimum find confidence (default 0.6)."},"risky":{"type":"boolean","description":"Force user confirmation for a risky action."},"hold_keys":{"type":"string","description":"Modifier keys held during click/path/drag: shift, ctrl, alt."},"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button for drag."}},"required":["action"]}}},{"type":"function","function":{"name":"pc_do","description":"Run a short PLAN of UI steps in one call (much faster than one tool call per step). steps is an array of objects, each like {\"click\":\"发送\"}, {\"type\":\"hello\"}, {\"hotkey\":\"ctrl+s\"}, {\"scroll\":\"down\"}, {\"wait_ms\":300}, {\"read\":true}, {\"double_click\":\"file\"}, {\"right_click\":\"item\"}, or a full pc_act argument object {\"action\":\"...\"}. Stops at the first failed or blocked step. Typing and hotkeys go to the foreground window, so click into the right window first (or use {\"action\":\"focus_window\",\"window\":\"<title>\"}). Max 40 steps.","parameters":{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object"},"description":"Plan steps (max 40)."},"window":{"type":"string","description":"Window to find targets in: 'foreground' (default), 'screen' or a title substring."},"min_conf":{"type":"number","description":"Minimum find confidence for click targets (default 0.6)."},"background":{"type":"boolean","description":"Run every step in background mode without touching the real mouse/keyboard."}},"required":["steps"]}}},{"type":"function","function":{"name":"pc_control","description":"Check or resume the computer-use engine after the user took over. action=status returns the hub mode; action=resume with wait_ms waits until the user has been idle for 1.5 s and resumes a paused hub. Use resume only after a pc_* tool returned blocked paused_by_user (call it once with wait_ms=8000, then retry the action). If the mode is stopped (the user pressed Esc twice), only the user can restart it from the Stormrider widget.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["status","resume"],"description":"status or resume (default status)."},"wait_ms":{"type":"integer","description":"For resume: how long to wait for the user to be idle (default 0)."}},"required":["action"]}}}"#;
 
-const AG_TOOLS_DRIVE: &str = r#",{"type":"function","function":{"name":"drive_state","description":"Check the built-in Nova Drive engine (native UI Automation + real mouse/keyboard). Returns ready, paused_user_input (the user is typing or clicking; wait) or stopped_by_user (Esc twice; only the user can start a new session).","parameters":{"type":"object","properties":{}}}},{"type":"function","function":{"name":"drive_tree","description":"Read a window's accessibility tree as compact text: id (e1, e2...), role, name, value, screen bbox; * marks clickable; password fields show [password] and their value is NEVER read. This is the fastest and safest way to see standard Windows apps (Notepad, Office/WPS, Settings, Explorer, dialogs).","parameters":{"type":"object","properties":{"window":{"type":"string","description":"'foreground' (default), or a title substring such as 'Notepad'."},"max_depth":{"type":"integer","description":"1-12, default 6."},"max_nodes":{"type":"integer","description":"1-300, default 60; keep it small."}}}}},{"type":"function","function":{"name":"drive_find","description":"Find one control by visible text (e.g. 'Save', '保存', 'Send') in a window; returns its id, role, name and bbox. When the accessibility tree has no match (canvas, games, Electron, custom-drawn UI), it falls back to reading the screen text with OCR and returns the text's box and click center instead.","parameters":{"type":"object","properties":{"text":{"type":"string","description":"Visible text of the control."},"window":{"type":"string","description":"'foreground' (default) or a title substring."}},"required":["text"]}}},{"type":"function","function":{"name":"drive_act","description":"Act on the Windows desktop with the native Nova Drive engine. actions: click (by target text or x,y; optional index=N to pick the Nth match of target), double_click (target+index or x,y), right_click, middle_click, hover (target or x,y), type (real keystrokes, Chinese supported; text over 400 chars is pasted automatically), paste (clipboard Ctrl+V, restores the user's clipboard afterwards), keys (e.g. 'ctrl+s', 'alt+f4', 'enter'), scroll (direction up/down/left/right, amount; optional x,y scrolls at that point), drag (from [x,y] to [x,y]), focus (window title), launch (app: installed app name like 'Spotify' or '微信', a file/folder path, or a URL), window_state (window title + state: max, min, restore, close), pause (ms). Prefer clicking by target text: it uses UI Automation InvokePattern and does not move the pointer when the control supports it; if the app exposes no element for that text, it clicks the OCR box center of the text on screen. Every action also returns a 'screen now' block (foreground window, cursor, whether the screen changed and the visible text) so you can confirm the result without another look; pass expect/expect_gone to have it verify a specific change (verify=ok / verify=failed). Typical loop: drive_state/drive_windows -> focus -> drive_tree (or drive_see) -> drive_act -> read the returned screen block / verify line. Risky actions (send, buy, pay, delete...) show a modal Yes/No dialog to the user, and the answer is final. The user can stop everything with Esc twice.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["click","double_click","right_click","middle_click","hover","move","type","paste","keys","scroll","drag","focus","launch","window_state","pause"]},"target":{"type":"string","description":"Visible text of the control to click (accessibility tree first, OCR of the screen after)."},"observe":{"type":"boolean","description":"Return the screen state after the action (default true)."},"observe_lines":{"type":"integer","description":"How many visible text lines the screen block shows (2-24, default 8)."},"expect":{"type":"string","description":"Verification: a text or control label that should APPEAR after this action (checked with UI Automation and OCR). The result reports verify=ok or verify=failed."},"expect_gone":{"type":"string","description":"Verification: a text that should DISAPPEAR after this action."},"expect_ms":{"type":"integer","description":"How long to wait for expect/expect_gone, 500-30000 (default 4000)."},"x":{"type":"integer","description":"Screen x in physical pixels."},"y":{"type":"integer","description":"Screen y in physical pixels."},"text":{"type":"string","description":"Text to type."},"keys":{"type":"string","description":"Key combo, e.g. ctrl+s."},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","description":"Scroll steps (1-30)."},"app":{"type":"string","description":"For action=launch: app name, file/folder path or URL."},"state":{"type":"string","enum":["max","min","restore","close"],"description":"For action=window_state."},"index":{"type":"integer","description":"When several controls match target: 0 = first (default), 1 = second..."},"ms":{"type":"integer","description":"For action=pause: milliseconds."},"from":{"type":"array","items":{"type":"number"},"description":"Drag start [x,y]."},"to":{"type":"array","items":{"type":"number"},"description":"Drag end [x,y]."},"window":{"type":"string","description":"'foreground' (default) or a title substring."}},"required":["action"]}}},{"type":"function","function":{"name":"drive_resume","description":"Clear the paused state after the user stopped typing or clicking, so drive_act can run again. Does not undo stopped_by_user.","parameters":{"type":"object","properties":{}}}}"#;
+const AG_TOOLS_DRIVE: &str = r#",{"type":"function","function":{"name":"drive_state","description":"Check the built-in Nova Drive engine (native UI Automation + real mouse/keyboard). Returns ready, paused_user_input (the user is typing or clicking; wait) or stopped_by_user (Esc twice; only the user can start a new session).","parameters":{"type":"object","properties":{}}}},{"type":"function","function":{"name":"drive_tree","description":"Read a window's accessibility tree as compact text: id (e1, e2...), role, name, value, screen bbox; * marks clickable; password fields show [password] and their value is NEVER read. This is the fastest and safest way to see standard Windows apps (Notepad, Office/WPS, Settings, Explorer, dialogs).","parameters":{"type":"object","properties":{"window":{"type":"string","description":"'foreground' (default), or a title substring such as 'Notepad'."},"max_depth":{"type":"integer","description":"1-12, default 6."},"max_nodes":{"type":"integer","description":"1-300, default 60; keep it small."}}}}},{"type":"function","function":{"name":"drive_find","description":"Find one control by visible text (e.g. 'Save', '保存', 'Send') in a window; returns its id, role, name and bbox. When the accessibility tree has no match (canvas, games, Electron, custom-drawn UI), it falls back to reading the screen text with OCR and returns the text's box and click center instead.","parameters":{"type":"object","properties":{"text":{"type":"string","description":"Visible text of the control."},"window":{"type":"string","description":"'foreground' (default) or a title substring."}},"required":["text"]}}},{"type":"function","function":{"name":"drive_act","description":"Act on the Windows desktop with the native Nova Drive engine. actions: click (by target text or x,y; optional index=N to pick the Nth match of target), double_click (target+index or x,y), right_click, middle_click, hover (target or x,y), type (real keystrokes, Chinese supported; text over 400 chars is pasted automatically), paste (clipboard Ctrl+V, restores the user's clipboard afterwards), keys (e.g. 'ctrl+s', 'alt+f4', 'enter'), scroll (direction up/down/left/right, amount; optional x,y scrolls at that point), drag (from [x,y] to [x,y]), focus (window title), launch (app: installed app name like 'Spotify' or '微信', a file/folder path, or a URL), window_state (window title + state: max, min, restore, close), pause (ms). Prefer clicking by target text: it uses UI Automation InvokePattern and does not move the pointer when the control supports it; if the app exposes no element for that text, it clicks the OCR box center of the text on screen. Every action also returns a 'screen now' block (foreground window, cursor, whether the screen changed and the visible text) so you can confirm the result without another look; pass expect/expect_gone to have it verify a specific change (verify=ok / verify=failed). Typical loop: drive_state/drive_windows -> focus -> drive_tree (or drive_see) -> drive_act -> read the returned screen block / verify line. Risky actions (send, buy, pay, delete...) show a modal Yes/No dialog to the user, and the answer is final. The user can stop everything with Esc twice. Pass steps=[{...},{...}] to run a short plan of several actions in ONE call (much faster; stops at the first error or verify=failed and returns each step's screen block).","parameters":{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object"},"description":"Optional batch: several drive_act objects (same fields as this tool) run in order in a single call; stops at the first ERROR/BLOCKED/verify=failed."},"action":{"type":"string","enum":["click","double_click","right_click","middle_click","hover","move","type","paste","keys","scroll","drag","focus","launch","window_state","pause"]},"target":{"type":"string","description":"Visible text of the control to click (accessibility tree first, OCR of the screen after)."},"observe":{"type":"boolean","description":"Return the screen state after the action (default true)."},"observe_lines":{"type":"integer","description":"How many visible text lines the screen block shows (2-24, default 8)."},"expect":{"type":"string","description":"Verification: a text or control label that should APPEAR after this action (checked with UI Automation and OCR). The result reports verify=ok or verify=failed."},"expect_gone":{"type":"string","description":"Verification: a text that should DISAPPEAR after this action."},"expect_ms":{"type":"integer","description":"How long to wait for expect/expect_gone, 500-30000 (default 4000)."},"x":{"type":"integer","description":"Screen x in physical pixels."},"y":{"type":"integer","description":"Screen y in physical pixels."},"text":{"type":"string","description":"Text to type."},"keys":{"type":"string","description":"Key combo, e.g. ctrl+s."},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","description":"Scroll steps (1-30)."},"app":{"type":"string","description":"For action=launch: app name, file/folder path or URL."},"state":{"type":"string","enum":["max","min","restore","close"],"description":"For action=window_state."},"index":{"type":"integer","description":"When several controls match target: 0 = first (default), 1 = second..."},"ms":{"type":"integer","description":"For action=pause: milliseconds."},"from":{"type":"array","items":{"type":"number"},"description":"Drag start [x,y]."},"to":{"type":"array","items":{"type":"number"},"description":"Drag end [x,y]."},"window":{"type":"string","description":"'foreground' (default) or a title substring."}},"required":["action"]}}},{"type":"function","function":{"name":"drive_resume","description":"Clear the paused state after the user stopped typing or clicking, so drive_act can run again. Does not undo stopped_by_user.","parameters":{"type":"object","properties":{}}}}"#;
 
 /// 2026-12: ver as janelas abertas e esperar a tela carregar (sem isso o modelo clicava na tela anterior)
 const AG_TOOLS_DRIVE2: &str = r#",{"type":"function","function":{"name":"drive_windows","description":"List the visible top-level windows (title, hwnd, process, whether it is in front or minimized). Use it to find the window you need before drive_tree/drive_act, or to check whether an app is already open. Optional filter matches the title or the process name.","parameters":{"type":"object","properties":{"filter":{"type":"string","description":"Only windows whose title or process contains this text (e.g. 'chrome', '记事本')."}}}}},{"type":"function","function":{"name":"drive_wait","description":"Wait until the screen is ready instead of guessing: for='element' waits a control to appear, 'element_gone' until it disappears, 'text' waits for text to be visible on screen (OCR, works in canvas/games/video/PDF), 'text_gone' until it disappears, 'window' until a window title appears, 'window_gone' until it closes. Use it after clicking something that loads, after launching an app, or before reading a dialog.","parameters":{"type":"object","properties":{"for":{"type":"string","enum":["element","element_gone","text","text_gone","window","window_gone"],"description":"What to wait for."},"text":{"type":"string","description":"Control or visible text (for element/element_gone/text/text_gone)."},"window":{"type":"string","description":"A window title substring (for window/window_gone), or the window to search in."},"timeout_ms":{"type":"integer","description":"How long to wait, 500-60000 (default 8000)."}}}}}"#;
@@ -309,8 +311,11 @@ fn modelo_ve_imagem(modelo: &str) -> bool {
 }
 
 /// a conversa com ferramentas: pergunta, roda o que o serviço pede, devolve a saída, até a resposta em texto. (texto, erro)
-fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str, q: &str, num: i32) -> (String, bool) {
-    let cancel = move || NUM.load(Ordering::SeqCst) != num;
+fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str, q: &str, num: i32, cb: Option<&dyn Fn(&str)>) -> (String, bool) {
+    // num == 0: tarefa em segundo plano (não é cancelada pela próxima pergunta da conversa)
+    let cancel = move || num != 0 && NUM.load(Ordering::SeqCst) != num;
+    // com um callback de streaming, pede a resposta em pedaços (SSE) nos serviços compatíveis com a OpenAI
+    let quer_stream = cb.is_some() && pv.fmt == Formato::OpenAi;
     let pc_ok = computador_disponivel();
     let drive_ok = crate::drive::disponivel();
     crate::visao::tocar_atividade(); // o observador ambiente (System 1) começa a amostrar a tela durante a sessão
@@ -357,12 +362,62 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             }
         }
         // na última rodada, sem ferramentas: ele tem de responder com o que já fez
+        let stream_flag = if quer_stream { ",\"stream\":true" } else { "" };
         let body = if passo < ag_passos {
-            format!("{{\"model\":{},\"messages\":[{}],\"tools\":{ferramentas},\"tool_choice\":\"auto\"}}", sr::jstr(modelo), msgs.join(","))
+            format!("{{\"model\":{},\"messages\":[{}],\"tools\":{ferramentas},\"tool_choice\":\"auto\"{stream_flag}}}", sr::jstr(modelo), msgs.join(","))
         } else {
-            format!("{{\"model\":{},\"messages\":[{}]}}", sr::jstr(modelo), msgs.join(","))
+            format!("{{\"model\":{},\"messages\":[{}]{stream_flag}}}", sr::jstr(modelo), msgs.join(","))
         };
-        let r = sr::http(pv, "POST", pv.caminho, cab, body.as_bytes(), 90000);
+        let mut stream_txt = String::new();
+        let mut stream_cham: Vec<(String, String, String)> = Vec::new();
+        let r = if quer_stream {
+            let mut buf = String::new();
+            let r = sr::http_sse(pv, "POST", pv.caminho, cab, body.as_bytes(), &mut |chunk: &str| {
+                buf.push_str(chunk);
+                while let Some(pos) = buf.find('\n') {
+                    let linha: String = buf.drain(..=pos).collect();
+                    let linha = linha.trim();
+                    let Some(d) = linha.strip_prefix("data:") else { continue };
+                    let d = d.trim();
+                    if d.is_empty() || d == "[DONE]" {
+                        continue;
+                    }
+                    let Some(j) = jv_le(d) else { continue };
+                    let Some(delta) = j.campo("choices").and_then(|c| if let Jv::Lista(v) = c { v.first() } else { None }).and_then(|c| c.campo("delta")) else { continue };
+                    if let Some(t) = delta.campo("content").and_then(|x| x.texto()) {
+                        if !t.is_empty() {
+                            stream_txt.push_str(t);
+                            if let Some(f) = cb {
+                                f(t);
+                            }
+                        }
+                    }
+                    if let Some(Jv::Lista(tcs)) = delta.campo("tool_calls") {
+                        for tc in tcs {
+                            let idx = tc.campo("index").and_then(|x| if let Jv::Num(n) = x { Some(*n as usize) } else { None }).unwrap_or(0);
+                            while stream_cham.len() <= idx {
+                                stream_cham.push((String::new(), String::new(), String::new()));
+                            }
+                            if let Some(id) = tc.campo("id").and_then(|x| x.texto()) {
+                                stream_cham[idx].0.push_str(id);
+                            }
+                            if let Some(f) = tc.campo("function") {
+                                if let Some(n) = f.campo("name").and_then(|x| x.texto()) {
+                                    stream_cham[idx].1.push_str(n);
+                                }
+                                if let Some(a) = f.campo("arguments").and_then(|x| x.texto()) {
+                                    stream_cham[idx].2.push_str(a);
+                                }
+                            }
+                        }
+                    }
+                }
+                !cancel()
+            }, 90000);
+            r
+        } else {
+            sr::http(pv, "POST", pv.caminho, cab, body.as_bytes(), 90000)
+        };
         log!("siri agente: {} {modelo} passo {passo} -> {} ({} bytes, erro {})", pv.nome, r.status, r.corpo.len(), r.falha);
         if r.falha != 0 {
             return (tr("Não deu para falar com o serviço. Confira a internet."), true);
@@ -391,23 +446,31 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             }
             return (format!("{}{t}", if r.status == 401 || r.status == 403 { tr("Chave recusada pelo serviço.") + " " } else { String::new() }), true);
         }
-        let Some(j) = jv_le(&r.corpo) else {
-            return (tr("O serviço respondeu sem texto."), true);
-        };
-        let Some(msg) = j.campo("choices").and_then(|c| if let Jv::Lista(v) = c { v.first() } else { None }).and_then(|c| c.campo("message")) else {
-            return (tr("O serviço respondeu sem texto."), true);
-        };
-        let texto = msg.campo("content").and_then(|c| c.texto()).unwrap_or("").to_string();
-        let chamadas: Vec<(String, String, String)> = match msg.campo("tool_calls") {
-            Some(Jv::Lista(v)) => v
-                .iter()
-                .filter_map(|c| {
-                    let id = c.campo("id")?.texto()?.to_string();
-                    let f = c.campo("function")?;
-                    Some((id, f.campo("name")?.texto()?.to_string(), f.campo("arguments").and_then(|a| a.texto()).unwrap_or("{}").to_string()))
-                })
-                .collect(),
-            _ => Vec::new(),
+        let (texto, chamadas): (String, Vec<(String, String, String)>) = if quer_stream {
+            // a resposta chegou em pedaços: o texto já foi entregue ao callback e as chamadas de ferramenta foram
+            // remontadas dos deltas (id, nome, argumentos)
+            let ch: Vec<(String, String, String)> = stream_cham.into_iter().filter(|(id, nome, args)| !id.is_empty() || !nome.is_empty() || !args.is_empty()).collect();
+            (stream_txt, ch)
+        } else {
+            let Some(j) = jv_le(&r.corpo) else {
+                return (tr("O serviço respondeu sem texto."), true);
+            };
+            let Some(msg) = j.campo("choices").and_then(|c| if let Jv::Lista(v) = c { v.first() } else { None }).and_then(|c| c.campo("message")) else {
+                return (tr("O serviço respondeu sem texto."), true);
+            };
+            let t = msg.campo("content").and_then(|c| c.texto()).unwrap_or("").to_string();
+            let ch: Vec<(String, String, String)> = match msg.campo("tool_calls") {
+                Some(Jv::Lista(v)) => v
+                    .iter()
+                    .filter_map(|c| {
+                        let id = c.campo("id")?.texto()?.to_string();
+                        let f = c.campo("function")?;
+                        Some((id, f.campo("name")?.texto()?.to_string(), f.campo("arguments").and_then(|a| a.texto()).unwrap_or("{}").to_string()))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (t, ch)
         };
         if chamadas.is_empty() {
             if texto.trim().is_empty() {

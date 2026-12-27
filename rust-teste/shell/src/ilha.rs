@@ -3718,6 +3718,22 @@ fn ia_resposta(texto: String, erro: bool, falar: bool) {
     update();
     start_frames();
 }
+/// aviso de tarefa em segundo plano concluída (chamado na thread da interface pelo módulo tarefas)
+pub fn tarefa_concluida(titulo: &str, resumo: &str, pasta: &str, arquivos: &str, origem: &str) {
+    let curto: String = resumo.chars().take(110).collect::<String>();
+    let mut sub = curto.clone();
+    if !arquivos.is_empty() {
+        sub.push_str(" · ");
+        sub.push_str(arquivos);
+    }
+    show_peek(Peek { title: format!("后台任务完成 · {titulo}"), sub: format!("{sub}\n{pasta}"), glyph: 0xE767, color: acc(), ..Default::default() }, 12000);
+    if origem == "jarvis" && ia_on() {
+        let fala = format!("后台任务完成了：{curto}");
+        crate::voz::falar(&fala, &shell::setting("ilha_ia_motor", "windows"), &shell::setting("ilha_ia_voz_nome", ""));
+    }
+    log!("ilha: tarefa concluída: {titulo} ({pasta})");
+    update();
+}
 /// o cérebro único do Jarvis e da Siri: o mesmo texto de sistema, a mesma memória, os mesmos comandos e ferramentas.
 /// `texto = true` é a Siri (o painel dela mostra a resposta, sem voz); `texto = false` é o Jarvis (resposta lida em voz alta)
 fn monta_sistema(nome_ia: &str, pergunta: &str, texto: bool) -> String {
@@ -4255,6 +4271,14 @@ fn ia_pergunta(q: String) {
         conversa_encerra();
         ia().ouvido = q;
         ia_resposta(tr("Até mais!"), false, true);
+        return;
+    }
+    // pedido longo/complexo ("em segundo plano", resumo de livro, PDF...): em vez de prender a conversa, vai para a fila
+    // de tarefas em segundo plano e já responde que está trabalhando
+    if crate::tarefas::deve_background(&q) {
+        let r = crate::tarefas::inicia(q.clone(), "jarvis");
+        ia().ouvido = q;
+        ia_resposta(r, false, false);
         return;
     }
     let a = ia();

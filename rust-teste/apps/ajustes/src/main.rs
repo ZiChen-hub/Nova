@@ -3140,7 +3140,7 @@ const LEO_CATS: [(&str, &[&str]); 4] = [
     ("Pessoal", &["aparencia", "fundo", "protetor", "dock", "central", "ilha", "geral", "spotlight"]),
     ("Hardware", &["telas", "som", "energia", "teclado", "mouse", "trackpad", "impressoras", "bluetooth"]),
     ("Internet e Rede", &["rede", "wifi", "contas", "nuvem", "jogos"]),
-    ("Sistema", &["usuarios", "privacidade", "senha", "bloqueio", "acessibilidade", "inteligencia", "notificacoes", "foco", "tempo", "experimental"]),
+    ("Sistema", &["usuarios", "privacidade", "senha", "bloqueio", "acessibilidade", "sirijarvis", "notificacoes", "foco", "tempo", "experimental"]),
 ];
 fn leo_icon_path(id: &str) -> String {
     let dir = install_dir().join("icones\\leopard");

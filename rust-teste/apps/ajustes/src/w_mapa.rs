@@ -157,7 +157,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:regionformatting", "geral", idioma),
         ("ms-settings:region", "geral", idioma),
         ("ms-settings:keyboard", "teclado", Nada),
-        ("ms-settings:speech", "inteligencia", Nada),
+        ("ms-settings:speech", "sirijarvis", Nada),
         // Jogos
         ("ms-settings:gaming", "jogos", Nada),
         ("ms-settings:quietmomentsgame", "jogos", Nada),

@@ -119,15 +119,23 @@ pub fn fala_enquanto_escreve(pedido: Option<(String, String)>) {
 /// devolve (frases limpas, novo `de`, achou as fontes)
 fn frases_prontas(acum: &str, de: usize, fim: bool) -> (Vec<String>, usize, bool) {
     let resto = &acum[de..];
-    // onde termina a última frase completa (pontuação seguida de espaço/quebra), ou tudo no fim
+    // onde termina a última frase completa: pontuação (latina seguida de espaço/quebra, ou chinesa direto), ou tudo no fim
     let corte = if fim {
         resto.len()
     } else {
         let mut k = 0;
-        let b = resto.as_bytes();
-        for i in 0..b.len().saturating_sub(1) {
-            if matches!(b[i], b'.' | b'!' | b'?' | b'\n') && (b[i + 1] == b' ' || b[i + 1] == b'\n') {
-                k = i + 1;
+        let mut it = resto.char_indices().peekable();
+        while let Some((i, c)) = it.next() {
+            let corta = match c {
+                '\n' | '。' | '！' | '？' => true,
+                '.' | '!' | '?' => match it.peek() {
+                    Some((_, n)) => n.is_whitespace() || matches!(n, '"' | '”' | '」' | '』' | ')' | '）'),
+                    None => false,
+                },
+                _ => false,
+            };
+            if corta {
+                k = i + c.len_utf8();
             }
         }
         k
@@ -282,6 +290,29 @@ pub fn teste_ia(q: &str) -> i32 {
         let (r, erro) = pergunta_ilha("You are a voice assistant. Answer in one short sentence.", &format!("User: {p}"));
         s += &format!("#{} {} ms{}: {}\r\n", k + 1, agora_ms() - t0, if erro { " (erro)" } else { "" }, r);
     }
+    // streaming: mede o primeiro pedaço e quantos chegaram (sem voz)
+    let t0 = agora_ms();
+    let primeiro = std::cell::Cell::new(0u64);
+    let pedacos = std::cell::Cell::new(0usize);
+    let texto = std::cell::RefCell::new(String::new());
+    let cb = |t: &str| {
+        if primeiro.get() == 0 {
+            primeiro.set(agora_ms());
+        }
+        pedacos.set(pedacos.get() + 1);
+        texto.borrow_mut().push_str(t);
+    };
+    let (r, erro) = pergunta_cb("Answer in one short sentence, in Chinese.", 0, Some("You are a helpful voice assistant."), Some(&cb));
+    s += &format!(
+        "stream: total {} ms, 1º pedaço em {} ms, {} pedaços, erro={}, cb={} chars, final={} chars\r\n  final: {}\r\n",
+        agora_ms() - t0,
+        primeiro.get().saturating_sub(t0),
+        pedacos.get(),
+        erro,
+        texto.borrow().chars().count(),
+        r.chars().count(),
+        r
+    );
     claude_fecha();
     let _ = std::fs::write(std::env::temp_dir().join("nova-teste-ia.txt"), s);
     0

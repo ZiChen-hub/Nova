@@ -348,6 +348,17 @@ pub fn ouvir(to: HWND, msg: u32) {
         }
         // 02/12/2026: a cadeia grátis (Whisper local -> Groq; OpenAI/Gemini só quando escolhidos), em voz_ouvir.rs
         let cad = cadeia();
+        if cad.is_empty() {
+            // sem modelo local nem chave de nuvem: em vez do reconhecimento do Windows (que abre a barra flutuante de
+            // ditado por cima da barra de menus e da Ilha), avisa para baixar o modelo de fala em Siri 与 Jarvis
+            log!("voz: sem reconhecedor pronto (Whisper ou Groq)");
+            manda(to, msg, gen, Tipo::Erro, tr("O modelo de reconhecimento de fala ainda não está pronto. Abra Ajustes do Sistema > Siri 与 Jarvis e baixe o Whisper (no PC) ou cole a chave do Groq."));
+            if gen == GEN.load(Ordering::SeqCst) {
+                ATIVA.store(false, Ordering::SeqCst);
+                retoma_palavra();
+            }
+            return;
+        }
         if !cad.is_empty() {
             // a gravação própria e a transcrição; o Whisper já abre enquanto a pessoa fala
             whisper_prepara();

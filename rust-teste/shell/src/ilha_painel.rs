@@ -2946,7 +2946,10 @@ unsafe fn px_ajustes_corpo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c
         x += w + fg;
     }
     y += fh + 16.0;
-    y = aj_ouvir(dc, br, ca, y);
+    // 27/12/2026: as opções do assistente (reconhecimento de fala, Whisper, Groq, agente, permissões) saíram daqui e
+    // ficam todas em Ajustes do Sistema > Siri 与 Jarvis; a Ilha só tem o interruptor do assistente de voz.
+    text(dc, br, &tr("O assistente de voz e o reconhecimento de fala ficam em Ajustes do Sistema > Siri 与 Jarvis."), &f.small, rf(ca.left + 2.0, y, ca.right, y + 32.0), GRAY);
+    y += 22.0;
     AJ_ROL.get().2 = y - topo + 8.0;
 }
 include!("ilha_aj_ouvir.rs");

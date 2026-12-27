@@ -25,6 +25,8 @@ use crate::{anim, apps, backdrop, liquid, log, shell, siri_ondas, spotlight, ui,
 const WM_SIRI_FIM: u32 = WM_APP + 70;
 const WM_SIRI_FRAME: u32 = WM_APP + 71;
 const WM_SIRI_VOZ: u32 = WM_APP + 72;
+/// pedaço de texto da resposta em streaming (SSE): lParam = Box<String>, wParam = número da pergunta
+const WM_SIRI_DELTA: u32 = WM_APP + 73;
 const T_PONTOS: usize = 1;
 const T_CURSOR: usize = 2;
 const T_TESTE: usize = 9;
@@ -349,9 +351,14 @@ fn pergunta_cli(pv: &sr::Provedor, q: &str, num: i32, proprio: Option<&str>) -> 
 /// (texto, erro)
 /// proprio: as instruções de quem chama (a IA da Ilha, `pergunta_ilha`); None = as da Siri
 fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
+    pergunta_cb(q, num, proprio, None)
+}
+/// como `pergunta`, mas com um callback que recebe os pedaços de texto conforme chegam (streaming SSE nos serviços
+/// compatíveis com a OpenAI). Sem callback, ou nos outros serviços, o comportamento é o de antes.
+fn pergunta_cb(q: &str, num: i32, proprio: Option<&str>, cb: Option<&dyn Fn(&str)>) -> (String, bool) {
     let p = shell::setting("siri_provedor", "0").parse::<usize>().unwrap_or(0).min(PROVEDORES.len() - 1);
     if p == 0 {
-        return (tr("Escolha um serviço para a Siri em Ajustes do Sistema > Apple Intelligence e Siri."), true);
+        return (tr("Escolha um serviço para a Siri e o Jarvis em Ajustes do Sistema > Siri 与 Jarvis."), true);
     }
     let pv = &PROVEDORES[p];
     if pv.fmt == Formato::Cli {
@@ -374,7 +381,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
     }
     let chave = if pv.precisa_chave { sr::le_chave(p) } else { String::new() };
     if pv.precisa_chave && chave.is_empty() {
-        return (tr("Falta a chave da API. Cole a chave em Ajustes do Sistema > Apple Intelligence e Siri."), true);
+        return (tr("Falta a chave da API. Cole a chave em Ajustes do Sistema > Siri 与 Jarvis."), true);
     }
     if modelo.is_empty() {
         // LM Studio e afins: o modelo carregado
@@ -393,7 +400,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
     drop(chave);
     // o modo agente com um serviço por chave (GitLab #2): a IA da Ilha e a Siri usam as mesmas ferramentas (PowerShell e Nova Drive)
     if !REFLETINDO.with(|f| f.get()) && agente_api_ativo() && pv.fmt == Formato::OpenAi {
-        let r = pergunta_agente_api(pv, &modelo, &cab, &sistema, q, num);
+        let r = pergunta_agente_api(pv, &modelo, &cab, &sistema, q, num, cb);
         drop(cab); // a chave ia no cabeçalho
         return r;
     }
@@ -866,7 +873,8 @@ fn paint() {
     st.resposta_rect = rf(0.0, 0.0, 0.0, 0.0);
     st.copiar_rect = rf(0.0, 0.0, 0.0, 0.0);
     let mut text_w = ww - PAD * 2.0 - ORB - 14.0;
-    let mut a = if st.busy { format!("{}{}", tr("Pensando"), ".".repeat((st.pontos % 3 + 1) as usize)) } else { st.a.clone() };
+    // com o streaming, o que já chegou aparece enquanto pensa; sem nada ainda, os pontinhos
+    let mut a = if st.busy && st.a.is_empty() { format!("{}{}", tr("Pensando"), ".".repeat((st.pontos % 3 + 1) as usize)) } else { st.a.clone() };
     let mut ah = altura_texto(&a, &tf_a, text_w); // a altura do texto inteiro: o painel não cresce aos pulos enquanto ele "digita"
     // a resposta aparece como se fosse digitada (issue #38): ~110 letras por segundo, no máximo 2,2 s
     if !st.busy && !st.entrada && st.answer_at > 0.0 {
@@ -1214,6 +1222,17 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 st.answer_at = anim::now();
                 let _ = KillTimer(h, T_PONTOS);
                 paint(); // o brilho apaga e a resposta entra: os quadros continuam
+            }
+            LRESULT(0)
+        }
+        WM_SIRI_DELTA => {
+            if l.0 != 0 {
+                let t = *Box::from_raw(l.0 as *mut String);
+                if w_.0 as i32 == NUM.load(Ordering::SeqCst) && st.open && st.busy {
+                    st.a.push_str(&t);
+                    st.answer_at = anim::now();
+                    paint();
+                }
             }
             LRESULT(0)
         }
@@ -1580,6 +1599,18 @@ pub fn perguntar_com(q: &str, teste: bool) {
     let st = s();
     let estava_aberta = st.open && unsafe { IsWindowVisible(st.wnd).as_bool() };
     st.teste = teste;
+    // pedido longo/complexo: manda para a fila de tarefas em segundo plano e responde na hora
+    if !teste && crate::tarefas::deve_background(q) {
+        let r = crate::tarefas::inicia(q.to_string(), "siri");
+        st.q = q.to_string();
+        st.a = r;
+        st.busy = false;
+        st.erro = false;
+        st.answer_at = anim::now();
+        mostra_painel(teste);
+        paint();
+        return;
+    }
     if voz::ouvindo() {
         voz::parar();
     }
@@ -1626,7 +1657,20 @@ pub fn perguntar_com(q: &str, teste: bool) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let r = pergunta(&prompt, num, Some(&sistema));
+        // streaming: cada pedaço de texto vai para o painel na hora (sem markdown feio)
+        let cb = |t: &str| {
+            let limpo = t.replace("**", "").replace("__", "").replace('`', "");
+            if limpo.is_empty() {
+                return;
+            }
+            let b = Box::into_raw(Box::new(limpo));
+            unsafe {
+                if PostMessageW(HWND(to as *mut _), WM_SIRI_DELTA, WPARAM(num as usize), LPARAM(b as isize)).is_err() {
+                    drop(Box::from_raw(b));
+                }
+            }
+        };
+        let r = pergunta_cb(&prompt, num, Some(&sistema), Some(&cb));
         let b = Box::into_raw(Box::new(r));
         unsafe {
             if PostMessageW(HWND(to as *mut _), WM_SIRI_FIM, WPARAM(num as usize), LPARAM(b as isize)).is_err() {
@@ -1721,9 +1765,67 @@ fn foto_conteudo(h: f32) {
 
 /// A IA da Ilha (ilha.rs): o mesmo caminho da Siri (serviço, chave, modelo, reservas e pesquisa na web dos Ajustes), com as
 /// instruções da Ilha. Bloqueia: chamada numa thread. Devolve (texto, erro).
+/// tarefa em segundo plano: mesma IA (e mesmas ferramentas), sem ser cancelada pela próxima pergunta da conversa
+pub fn tarefa_ia(sistema: &str, prompt: &str) -> (String, bool) {
+    pergunta(prompt, 0, Some(sistema))
+}
 pub fn pergunta_ilha(sistema: &str, q: &str) -> (String, bool) {
     let s = sr::com_instrucoes(&format!("{sistema} {}", contexto()));
-    pergunta(q, NUM.load(Ordering::SeqCst), Some(&s))
+    let num = NUM.load(Ordering::SeqCst);
+    let p = shell::setting("siri_provedor", "0").parse::<usize>().unwrap_or(0).min(PROVEDORES.len() - 1);
+    // o Claude Code aberto consome o pedido de fala por conta própria (siri_claude_aberto.rs)
+    if PROVEDORES.get(p).is_some_and(|pv| pv.caminho.starts_with("claude ")) {
+        return pergunta(q, num, Some(&s));
+    }
+    // Jarvis com voz: fala enquanto escreve (streaming SSE): cada frase completa já vai para a voz, sem esperar o fim
+    let Some((motor, voz_nome)) = FLUXO_PEDIDO.lock().unwrap().take() else {
+        return pergunta(q, num, Some(&s));
+    };
+    struct Fala {
+        acum: String,
+        falado: usize,
+        parou: bool,
+        comecou: bool,
+    }
+    let fala = Mutex::new(Fala { acum: String::new(), falado: 0, parou: false, comecou: false });
+    let fala_cb = &|t: &str| {
+        let mut f = fala.lock().unwrap();
+        f.acum.push_str(t);
+        if f.parou {
+            return;
+        }
+        let (frases, novo, fontes) = frases_prontas(&f.acum, f.falado, false);
+        f.falado = novo;
+        f.parou = fontes;
+        for fr in frases {
+            if !f.comecou {
+                crate::voz::fluxo_comeca(&motor, &voz_nome);
+                f.comecou = true;
+            }
+            crate::voz::fluxo_trecho(&fr);
+        }
+    };
+    let r = pergunta_cb(q, num, Some(&s), Some(fala_cb));
+    {
+        let mut f = fala.lock().unwrap();
+        if !f.parou {
+            let (frases, _, _) = frases_prontas(&f.acum, f.falado, true);
+            for fr in frases {
+                if !f.comecou {
+                    crate::voz::fluxo_comeca(&motor, &voz_nome);
+                    f.comecou = true;
+                }
+                crate::voz::fluxo_trecho(&fr);
+            }
+        }
+        if f.comecou {
+            crate::voz::fluxo_fim();
+        }
+    }
+    if r.1 {
+        let _ = crate::voz::fluxo_tomou(); // erro: deixa a Ilha falar o aviso, sem consumir a próxima resposta
+    }
+    r
 }
 /// uma pergunta simples sem as ferramentas nem o histórico (para a reflexão de memória em segundo plano): o mesmo
 /// serviço/chave/modelo dos Ajustes, só texto. Bloqueia: chamar numa thread.

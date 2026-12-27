@@ -1,4 +1,4 @@
-//! paginas.cpp (2ª parte): Transparência e Efeitos, Apple Intelligence e Siri, Central de Controle e Ilha Dinâmica.
+﻿//! paginas.cpp (2ª parte): Transparência e Efeitos, Apple Intelligence e Siri, Central de Controle e Ilha Dinâmica.
 #![allow(dead_code)]
 
 use std::rc::Rc;
@@ -423,37 +423,99 @@ pub fn inteligencia() -> Page {
     rows.push(toggle("Sons da Siri e do Spotlight", is1("siri_sons", "0"), flag_set("siri_sons"), "Toca efeitos sonoros ao abrir ou usar a Siri e o Spotlight (usa sons\\siri\\*.wav se presentes)."));
     p.groups.push(g(rows, "Siri", &nota));
     {
-        // o modo em tempo real do Jarvis: microfone + tela em fluxo continuo para o Gemini Live.
-        // A chave e colada aqui (como a da Siri) e fica cifrada nesta conta do Windows.
-        let k = siri::le_chave_live();
+        // o modo em tempo real do Jarvis: microfone + tela em fluxo contínuo. Gemini Live, 通义千问 Qwen-Omni-Realtime
+        // (阿里云百炼) e 豆包实时语音 Seeduplex (火山引擎) — os dois últimos com conexão direta da China e chave própria.
+        let prov = setting("ilha_live_provedor", "gemini").to_lowercase();
+        let chave = siri::le_chave_live_de(&prov);
         let mut r = Vec::new();
-        r.push(toggle("Modo em tempo real (Live)", is1("ilha_live", "0"), flag_set("ilha_live"), "Fala com o Jarvis enquanto ele ve a tela, sem esperar o fim da frase. Precisa da chave abaixo."));
-        r.push(popup("Servico", &["Gemini Live", "OpenAI Realtime (ainda nao ligado)"], move || if setting("ilha_live_provedor", "gemini") == "openai" { 1 } else { 0 }, move |i| set_setting("ilha_live_provedor", if i == 1 { "openai" } else { "gemini" })));
+        r.push(toggle("Modo em tempo real (Live)", is1("ilha_live", "0"), flag_set("ilha_live"), "Fala com o Jarvis enquanto ele ve a tela, sem esperar o fim da frase: microfone e tela vão em fluxo contínuo para o modelo escolhido. Precisa da chave abaixo."));
+        r.push(popup(
+            "Servico",
+            &["Gemini Live (Google · precisa de proxy)", "Qwen-Omni-Realtime (阿里云百炼 · 国内直连)", "豆包 Seeduplex (火山引擎 · 国内直连)", "OpenAI Realtime (ainda nao ligado)"],
+            move || match setting("ilha_live_provedor", "gemini").to_lowercase().as_str() {
+                "qwen" | "dashscope" | "aliyun" | "bailian" => 1,
+                "doubao" | "volc" | "volcengine" | "seeduplex" => 2,
+                "openai" => 3,
+                _ => 0,
+            },
+            |i| {
+                let codigos = ["gemini", "qwen", "doubao", "openai"];
+                let modelos = ["gemini-2.0-flash-exp", "qwen3.5-omni-flash-realtime", "1.2.6.1", ""];
+                let vozes = ["Puck", "Tina", "zh_female_vv_uranus_bigtts", ""];
+                let i = (i.max(0) as usize).min(3);
+                set_setting("ilha_live_provedor", codigos[i]);
+                let atual_m = setting("ilha_live_modelo", "");
+                if atual_m.trim().is_empty() || modelos.contains(&atual_m.as_str()) {
+                    set_setting("ilha_live_modelo", modelos[i]);
+                }
+                let atual_v = setting("ilha_live_voz", "");
+                if atual_v.trim().is_empty() || vozes.contains(&atual_v.as_str()) {
+                    set_setting("ilha_live_voz", vozes[i]);
+                }
+                rebuild();
+            },
+        ));
+        let desc_chave = match prov.as_str() {
+            "qwen" | "dashscope" | "aliyun" | "bailian" => "百炼 API Key：阿里云百炼控制台 → API-KEY 管理（bailian.console.aliyun.com）",
+            "doubao" | "volc" | "volcengine" | "seeduplex" => "火山引擎语音 API Key：控制台 → API Key 管理（console.volcengine.com/speech）",
+            _ => "Gemini API Key（aistudio.google.com）",
+        };
+        let p1 = prov.clone();
         r.push(button("Chave da API", "Colar chave", move || {
             let t = texto_copiado();
-            if !t.is_empty() && t.len() < 400 && !t.contains([' ', '\r', '\n', '\t']) {
-                siri::grava_chave_live(&t);
+            let t = t.trim();
+            if !t.is_empty() && t.len() < 400 && !t.contains(char::is_whitespace) {
+                siri::grava_chave_live_de(&p1, t);
             }
             rebuild();
-        }, &if k.is_empty() { tr("Nenhuma chave. Copie a chave e clique em Colar chave.") } else { siri::chave_mascarada(&k) }));
-        if !k.is_empty() {
-            r.push(button("Apagar a chave deste PC", "Apagar", || {
-                siri::grava_chave_live("");
+        }, &if chave.is_empty() { tr("Nenhuma chave. Copie a chave e clique em Colar chave.") } else { siri::chave_mascarada(&chave) }));
+        if !chave.is_empty() {
+            let p2 = prov.clone();
+            r.push(button("Apagar a chave deste PC", "Apagar", move || {
+                siri::grava_chave_live_de(&p2, "");
                 rebuild();
             }, ""));
         }
+        r.push(note(desc_chave));
+        let (modelo_def, voz_def) = match prov.as_str() {
+            "qwen" | "dashscope" | "aliyun" | "bailian" => ("qwen3.5-omni-flash-realtime", "Tina"),
+            "doubao" | "volc" | "volcengine" | "seeduplex" => ("1.2.6.1", "zh_female_vv_uranus_bigtts"),
+            _ => ("gemini-2.0-flash-exp", "Puck"),
+        };
         r.push(button("Modelo", "Colar nome", move || {
             let t = texto_copiado();
+            let t = t.trim();
             if !t.is_empty() && t.chars().count() < 80 && !t.contains([' ', '\r', '\n', '\t', '"']) {
-                set_setting("ilha_live_modelo", &t);
+                set_setting("ilha_live_modelo", t);
             }
             rebuild();
-        }, &setting("ilha_live_modelo", "gemini-2.0-flash-exp")));
+        }, &setting("ilha_live_modelo", modelo_def)));
+        r.push(button("Voz", "Colar nome", move || {
+            let t = texto_copiado();
+            let t = t.trim();
+            if !t.is_empty() && t.chars().count() < 80 && !t.contains([' ', '\r', '\n', '\t', '"']) {
+                set_setting("ilha_live_voz", t);
+            }
+            rebuild();
+        }, &setting("ilha_live_voz", voz_def)));
+        if prov == "qwen" || prov == "dashscope" || prov == "aliyun" || prov == "bailian" {
+            r.push(button("百炼业务空间 ID", "Colar ID", || {
+                let t = texto_copiado();
+                let t = t.trim();
+                if !t.is_empty() && t.chars().count() < 80 && !t.contains(char::is_whitespace) {
+                    set_setting("ilha_live_workspace", t);
+                }
+                rebuild();
+            }, &setting("ilha_live_workspace", "留空则使用 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 需填业务空间 ID")));
+            r.push(note("Qwen-Omni-Realtime：实时音频+画面输入，语音+文本流式输出，支持 Function Calling 控制电脑。默认 qwen3.5-omni-flash-realtime 走 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 必须填业务空间 ID。"));
+        } else if prov == "doubao" || prov == "volc" || prov == "volcengine" || prov == "seeduplex" {
+            r.push(note("豆包实时语音 Seeduplex（model 1.2.6.1）：中文全双工语音，支持 Function Calling 控制电脑；要上传屏幕画面，把上方模型改成 Doubao-Seed-Realtime-1.0（最多 2 FPS 视频帧）。"));
+        }
         r.push(button("Iniciar sessao agora", "Iniciar (10 min)", || {
             let exe = comum::install_dir().join("bin").join("NovaLiveProbe.exe");
             let _ = std::process::Command::new(exe).arg("--run").arg("600").spawn();
         }, "Abre uma sessao de 10 minutos: fale normalmente; Esc duas vezes para os movimentos na hora."));
-        p.groups.push(g(r, "Tempo real (Realtime)", &tr("Microfone e tela vao para o servico escolhido enquanto a sessao estiver aberta. A chave fica cifrada nesta conta do Windows e nao vai para nenhum repositorio. Sem chave, a sessao avisa e nao abre.")));
+        p.groups.push(g(r, "Tempo real (Realtime · 全双工多模态)", &tr("Microfone e tela vao para o servico escolhido enquanto a sessao estiver aberta. A chave fica cifrada nesta conta do Windows e nao vai para nenhum repositorio. Sem chave, a sessao avisa e nao abre.")));
     }
     {
         // issue #38: instruções personalizadas (o que a Siri sabe sobre você e como responder), num .txt editável
@@ -760,242 +822,8 @@ pub fn ilha_dinamica() -> Page {
     // a IA da Ilha (shell/src/ilha.rs, pedido de 01/12/2026): Win+J, ouve, responde em voz alta e faz ações simples.
     // Funciona mesmo com a ilha desligada (aparece só enquanto conversa). O serviço de IA é o da Siri.
     {
-        let mut ia = vec![toggle("Assistente de voz", is1("ilha_ia", "0"), flag_set_rb("ilha_ia"), "Aperte Win+J e fale: a ilha ouve, responde em voz alta e pode abrir apps e sites, pesquisar no Google e controlar a música, o volume e o timer. Usa o serviço de IA escolhido em Apple Intelligence e Siri.")];
-        if setting("ilha_ia", "0") == "1" {
-            ia.push(toggle("Ler a resposta em voz alta", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), ""));
-            if setting("ilha_ia_voz", "1") == "1" {
-                // o motor da voz: a do Windows (no PC) ou uma realista na nuvem com a chave já colada para a Siri
-                const MOTORES: [&str; 8] = ["windows", "edge", "gemini", "openai", "piper", "azure", "fish", "eleven"];
-                ia.push(popup("Voz", &["Windows (no PC, grátis)", "Edge Neural (natural, grátis)", "Gemini (realista)", "OpenAI (realista)", "Local natural (Piper, no PC, grátis)", "Azure (Microsoft, realista)", "Fish Audio (realista)", "ElevenLabs (realista)"], || {
-                    let v = setting("ilha_ia_motor", "windows");
-                    MOTORES.iter().position(|x| *x == v).unwrap_or(0) as i32
-                }, |i| {
-                    set_setting("ilha_ia_motor", MOTORES[(i.max(0) as usize).min(MOTORES.len() - 1)]);
-                    rebuild();
-                }));
-                let motor = setting("ilha_ia_motor", "windows");
-                if motor == "edge" {
-                    // as vozes neurais do Edge Read Aloud (grátis, sem chave; precisa de internet)
-                    const VOZES_EDGE: [(&str, &str); 10] = [
-                        ("zh-CN-YunxiNeural", "云希 · 中文男声，自然（推荐 Jarvis）"),
-                        ("zh-CN-YunyangNeural", "云扬 · 中文男声，沉稳"),
-                        ("zh-CN-YunjianNeural", "云健 · 中文男声，有力"),
-                        ("zh-CN-XiaoxiaoNeural", "晓晓 · 中文女声，自然"),
-                        ("zh-CN-XiaoyiNeural", "晓伊 · 中文女声，活泼"),
-                        ("en-GB-OliverNeural", "Oliver · English (British male)"),
-                        ("en-GB-HollieNeural", "Hollie · English (British female)"),
-                        ("en-US-GuyNeural", "Guy · English (US male)"),
-                        ("ja-JP-KeitaNeural", "圭太 · 日本語 男性"),
-                        ("pt-BR-AntonioNeural", "Antonio · Português (Brasil)"),
-                    ];
-                    ia.push(popup_v("Voz do Edge Neural", VOZES_EDGE.iter().map(|v| v.1.to_string()).collect(), || {
-                        let n = setting("ilha_ia_voz_edge", "zh-CN-YunxiNeural");
-                        VOZES_EDGE.iter().position(|v| v.0 == n).unwrap_or(0) as i32
-                    }, |i| set_setting("ilha_ia_voz_edge", VOZES_EDGE[(i.max(0) as usize).min(VOZES_EDGE.len() - 1)].0)));
-                    ia.push(note("Vozes neurais da Microsoft pelo serviço de leitura do Edge: grátis, sem chave, com internet. Se a conexão falhar, a voz do Windows lê."));
-                } else if motor == "azure" {
-                    // 01/12/2026: as vozes neurais da Microsoft pela API oficial (Azure Speech); o plano F0 é grátis
-                    const VOZES_AZ: [(&str, &str); 8] = [
-                        ("pt-BR-FranciscaNeural", "Francisca (português)"),
-                        ("pt-BR-AntonioNeural", "Antonio (português)"),
-                        ("pt-BR-ThalitaMultilingualNeural", "Thalita (português, multilíngue)"),
-                        ("pt-BR-MacerioMultilingualNeural", "Macerio (português, multilíngue)"),
-                        ("en-US-AvaMultilingualNeural", "Ava (inglês, multilíngue)"),
-                        ("en-US-AndrewMultilingualNeural", "Andrew (inglês, multilíngue)"),
-                        ("es-ES-ElviraNeural", "Elvira (espanhol)"),
-                        ("fr-FR-DeniseNeural", "Denise (francês)"),
-                    ];
-                    ia.push(popup_v("Voz do Azure", VOZES_AZ.iter().map(|v| tr(v.1)).collect(), || {
-                        let n = setting("ilha_ia_voz_azure", VOZES_AZ[0].0);
-                        VOZES_AZ.iter().position(|v| v.0 == n).unwrap_or(0) as i32
-                    }, |i| set_setting("ilha_ia_voz_azure", VOZES_AZ[(i.max(0) as usize).min(VOZES_AZ.len() - 1)].0)));
-                    const REGIOES: [&str; 10] = ["eastus", "eastus2", "westus2", "centralus", "southcentralus", "brazilsouth", "westeurope", "northeurope", "uksouth", "southeastasia"];
-                    ia.push(popup("Região do recurso", &REGIOES, || {
-                        let r = setting("ilha_ia_azure_regiao", "eastus");
-                        REGIOES.iter().position(|x| *x == r).unwrap_or(0) as i32
-                    }, |i| set_setting("ilha_ia_azure_regiao", REGIOES[(i.max(0) as usize).min(REGIOES.len() - 1)])));
-                    let k = comum::siri::le_chave(100);
-                    let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-                    ia.push(button("Chave do Azure", "Colar chave", || {
-                        let t = texto_copiado();
-                        if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
-                            comum::siri::grava_chave(100, &t);
-                        }
-                        rebuild();
-                    }, &rot));
-                    ia.push(note("Crie grátis um recurso \"Fala\" (Speech) no portal.azure.com, no plano F0 (500 mil caracteres por mês sem custo). Copie a CHAVE 1 e escolha aqui a mesma região do recurso; depois aperte Colar chave. A chave fica cifrada neste PC."));
-                } else if motor == "fish" || motor == "eleven" {
-                    voz_api_ajustes(&mut ia, motor == "fish");
-                } else if motor == "piper" {
-                    // 02/12/2026: as vozes do Piper agora se escolhem na própria Ilha (página Vozes do painel): o catálogo
-                    // inteiro, com amostra, download conferido e remoção. Aqui fica só a voz em uso e o caminho
-                    let loc = comum::idioma::locale().to_lowercase();
-                    let padrao = if loc.starts_with("zh") { "zh_CN-huayan-medium" } else if loc.starts_with("pt") { "pt_BR-faber-medium" } else { "en_US-amy-medium" };
-                    let id = setting("ilha_ia_voz_piper", padrao);
-                    ia.push(note(&format!("{} {}", tr("Voz em uso:"), id)));
-                    ia.push(note("Para ouvir, baixar e trocar entre as mais de 190 vozes do Piper, abra o painel da Ilha Dinâmica e vá em Vozes. Elas rodam no seu PC, sem internet e sem custo."));
-                } else if motor == "gemini" || motor == "openai" {
-                    let gem = motor == "gemini";
-                    // as vozes prontas de cada serviço (a primeira é a padrão)
-                    let vozes: Vec<String> = if gem {
-                        ["Kore", "Aoede", "Leda", "Zephyr", "Sulafat", "Puck", "Charon", "Fenrir", "Orus", "Enceladus"].iter().map(|s| s.to_string()).collect()
-                    } else {
-                        ["marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse", "nova", "onyx", "fable"].iter().map(|s| s.to_string()).collect()
-                    };
-                    let chave_aj: &'static str = if gem { "ilha_ia_voz_gemini" } else { "ilha_ia_voz_openai" };
-                    let (v1, v2) = (vozes.clone(), vozes.clone());
-                    ia.push(popup_v(
-                        if gem { "Voz do Gemini" } else { "Voz da OpenAI" },
-                        vozes,
-                        move || {
-                            let n = setting(chave_aj, "");
-                            v1.iter().position(|v| *v == n).unwrap_or(0) as i32
-                        },
-                        move |i| set_setting(chave_aj, &v2[(i.max(0) as usize).min(v2.len() - 1)]),
-                    ));
-                    let tem_chave = !comum::siri::le_chave(if gem { 1 } else { 3 }).is_empty();
-                    ia.push(note(match (gem, tem_chave) {
-                        (true, false) => "Falta a chave do Google Gemini: cole em Apple Intelligence e Siri (escolha o Gemini, cole a chave e volte ao serviço de antes, se quiser). Sem a chave, a voz do Windows lê.",
-                        (false, false) => "Falta a chave da OpenAI: cole em Apple Intelligence e Siri (escolha a OpenAI, cole a chave e volte ao serviço de antes, se quiser). Sem a chave, a voz do Windows lê.",
-                        (true, true) => "A voz é gerada pelo Gemini com a sua chave. O plano grátis do AI Studio tem um limite de pedidos por dia; passou dele, a voz do Windows lê. A primeira frase começa a tocar enquanto o resto é gerado.",
-                        (false, true) => "A voz é gerada pela OpenAI (gpt-4o-mini-tts) com a sua chave e é cobrada por uso, alguns centavos por resposta. A primeira frase começa a tocar enquanto o resto é gerado.",
-                    }));
-                } else {
-                    let vozes = vozes_do_windows();
-                    let mut opts = vec![tr("Automática")];
-                    opts.extend(vozes.iter().cloned());
-                    let nome_de = |v: &str| -> String { v.rsplit_once(" (").map(|(a, _)| a.to_string()).unwrap_or_else(|| v.to_string()) };
-                    let (v1, v2) = (vozes.clone(), vozes);
-                    ia.push(popup_v(
-                        "Voz do Windows",
-                        opts,
-                        move || {
-                            let n = setting("ilha_ia_voz_nome", "");
-                            v1.iter().position(|v| nome_de(v) == n).map(|i| i as i32 + 1).unwrap_or(0)
-                        },
-                        move |i| set_setting("ilha_ia_voz_nome", &if i <= 0 || i as usize > v2.len() { String::new() } else { nome_de(&v2[i as usize - 1]) }),
-                    ));
-                }
-                // ajustes finos de voz (24/12/2026): velocidade e tom para todas as vozes (Edge SSML, Windows SAPI e
-                // o ritmo das vozes em nuvem), e o modo expressivo que usa a pontuação para dar ênfase e pausas
-                const VELS: [(&str, &str); 7] = [("-20", "Mais devagar (-20%)"), ("-10", "Devagar (-10%)"), ("0", "Normal"), ("10", "Um pouco mais rápido (+10%)"), ("20", "Rápido (+20%)"), ("30", "Muito rápido (+30%)"), ("40", "Acelerado (+40%)")];
-                ia.push(popup("Velocidade da voz", &VELS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
-                    let v = setting("ilha_ia_voz_velocidade", "0");
-                    VELS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
-                }, |i| set_setting("ilha_ia_voz_velocidade", VELS[(i.max(0) as usize).min(VELS.len() - 1)].0)));
-                const TONS: [(&str, &str); 5] = [("-6", "Mais grave (-6 Hz)"), ("-3", "Grave (-3 Hz)"), ("0", "Normal"), ("3", "Brilhante (+3 Hz)"), ("6", "Agudo (+6 Hz)")];
-                ia.push(popup("Tom da voz", &TONS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
-                    let v = setting("ilha_ia_voz_tom", "0");
-                    TONS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
-                }, |i| set_setting("ilha_ia_voz_tom", TONS[(i.max(0) as usize).min(TONS.len() - 1)].0)));
-                ia.push(toggle("Fala expressiva", || setting("ilha_ia_voz_expressivo", "1") != "0", flag_set_rb("ilha_ia_voz_expressivo"), "Usa a pontuação e o tipo de frase para variar a entonação: pausas nas vírgulas e pontos, ênfase em exclamações e perguntas, e pede ao modelo de voz da nuvem um tom mais natural e caloroso."));
-            }
-            // o nome é livre (pedido de 01/12/2026): é o que aparece na ilha, o que ela escuta e como a IA se apresenta
-            let nome_ia = setting("ilha_ia_nome", "Hey Siri");
-            let n2 = nome_ia.clone();
-            ia.push(button("Nome do assistente", "Mudar", move || {
-                crate::ask_text(
-                    &tr("Nome do assistente"),
-                    &tr("Como você quer chamar a sua IA (ex.: Hey Siri, Jarvis, Sexta-feira). Com \"Chamar pelo nome\" ligado, é o que ela escuta."),
-                    "Salvar",
-                    false,
-                    Rc::new(|t: String| {
-                        let n = t.trim();
-                        set_setting("ilha_ia_nome", if (2..=40).contains(&n.chars().count()) { n } else { "Hey Siri" });
-                        rebuild();
-                    }),
-                    &n2,
-                );
-            }, &nome_ia));
-            // como entender o que a pessoa fala (01/12/2026: o reconhecimento do Windows voltava vazio no PC do usuário;
-            // 02/12/2026, build-63: a OpenAI sem crédito. Agora o padrão é grátis: o Whisper no PC e o Groq de reserva)
-            const OUVIR: [&str; 6] = ["auto", "whisper", "groq", "openai", "gemini", "windows"];
-            ia.push(popup("Entender a fala", &["Automático (Whisper no PC, depois Groq)", "Whisper (no PC, grátis)", "Groq (nuvem, grátis)", "OpenAI", "Gemini", "Reconhecimento do Windows"], || {
-                let v = setting("ilha_ia_ouvir", "auto");
-                OUVIR.iter().position(|x| *x == v).unwrap_or(0) as i32
-            }, |i| {
-                set_setting("ilha_ia_ouvir", OUVIR[(i.max(0) as usize).min(OUVIR.len() - 1)]);
-                rebuild();
-            }));
-            let ouvir = setting("ilha_ia_ouvir", "auto");
-            if ouvir != "windows" {
-                // o Whisper no PC: o modelo, o download e o estado
-                use comum::whisper as wh;
-                let padrao = wh::modelo_padrao();
-                ia.push(popup_v("Modelo do Whisper", wh::MODELOS.iter().map(|m| format!("{} · {:.1} GB", tr(m.nome), m.bytes as f64 / 1e9)).collect(), move || {
-                    let v = setting("ilha_whisper_modelo", padrao);
-                    wh::MODELOS.iter().position(|m| m.id == v).unwrap_or(0) as i32
-                }, |i| {
-                    set_setting("ilha_whisper_modelo", wh::MODELOS[(i.max(0) as usize).min(wh::MODELOS.len() - 1)].id);
-                    rebuild();
-                }));
-                let mid = setting("ilha_whisper_modelo", padrao);
-                let fase = wh::FASE.load(std::sync::atomic::Ordering::SeqCst);
-                if fase == 1 || fase == 2 {
-                    let (f, t) = (wh::FEITO.load(std::sync::atomic::Ordering::Relaxed), wh::TOTAL.load(std::sync::atomic::Ordering::Relaxed).max(1));
-                    let pct = (f as f64 * 100.0 / t as f64).round();
-                    let txt = if fase == 2 { tr("Conferindo o arquivo baixado…") } else { format!("{} {pct}% ({:.0} / {:.0} MB)", tr("Baixando o Whisper…"), f as f64 / 1e6, t as f64 / 1e6) };
-                    ia.push(button(&txt, "Cancelar", || {
-                        wh::CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }, &tr("Cancelar")));
-                } else if wh::pronto(&mid) {
-                    let gpu = if wh::motores().iter().any(|m| m.0 == "cuda") { tr("na placa de vídeo (CUDA)") } else { tr("no processador") };
-                    ia.push(note(&format!("{} {gpu}. {}", tr("O Whisper está instalado e roda"), tr("Uma frase volta em cerca de 1 segundo, sem internet e sem custo."))));
-                    let mid2 = mid.clone();
-                    ia.push(button("Modelo baixado", "Remover", move || {
-                        wh::remove_modelo(&mid2);
-                        rebuild();
-                    }, &tr("Remover")));
-                } else {
-                    if fase == 3 {
-                        ia.push(note(&format!("{} {}", tr("O download parou:"), tr(&wh::ERRO.lock().unwrap().clone()))));
-                    }
-                    let falta = wh::falta_baixar(&mid);
-                    let rot = format!("{} ({:.0} MB)", tr("Baixar"), falta as f64 / 1e6);
-                    let mid2 = mid.clone();
-                    ia.push(button("Whisper não instalado", "Baixar", move || {
-                        wh::baixa(&mid2, rebuild);
-                        // a página mostra o progresso enquanto baixa
-                        std::thread::spawn(|| {
-                            while matches!(wh::FASE.load(std::sync::atomic::Ordering::SeqCst), 1 | 2) {
-                                std::thread::sleep(std::time::Duration::from_millis(700));
-                                rebuild();
-                            }
-                        });
-                        rebuild();
-                    }, &rot));
-                    ia.push(note(if wh::tem_nvidia() {
-                        "Baixa o whisper.cpp oficial (motor da placa de vídeo NVIDIA e o de reserva no processador, do GitHub do projeto) e o modelo (do Hugging Face). Tudo é conferido pelo SHA-256 publicado antes de valer."
-                    } else {
-                        "Baixa o whisper.cpp oficial (do GitHub do projeto) e o modelo (do Hugging Face). Tudo é conferido pelo SHA-256 publicado antes de valer. Sem placa da NVIDIA, roda no processador: o modelo Base é o mais leve."
-                    }));
-                }
-                // o Groq: a reserva na nuvem (grátis com conta)
-                let k = comum::siri::le_chave(101);
-                let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-                ia.push(button("Chave do Groq", "Colar chave", || {
-                    let t = texto_copiado();
-                    if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
-                        comum::siri::grava_chave(101, t.trim());
-                    }
-                    rebuild();
-                }, &rot));
-                ia.push(note("O Groq transcreve com o Whisper na nuvem, de graça com uma conta em console.groq.com (API Keys). Copie a chave e aperte Colar chave; ela fica cifrada neste PC. Se o escolhido falhar (sem crédito, limite ou sem internet), a Ilha passa para o próximo grátis e avisa."));
-            }
-            ia.push(toggle("Conversa contínua", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "Depois de responder, a Ilha volta a ouvir sozinha: dá para conversar sem chamar de novo. Ela para quando você fica em silêncio, diz \"pode parar\", \"tchau\" ou \"é só isso\", ou fecha a Ilha."));
-            ia.push(toggle("Interromper falando", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Enquanto a Ilha fala, fale por cima e ela se cala na hora e ouve o que você disse. Com caixa de som alta, um fone de ouvido evita que a própria voz dela interrompa."));
-            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com o Claude Code ou o Codex escolhidos, a IA pode rodar comandos, abrir programas e criar ou editar arquivos neste PC para fazer o que você pede. Antes de algo destrutivo (apagar, desinstalar, enviar, comprar), ela descreve e pede confirmação. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
-            if setting("ilha_ia_agente", "0") == "1" {
-                ia.push(toggle("Modo agente com serviços por chave", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "Com Groq, OpenAI, OpenRouter, Mistral, DeepSeek, xAI ou LM Studio escolhidos (não o Gemini), a IA também pode rodar comandos do PowerShell neste PC. Comandos que apagam, sobrescrevem, desinstalam ou mudam o sistema só rodam depois de você confirmar na conversa. Modelos menores erram mais: ligue só se confiar no que pede."));
-            }
-            ia.push(toggle("Chamar pelo nome", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "Diga o nome do assistente e o pedido, juntos (\"Jarvis, como está o tempo?\") ou separados. O microfone fica ligado o tempo todo (a bolinha laranja acende); com o Whisper baixado, é ele que reconhece o nome, no próprio PC."));
-            if setting("ilha", "0") != "1" {
-                // com a ilha ligada, a opção fica no grupo dela
-                ia.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
-            }
-            ia.push(note("Na ilha aberta, a aba Assistente mostra a conversa, as tarefas, os lembretes, os hábitos e o que a IA guardou na memória (com as rotinas). Peça pela voz: “anota comprar pão”, “me lembra às 15h de ligar pro João”, “marca o hábito de ler”, “lembra que eu sou vegetariano”, “quando eu disser bom dia, toca minha playlist”. Clique no círculo para marcar; botão direito apaga."));
-            ia.push(note("O que você fala é transcrito pelo reconhecimento de fala do Windows e enviado ao serviço de IA escolhido em Apple Intelligence e Siri (Gemini e Groq têm uso grátis; Ollama fica só no PC). A conversa não é guardada."));
-        }
+        // 27/12/2026: as opções do assistente foram para a página própria "Siri 与 Jarvis"; aqui fica só o interruptor.
+        let ia = vec![toggle("Assistente de voz", is1("ilha_ia", "0"), flag_set_rb("ilha_ia"), "打开或关闭语音助手（Jarvis 与 Siri）。大脑服务、模型、语音、语音识别、Agent 与后台任务等所有其他选项都在「系统设置 > Siri 与 Jarvis」。")];
         p.groups.push(g(ia, "Assistente de voz", ""));
     }
     if on {
@@ -1212,4 +1040,269 @@ fn busca_vozes_api(fish: bool) {
             }
         }));
     });
+}
+
+/// o bloco completo do assistente de voz (Jarvis): usado so na pagina propria "Siri 涓?Jarvis"
+pub fn assistente_voz_rows() -> Vec<Row> {
+        let mut ia = vec![toggle("Assistente de voz", is1("ilha_ia", "0"), flag_set_rb("ilha_ia"), "按 Win+J 或点击麦克风说话：语音助手会聆听、语音回答，可打开应用/网站、搜索、控制音乐、音量与计时器。使用上方「模型与实时服务」中选择的 AI 服务。")];
+        if setting("ilha_ia", "0") == "1" {
+            ia.push(toggle("Ler a resposta em voz alta", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), ""));
+            if setting("ilha_ia_voz", "1") == "1" {
+                // o motor da voz: a do Windows (no PC) ou uma realista na nuvem com a chave já colada para a Siri
+                const MOTORES: [&str; 8] = ["windows", "edge", "gemini", "openai", "piper", "azure", "fish", "eleven"];
+                ia.push(popup("Voz", &["Windows (no PC, grátis)", "Edge Neural (natural, grátis)", "Gemini (realista)", "OpenAI (realista)", "Local natural (Piper, no PC, grátis)", "Azure (Microsoft, realista)", "Fish Audio (realista)", "ElevenLabs (realista)"], || {
+                    let v = setting("ilha_ia_motor", "windows");
+                    MOTORES.iter().position(|x| *x == v).unwrap_or(0) as i32
+                }, |i| {
+                    set_setting("ilha_ia_motor", MOTORES[(i.max(0) as usize).min(MOTORES.len() - 1)]);
+                    rebuild();
+                }));
+                let motor = setting("ilha_ia_motor", "windows");
+                if motor == "edge" {
+                    // as vozes neurais do Edge Read Aloud (grátis, sem chave; precisa de internet)
+                    const VOZES_EDGE: [(&str, &str); 10] = [
+                        ("zh-CN-YunxiNeural", "云希 · 中文男声，自然（推荐 Jarvis）"),
+                        ("zh-CN-YunyangNeural", "云扬 · 中文男声，沉稳"),
+                        ("zh-CN-YunjianNeural", "云健 · 中文男声，有力"),
+                        ("zh-CN-XiaoxiaoNeural", "晓晓 · 中文女声，自然"),
+                        ("zh-CN-XiaoyiNeural", "晓伊 · 中文女声，活泼"),
+                        ("en-GB-OliverNeural", "Oliver · English (British male)"),
+                        ("en-GB-HollieNeural", "Hollie · English (British female)"),
+                        ("en-US-GuyNeural", "Guy · English (US male)"),
+                        ("ja-JP-KeitaNeural", "圭太 · 日本語 男性"),
+                        ("pt-BR-AntonioNeural", "Antonio · Português (Brasil)"),
+                    ];
+                    ia.push(popup_v("Voz do Edge Neural", VOZES_EDGE.iter().map(|v| v.1.to_string()).collect(), || {
+                        let n = setting("ilha_ia_voz_edge", "zh-CN-YunxiNeural");
+                        VOZES_EDGE.iter().position(|v| v.0 == n).unwrap_or(0) as i32
+                    }, |i| set_setting("ilha_ia_voz_edge", VOZES_EDGE[(i.max(0) as usize).min(VOZES_EDGE.len() - 1)].0)));
+                    ia.push(note("Vozes neurais da Microsoft pelo serviço de leitura do Edge: grátis, sem chave, com internet. Se a conexão falhar, a voz do Windows lê."));
+                } else if motor == "azure" {
+                    // 01/12/2026: as vozes neurais da Microsoft pela API oficial (Azure Speech); o plano F0 é grátis
+                    const VOZES_AZ: [(&str, &str); 8] = [
+                        ("pt-BR-FranciscaNeural", "Francisca (português)"),
+                        ("pt-BR-AntonioNeural", "Antonio (português)"),
+                        ("pt-BR-ThalitaMultilingualNeural", "Thalita (português, multilíngue)"),
+                        ("pt-BR-MacerioMultilingualNeural", "Macerio (português, multilíngue)"),
+                        ("en-US-AvaMultilingualNeural", "Ava (inglês, multilíngue)"),
+                        ("en-US-AndrewMultilingualNeural", "Andrew (inglês, multilíngue)"),
+                        ("es-ES-ElviraNeural", "Elvira (espanhol)"),
+                        ("fr-FR-DeniseNeural", "Denise (francês)"),
+                    ];
+                    ia.push(popup_v("Voz do Azure", VOZES_AZ.iter().map(|v| tr(v.1)).collect(), || {
+                        let n = setting("ilha_ia_voz_azure", VOZES_AZ[0].0);
+                        VOZES_AZ.iter().position(|v| v.0 == n).unwrap_or(0) as i32
+                    }, |i| set_setting("ilha_ia_voz_azure", VOZES_AZ[(i.max(0) as usize).min(VOZES_AZ.len() - 1)].0)));
+                    const REGIOES: [&str; 10] = ["eastus", "eastus2", "westus2", "centralus", "southcentralus", "brazilsouth", "westeurope", "northeurope", "uksouth", "southeastasia"];
+                    ia.push(popup("Região do recurso", &REGIOES, || {
+                        let r = setting("ilha_ia_azure_regiao", "eastus");
+                        REGIOES.iter().position(|x| *x == r).unwrap_or(0) as i32
+                    }, |i| set_setting("ilha_ia_azure_regiao", REGIOES[(i.max(0) as usize).min(REGIOES.len() - 1)])));
+                    let k = comum::siri::le_chave(100);
+                    let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
+                    ia.push(button("Chave do Azure", "Colar chave", || {
+                        let t = texto_copiado();
+                        if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
+                            comum::siri::grava_chave(100, &t);
+                        }
+                        rebuild();
+                    }, &rot));
+                    ia.push(note("Crie grátis um recurso \"Fala\" (Speech) no portal.azure.com, no plano F0 (500 mil caracteres por mês sem custo). Copie a CHAVE 1 e escolha aqui a mesma região do recurso; depois aperte Colar chave. A chave fica cifrada neste PC."));
+                } else if motor == "fish" || motor == "eleven" {
+                    voz_api_ajustes(&mut ia, motor == "fish");
+                } else if motor == "piper" {
+                    // 02/12/2026: as vozes do Piper agora se escolhem na própria Ilha (página Vozes do painel): o catálogo
+                    // inteiro, com amostra, download conferido e remoção. Aqui fica só a voz em uso e o caminho
+                    let loc = comum::idioma::locale().to_lowercase();
+                    let padrao = if loc.starts_with("zh") { "zh_CN-huayan-medium" } else if loc.starts_with("pt") { "pt_BR-faber-medium" } else { "en_US-amy-medium" };
+                    let id = setting("ilha_ia_voz_piper", padrao);
+                    ia.push(note(&format!("{} {}", tr("Voz em uso:"), id)));
+                    ia.push(note("Para ouvir, baixar e trocar entre as mais de 190 vozes do Piper, abra o painel da Ilha Dinâmica e vá em Vozes. Elas rodam no seu PC, sem internet e sem custo."));
+                } else if motor == "gemini" || motor == "openai" {
+                    let gem = motor == "gemini";
+                    // as vozes prontas de cada serviço (a primeira é a padrão)
+                    let vozes: Vec<String> = if gem {
+                        ["Kore", "Aoede", "Leda", "Zephyr", "Sulafat", "Puck", "Charon", "Fenrir", "Orus", "Enceladus"].iter().map(|s| s.to_string()).collect()
+                    } else {
+                        ["marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse", "nova", "onyx", "fable"].iter().map(|s| s.to_string()).collect()
+                    };
+                    let chave_aj: &'static str = if gem { "ilha_ia_voz_gemini" } else { "ilha_ia_voz_openai" };
+                    let (v1, v2) = (vozes.clone(), vozes.clone());
+                    ia.push(popup_v(
+                        if gem { "Voz do Gemini" } else { "Voz da OpenAI" },
+                        vozes,
+                        move || {
+                            let n = setting(chave_aj, "");
+                            v1.iter().position(|v| *v == n).unwrap_or(0) as i32
+                        },
+                        move |i| set_setting(chave_aj, &v2[(i.max(0) as usize).min(v2.len() - 1)]),
+                    ));
+                    let tem_chave = !comum::siri::le_chave(if gem { 1 } else { 3 }).is_empty();
+                    ia.push(note(match (gem, tem_chave) {
+                        (true, false) => "Falta a chave do Google Gemini: cole em Apple Intelligence e Siri (escolha o Gemini, cole a chave e volte ao serviço de antes, se quiser). Sem a chave, a voz do Windows lê.",
+                        (false, false) => "Falta a chave da OpenAI: cole em Apple Intelligence e Siri (escolha a OpenAI, cole a chave e volte ao serviço de antes, se quiser). Sem a chave, a voz do Windows lê.",
+                        (true, true) => "A voz é gerada pelo Gemini com a sua chave. O plano grátis do AI Studio tem um limite de pedidos por dia; passou dele, a voz do Windows lê. A primeira frase começa a tocar enquanto o resto é gerado.",
+                        (false, true) => "A voz é gerada pela OpenAI (gpt-4o-mini-tts) com a sua chave e é cobrada por uso, alguns centavos por resposta. A primeira frase começa a tocar enquanto o resto é gerado.",
+                    }));
+                } else {
+                    let vozes = vozes_do_windows();
+                    let mut opts = vec![tr("Automática")];
+                    opts.extend(vozes.iter().cloned());
+                    let nome_de = |v: &str| -> String { v.rsplit_once(" (").map(|(a, _)| a.to_string()).unwrap_or_else(|| v.to_string()) };
+                    let (v1, v2) = (vozes.clone(), vozes);
+                    ia.push(popup_v(
+                        "Voz do Windows",
+                        opts,
+                        move || {
+                            let n = setting("ilha_ia_voz_nome", "");
+                            v1.iter().position(|v| nome_de(v) == n).map(|i| i as i32 + 1).unwrap_or(0)
+                        },
+                        move |i| set_setting("ilha_ia_voz_nome", &if i <= 0 || i as usize > v2.len() { String::new() } else { nome_de(&v2[i as usize - 1]) }),
+                    ));
+                }
+                // ajustes finos de voz (24/12/2026): velocidade e tom para todas as vozes (Edge SSML, Windows SAPI e
+                // o ritmo das vozes em nuvem), e o modo expressivo que usa a pontuação para dar ênfase e pausas
+                const VELS: [(&str, &str); 7] = [("-20", "Mais devagar (-20%)"), ("-10", "Devagar (-10%)"), ("0", "Normal"), ("10", "Um pouco mais rápido (+10%)"), ("20", "Rápido (+20%)"), ("30", "Muito rápido (+30%)"), ("40", "Acelerado (+40%)")];
+                ia.push(popup("Velocidade da voz", &VELS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
+                    let v = setting("ilha_ia_voz_velocidade", "0");
+                    VELS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
+                }, |i| set_setting("ilha_ia_voz_velocidade", VELS[(i.max(0) as usize).min(VELS.len() - 1)].0)));
+                const TONS: [(&str, &str); 5] = [("-6", "Mais grave (-6 Hz)"), ("-3", "Grave (-3 Hz)"), ("0", "Normal"), ("3", "Brilhante (+3 Hz)"), ("6", "Agudo (+6 Hz)")];
+                ia.push(popup("Tom da voz", &TONS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
+                    let v = setting("ilha_ia_voz_tom", "0");
+                    TONS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
+                }, |i| set_setting("ilha_ia_voz_tom", TONS[(i.max(0) as usize).min(TONS.len() - 1)].0)));
+                ia.push(toggle("Fala expressiva", || setting("ilha_ia_voz_expressivo", "1") != "0", flag_set_rb("ilha_ia_voz_expressivo"), "Usa a pontuação e o tipo de frase para variar a entonação: pausas nas vírgulas e pontos, ênfase em exclamações e perguntas, e pede ao modelo de voz da nuvem um tom mais natural e caloroso."));
+            }
+            // o nome é livre (pedido de 01/12/2026): é o que aparece na ilha, o que ela escuta e como a IA se apresenta
+            let nome_ia = setting("ilha_ia_nome", "Hey Siri");
+            let n2 = nome_ia.clone();
+            ia.push(button("Nome do assistente", "Mudar", move || {
+                crate::ask_text(
+                    &tr("Nome do assistente"),
+                    &tr("Como você quer chamar a sua IA (ex.: Hey Siri, Jarvis, Sexta-feira). Com \"Chamar pelo nome\" ligado, é o que ela escuta."),
+                    "Salvar",
+                    false,
+                    Rc::new(|t: String| {
+                        let n = t.trim();
+                        set_setting("ilha_ia_nome", if (2..=40).contains(&n.chars().count()) { n } else { "Hey Siri" });
+                        rebuild();
+                    }),
+                    &n2,
+                );
+            }, &nome_ia));
+            // como entender o que a pessoa fala (01/12/2026: o reconhecimento do Windows voltava vazio no PC do usuário;
+            // 02/12/2026, build-63: a OpenAI sem crédito. Agora o padrão é grátis: o Whisper no PC e o Groq de reserva)
+            // 语音识别：统一走本地 Whisper（或 Groq 云端）；不再提供会弹出 Windows 语音访问悬浮条的「Windows 语音识别」
+            const OUVIR: [&str; 5] = ["auto", "whisper", "groq", "openai", "gemini"];
+            ia.push(popup("Entender a fala", &["Automático (Whisper no PC, depois Groq)", "Whisper (no PC, grátis)", "Groq (nuvem, grátis)", "OpenAI", "Gemini"], || {
+                let v = setting("ilha_ia_ouvir", "auto");
+                OUVIR.iter().position(|x| *x == v).unwrap_or(0) as i32
+            }, |i| {
+                set_setting("ilha_ia_ouvir", OUVIR[(i.max(0) as usize).min(OUVIR.len() - 1)]);
+                rebuild();
+            }));
+            let ouvir = setting("ilha_ia_ouvir", "auto");
+            if ouvir != "windows" {
+                // o Whisper no PC: o modelo, o download e o estado
+                use comum::whisper as wh;
+                let padrao = wh::modelo_padrao();
+                ia.push(popup_v("Modelo do Whisper", wh::MODELOS.iter().map(|m| format!("{} · {:.1} GB", tr(m.nome), m.bytes as f64 / 1e9)).collect(), move || {
+                    let v = setting("ilha_whisper_modelo", padrao);
+                    wh::MODELOS.iter().position(|m| m.id == v).unwrap_or(0) as i32
+                }, |i| {
+                    set_setting("ilha_whisper_modelo", wh::MODELOS[(i.max(0) as usize).min(wh::MODELOS.len() - 1)].id);
+                    rebuild();
+                }));
+                let mid = setting("ilha_whisper_modelo", padrao);
+                let fase = wh::FASE.load(std::sync::atomic::Ordering::SeqCst);
+                if fase == 1 || fase == 2 {
+                    let (f, t) = (wh::FEITO.load(std::sync::atomic::Ordering::Relaxed), wh::TOTAL.load(std::sync::atomic::Ordering::Relaxed).max(1));
+                    let pct = (f as f64 * 100.0 / t as f64).round();
+                    let txt = if fase == 2 { tr("Conferindo o arquivo baixado…") } else { format!("{} {pct}% ({:.0} / {:.0} MB)", tr("Baixando o Whisper…"), f as f64 / 1e6, t as f64 / 1e6) };
+                    ia.push(button(&txt, "Cancelar", || {
+                        wh::CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }, &tr("Cancelar")));
+                } else if wh::pronto(&mid) {
+                    let gpu = if wh::motores().iter().any(|m| m.0 == "cuda") { tr("na placa de vídeo (CUDA)") } else { tr("no processador") };
+                    ia.push(note(&format!("{} {gpu}. {}", tr("O Whisper está instalado e roda"), tr("Uma frase volta em cerca de 1 segundo, sem internet e sem custo."))));
+                    let mid2 = mid.clone();
+                    ia.push(button("Modelo baixado", "Remover", move || {
+                        wh::remove_modelo(&mid2);
+                        rebuild();
+                    }, &tr("Remover")));
+                } else {
+                    if fase == 3 {
+                        ia.push(note(&format!("{} {}", tr("O download parou:"), tr(&wh::ERRO.lock().unwrap().clone()))));
+                    }
+                    let falta = wh::falta_baixar(&mid);
+                    let rot = format!("{} ({:.0} MB)", tr("Baixar"), falta as f64 / 1e6);
+                    let mid2 = mid.clone();
+                    ia.push(button("Whisper não instalado", "Baixar", move || {
+                        wh::baixa(&mid2, rebuild);
+                        // a página mostra o progresso enquanto baixa
+                        std::thread::spawn(|| {
+                            while matches!(wh::FASE.load(std::sync::atomic::Ordering::SeqCst), 1 | 2) {
+                                std::thread::sleep(std::time::Duration::from_millis(700));
+                                rebuild();
+                            }
+                        });
+                        rebuild();
+                    }, &rot));
+                    ia.push(note(if wh::tem_nvidia() {
+                        "Baixa o whisper.cpp oficial (motor da placa de vídeo NVIDIA e o de reserva no processador, do GitHub do projeto) e o modelo (do Hugging Face). Tudo é conferido pelo SHA-256 publicado antes de valer."
+                    } else {
+                        "Baixa o whisper.cpp oficial (do GitHub do projeto) e o modelo (do Hugging Face). Tudo é conferido pelo SHA-256 publicado antes de valer. Sem placa da NVIDIA, roda no processador: o modelo Base é o mais leve."
+                    }));
+                }
+                // o Groq: a reserva na nuvem (grátis com conta)
+                let k = comum::siri::le_chave(101);
+                let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
+                ia.push(button("Chave do Groq", "Colar chave", || {
+                    let t = texto_copiado();
+                    if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
+                        comum::siri::grava_chave(101, t.trim());
+                    }
+                    rebuild();
+                }, &rot));
+                ia.push(note("O Groq transcreve com o Whisper na nuvem, de graça com uma conta em console.groq.com (API Keys). Copie a chave e aperte Colar chave; ela fica cifrada neste PC. Se o escolhido falhar (sem crédito, limite ou sem internet), a Ilha passa para o próximo grátis e avisa."));
+            }
+            ia.push(toggle("Conversa contínua", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "Depois de responder, a Ilha volta a ouvir sozinha: dá para conversar sem chamar de novo. Ela para quando você fica em silêncio, diz \"pode parar\", \"tchau\" ou \"é só isso\", ou fecha a Ilha."));
+            ia.push(toggle("Interromper falando", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Enquanto a Ilha fala, fale por cima e ela se cala na hora e ouve o que você disse. Com caixa de som alta, um fone de ouvido evita que a própria voz dela interrompa."));
+            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com o Claude Code ou o Codex escolhidos, a IA pode rodar comandos, abrir programas e criar ou editar arquivos neste PC para fazer o que você pede. Antes de algo destrutivo (apagar, desinstalar, enviar, comprar), ela descreve e pede confirmação. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
+            if setting("ilha_ia_agente", "0") == "1" {
+                ia.push(toggle("Modo agente com serviços por chave", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "Com Groq, OpenAI, OpenRouter, Mistral, DeepSeek, xAI ou LM Studio escolhidos (não o Gemini), a IA também pode rodar comandos do PowerShell neste PC. Comandos que apagam, sobrescrevem, desinstalam ou mudam o sistema só rodam depois de você confirmar na conversa. Modelos menores erram mais: ligue só se confiar no que pede."));
+            }
+            ia.push(toggle("Chamar pelo nome", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "Diga o nome do assistente e o pedido, juntos (\"Jarvis, como está o tempo?\") ou separados. O microfone fica ligado o tempo todo (a bolinha laranja acende); com o Whisper baixado, é ele que reconhece o nome, no próprio PC."));
+            if setting("ilha", "0") != "1" {
+                // com a ilha ligada, a opção fica no grupo dela
+                ia.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
+            }
+            ia.push(note("Na ilha aberta, a aba Assistente mostra a conversa, as tarefas, os lembretes, os hábitos e o que a IA guardou na memória (com as rotinas). Peça pela voz: “anota comprar pão”, “me lembra às 15h de ligar pro João”, “marca o hábito de ler”, “lembra que eu sou vegetariano”, “quando eu disser bom dia, toca minha playlist”. Clique no círculo para marcar; botão direito apaga."));
+            ia.push(note("O que você fala é transcrito pelo Whisper no próprio PC (ou pelo Groq, se configurado) e enviado ao serviço de IA escolhido acima. O reconhecimento antigo do Windows saiu porque abria a barra flutuante de acessibilidade por cima da barra de menus e da Ilha."));
+        }
+    ia
+}
+
+
+/// a página própria "Siri 与 Jarvis": cérebro/modelo/realtime (comuns) + Jarvis (voz, ASR, wake, agente) + Siri
+pub fn siri_jarvis() -> Page {
+    let mut p = Page::default();
+    p.groups.push(plain(hero(0xE720, C_PURPLE, "Siri 与 Jarvis", "同一个大脑、同一份持久记忆、同一套能力：Jarvis 有语音播报，Siri 只有文字面板。这里集中管理二者共用的配置与各自专属选项。")));
+    let mut comum = inteligencia();
+    if !comum.groups.is_empty() {
+        comum.groups.remove(0); // tira o hero antigo da página "Siri"
+    }
+    // tira os atalhos do Windows (Copilot/Fala) e deixa o título do grupo de provedores claro para as duas IAs
+    comum.groups.retain(|gr| gr.title != "Assistente e Fala");
+    for gr in comum.groups.iter_mut() {
+        if gr.title == "Siri" {
+            gr.title = "模型与实时服务（Siri 与 Jarvis 共用）".into();
+        }
+    }
+    p.groups.extend(comum.groups);
+    p.groups.push(g(vec![note("上面是 Jarvis 和 Siri 共用的大脑服务、API Key、模型、实时（Realtime）模式与自定义指令。下面这一段是 Jarvis 专属。")], "通用（Jarvis 与 Siri 共用）", "两个助手用的是同一个服务、同一个模型、同一份记忆和同一套电脑控制能力。"));
+    p.groups.push(g(assistente_voz_rows(), "Jarvis 专属", "语音输出、语音引擎与音色、语速与语气、语音识别（Whisper）、唤醒词、连续对话、打断、Agent 与后台任务。"));
+    p.groups.push(g(vec![note("Siri 与 Jarvis 共用上方通用的大脑、密钥、模型、实时模式、记忆、权限与 Agent 能力。Siri 保留独立面板外观，只输出文字，不朗读；面板外观与快捷键在 Spotlight / 中央 de Controle 里。")], "Siri 专属", "Siri 面板不朗读，只显示文字；其余能力与 Jarvis 完全一致。"));
+    p
 }

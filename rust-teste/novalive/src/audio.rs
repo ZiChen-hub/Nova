@@ -10,8 +10,9 @@ use comum::windows::Win32::Media::Audio::*;
 
 use crate::Fluxo;
 
-const TAMANHO: usize = 3200; // 100 ms a 16 kHz mono 16 bits
-const QUANTOS: usize = 4;
+// 20 ms a 16 kHz mono 16 bits (640 bytes): o Doubao Seeduplex exige pacotes de 20 ms em ritmo real
+const TAMANHO: usize = 640;
+const QUANTOS: usize = 16;
 
 pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>) -> Result<(), String> {
     let (aviso, espera) = std::sync::mpsc::channel::<Result<(), String>>();

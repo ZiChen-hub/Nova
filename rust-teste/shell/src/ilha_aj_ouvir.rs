@@ -2,7 +2,7 @@
 // Ilha"): quem transcreve (o mesmo ajuste ilha_ia_ouvir do app Ajustes), o modelo do Whisper com baixar/cancelar/remover
 // e o progresso, e colar a chave do Groq. Incluído no ilha_painel.rs.
 
-const AJ_OUVIR: [(&str, &str); 5] = [("auto", "Automático"), ("whisper", "Whisper (no PC)"), ("groq", "Groq"), ("openai", "OpenAI"), ("windows", "Windows")];
+const AJ_OUVIR: [(&str, &str); 4] = [("auto", "Automático"), ("whisper", "Whisper (no PC)"), ("groq", "Groq"), ("openai", "OpenAI")];
 
 /// desenha o bloco a partir de y; devolve o y do fim
 unsafe fn aj_ouvir(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: RectF, mut y: f32) -> f32 {
@@ -22,7 +22,7 @@ unsafe fn aj_ouvir(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: RectF
             x = ca.left;
             y += fh + fg;
         }
-        let simb = ["sparkles", "desktopcomputer", "globe", "globe", "microphone.fill"][i];
+        let simb = ["sparkles", "desktopcomputer", "globe", "globe"][i];
         ficha(dc, br, rf(x, y, x + w, y + fh), simb, &nm, atual == *k, HitId::AjOuvir, i as i32, hexcor(0x0a84ff, 1.0));
         x += w + fg;
     }

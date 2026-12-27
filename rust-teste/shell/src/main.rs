@@ -57,6 +57,7 @@ mod ilha_live; // o modo ao vivo (Gemini Live): microfone e tela em fluxo contí
 mod permissoes; // os níveis de permissão do assistente (só leitura / limitado / completo) e a auditoria do que ele fez
 mod macros; // macros: gravar uma sequência de ações na tela e repeti-la depois com um nome
 mod remoto; // a ponte do celular: página na rede local (com token) para mandar frases ao Jarvis
+mod tarefas; // tarefas em segundo plano ("Jarvis que se divide"): pedidos longos rodam em background, com Codex/Claude Code ou o agente interno
 mod isla_bridge;
 mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
 mod espectro; // o espectro da música para o visualizador da Ilha
