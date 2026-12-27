@@ -22,8 +22,9 @@ fn fala_qwen(texto: &str, voz: &str, gen: i32) -> bool {
     drop(chave);
     let t0 = agora();
     let mut sse: Vec<u8> = Vec::new();
+    let mut bruto: Vec<u8> = Vec::new();
+    let mut cabecalho: Option<bool> = None; // Some(true): é WAV, Some(false): PCM cru
     let mut tocou = false;
-    let mut parar = false;
     let mut erro: Vec<u8> = Vec::new();
     let st = http_aos_pedacos_em(&host, 443, "/api/v1/services/aigc/multimodal-generation/generation", &cab, corpo.as_bytes(), &mut |d: &[u8]| {
         sse.extend_from_slice(d);
@@ -40,22 +41,40 @@ fn fala_qwen(texto: &str, voz: &str, gen: i32) -> bool {
                 }
                 if let Some((b64, _)) = siri::jle(js, "data", 0) {
                     if !b64.is_empty() {
-                        let pcm = de_base64(&b64);
-                        if gen == FALA_GEN.load(Ordering::SeqCst) && !pcm.is_empty() && wo_toca_taxa(&pcm[..pcm.len() & !1], gen, 24000) {
-                            if !tocou {
-                                log!("voz: qwen tts começou a falar em {} ms", agora() - t0);
-                            }
-                            tocou = true;
-                            let fim_wo = WO.lock().unwrap().fim;
-                            FALA_FIM.store(fim_wo.max(agora() + 30000), Ordering::SeqCst);
-                        }
+                        bruto.extend_from_slice(&de_base64(&b64));
                     }
                 } else if js.contains("\"code\"") && !js.contains("\"code\":\"\"") {
                     log!("voz: qwen tts erro: {}", js.chars().take(240).collect::<String>());
                 }
             }
         }
-        !parar && gen == FALA_GEN.load(Ordering::SeqCst)
+        // 流的开头是一个完整 WAV 容器（RIFF/WAVE/fmt/data...）：跳过文件头，只播放 data 里的 PCM 16-bit 24 kHz
+        if cabecalho.is_none() && bruto.len() >= 12 {
+            cabecalho = Some(bruto.starts_with(b"RIFF"));
+        }
+        if cabecalho == Some(true) {
+            if let Some(k) = bruto.windows(4).position(|w| w == b"data") {
+                if bruto.len() >= k + 8 {
+                    bruto.drain(..k + 8);
+                    cabecalho = Some(false);
+                }
+            } else {
+                bruto.clear(); // ainda no cabeçalho: não deixa crescer
+            }
+        }
+        if cabecalho == Some(false) && bruto.len() >= 2 && gen == FALA_GEN.load(Ordering::SeqCst) {
+            let n = bruto.len() & !1;
+            let pcm: Vec<u8> = bruto.drain(..n).collect();
+            if !pcm.is_empty() && wo_toca_taxa(&pcm, gen, 24000) {
+                if !tocou {
+                    log!("voz: qwen tts começou a falar em {} ms", agora() - t0);
+                }
+                tocou = true;
+                let fim_wo = WO.lock().unwrap().fim;
+                FALA_FIM.store(fim_wo.max(agora() + 30000), Ordering::SeqCst);
+            }
+        }
+        gen == FALA_GEN.load(Ordering::SeqCst)
     }, &mut erro);
     if gen != FALA_GEN.load(Ordering::SeqCst) {
         return true;
@@ -68,8 +87,6 @@ fn fala_qwen(texto: &str, voz: &str, gen: i32) -> bool {
         FALA_FIM.store(0, Ordering::SeqCst);
         return false;
     }
-    parar = true;
-    let _ = parar;
     FALA_FIM.store(WO.lock().unwrap().fim + 250, Ordering::SeqCst);
     log!("voz: qwen tts terminou de receber em {} ms", agora() - t0);
     true

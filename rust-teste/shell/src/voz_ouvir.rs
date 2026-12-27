@@ -18,6 +18,7 @@ pub const CHAVE_GROQ: usize = 101;
 enum Fonte {
     Whisper,
     Groq,
+    Qwen,
     OpenAI,
     Gemini,
 }
@@ -26,6 +27,7 @@ impl Fonte {
         match self {
             Fonte::Whisper => "Whisper (no PC)",
             Fonte::Groq => "Groq",
+            Fonte::Qwen => "Qwen3-ASR (百炼)",
             Fonte::OpenAI => "OpenAI",
             Fonte::Gemini => "Gemini",
         }
@@ -39,6 +41,7 @@ fn disponivel(f: Fonte) -> bool {
     match f {
         Fonte::Whisper => comum::whisper::pronto(&whisper_modelo()),
         Fonte::Groq => !siri::le_chave(CHAVE_GROQ).is_empty(),
+        Fonte::Qwen => !siri::le_chave_live_de("qwen").trim().is_empty(),
         Fonte::OpenAI => !siri::le_chave(3).is_empty(),
         Fonte::Gemini => !siri::le_chave(1).is_empty(),
     }
@@ -50,12 +53,13 @@ fn cadeia() -> Vec<Fonte> {
     let primeira = match esc.as_str() {
         "whisper" => Some(Fonte::Whisper),
         "groq" => Some(Fonte::Groq),
+        "qwen" => Some(Fonte::Qwen),
         "openai" => Some(Fonte::OpenAI),
         "gemini" => Some(Fonte::Gemini),
         _ => None,
     };
     let mut v: Vec<Fonte> = primeira.into_iter().collect();
-    for f in [Fonte::Whisper, Fonte::Groq] {
+    for f in [Fonte::Whisper, Fonte::Groq, Fonte::Qwen] {
         if !v.contains(&f) {
             v.push(f);
         }
@@ -304,6 +308,46 @@ fn limpa_whisper(t: &str) -> String {
     }
     s.to_string()
 }
+/// Qwen3-ASR-Flash（阿里云百炼，OpenAI 兼容接口）：中文口语/口音/同音字比本机 Base 准很多；用实时会话里填的
+/// Qwen Key 与业务空间 ID（音频会发给阿里云，默认仅在设置里显式选择 Qwen3-ASR 时使用）
+fn transcreve_qwen(wav: &[u8]) -> std::result::Result<String, String> {
+    let chave = siri::le_chave_live_de("qwen");
+    if chave.trim().is_empty() {
+        return Err(tr("sem a chave do Qwen"));
+    }
+    let ws = shell::setting("ilha_live_workspace", "");
+    let host = if ws.trim().is_empty() { "dashscope.aliyuncs.com".to_string() } else { format!("{}.cn-beijing.maas.aliyuncs.com", ws.trim()) };
+    let data_uri = format!("data:audio/wav;base64,{}", base64(wav));
+    let loc = comum::idioma::locale().to_lowercase();
+    let lang = loc.split(['-', '_']).next().unwrap_or("zh");
+    let lang_opcao = if ["zh", "en", "pt", "es", "ja", "ko", "fr", "de", "ru", "ar", "it", "hi", "th", "vi"].contains(&lang) { format!(",\"language\":\"{lang}\"") } else { String::new() };
+    let corpo = format!(
+        "{{\"model\":\"qwen3-asr-flash\",\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"input_audio\",\"input_audio\":{{\"data\":\"{data_uri}\"}}}}]}}],\"stream\":false,\"asr_options\":{{\"enable_itn\":true{lang_opcao}}}}}"
+    );
+    let cab = format!("Authorization: Bearer {}\r\nContent-Type: application/json\r\nUser-Agent: Nova\r\n", chave.trim());
+    drop(chave);
+    let t0 = agora();
+    let mut resp: Vec<u8> = Vec::new();
+    let mut erro: Vec<u8> = Vec::new();
+    let st = http_aos_pedacos_em(&host, 443, "/compatible-mode/v1/chat/completions", &cab, corpo.as_bytes(), &mut |d: &[u8]| {
+        if resp.len() < 4 * 1024 * 1024 {
+            resp.extend_from_slice(d);
+        }
+        true
+    }, &mut erro);
+    if st != 200 {
+        let e = String::from_utf8_lossy(&erro).chars().take(160).collect::<String>();
+        log!("voz: Qwen ASR falhou (HTTP {st} {e})");
+        return Err(if st == 0 { tr("sem conexão") } else { format!("Qwen ASR HTTP {st} {e}") });
+    }
+    let corpo = String::from_utf8_lossy(&resp);
+    let t = siri::jle(&corpo, "content", 0).map(|x| x.0).unwrap_or_default().trim().to_string();
+    log!("voz: Qwen ASR transcreveu {} letras em {} ms", t.chars().count(), agora() - t0);
+    if t.is_empty() {
+        return Err("Qwen ASR devolveu vazio".into());
+    }
+    Ok(t)
+}
 fn transcreve_groq(wav: &[u8]) -> std::result::Result<String, String> {
     let chave = siri::le_chave(CHAVE_GROQ);
     if chave.is_empty() {
@@ -360,6 +404,7 @@ fn transcreve_cadeia(pcm: &[u8], cad: &[Fonte]) -> std::result::Result<String, S
         let r = match f {
             Fonte::Whisper => transcreve_whisper(&wav),
             Fonte::Groq => transcreve_groq(&wav),
+            Fonte::Qwen => transcreve_qwen(&wav),
             Fonte::OpenAI => transcreve(pcm, 3),
             Fonte::Gemini => transcreve(pcm, 1),
         };

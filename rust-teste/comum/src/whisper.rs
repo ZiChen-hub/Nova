@@ -20,10 +20,11 @@ pub struct Modelo {
     pub sha256: &'static str,
     pub nome: &'static str,
 }
-pub const MODELOS: [Modelo; 3] = [
+pub const MODELOS: [Modelo; 4] = [
     Modelo { id: "turbo", arquivo: "ggml-large-v3-turbo.bin", bytes: 1_624_555_275, sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", nome: "Turbo (large-v3-turbo)" },
     Modelo { id: "turbo-q5", arquivo: "ggml-large-v3-turbo-q5_0.bin", bytes: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", nome: "Turbo compacto (large-v3-turbo q5)" },
-    Modelo { id: "base", arquivo: "ggml-base.bin", bytes: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", nome: "Base (PCs fracos)" },
+    Modelo { id: "small", arquivo: "ggml-small.bin", bytes: 487_601_967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", nome: "Small (更准，CPU 可用)" },
+    Modelo { id: "base", arquivo: "ggml-base.bin", bytes: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", nome: "Base (最轻最快)" },
 ];
 /// (id, arquivo da release, bytes, sha256)
 pub struct Motor {

@@ -1302,8 +1302,8 @@ pub fn assistente_voz_rows() -> Vec<Row> {
             // como entender o que a pessoa fala (01/12/2026: o reconhecimento do Windows voltava vazio no PC do usuário;
             // 02/12/2026, build-63: a OpenAI sem crédito. Agora o padrão é grátis: o Whisper no PC e o Groq de reserva)
             // 语音识别：统一走本地 Whisper（或 Groq 云端）；不再提供会弹出 Windows 语音访问悬浮条的「Windows 语音识别」
-            const OUVIR: [&str; 5] = ["auto", "whisper", "groq", "openai", "gemini"];
-            ia.push(popup("语音识别（关闭实时全双工时使用）", &["自动（优先本机 Whisper，其次 Groq）", "Whisper（本机，免费）", "Groq（云端，免费）", "OpenAI", "Gemini"], || {
+            const OUVIR: [&str; 6] = ["auto", "whisper", "groq", "qwen", "openai", "gemini"];
+            ia.push(popup("语音识别（关闭实时全双工时使用）", &["自动（优先本机 Whisper，其次 Groq/Qwen）", "Whisper（本机，免费）", "Groq（云端，免费）", "Qwen3-ASR（阿里云百炼，中文更准）", "OpenAI", "Gemini"], || {
                 let v = setting("ilha_ia_ouvir", "auto");
                 OUVIR.iter().position(|x| *x == v).unwrap_or(0) as i32
             }, |i| {
@@ -1311,6 +1311,9 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 rebuild();
             }));
             let ouvir = setting("ilha_ia_ouvir", "auto");
+            if ouvir == "qwen" {
+                ia.push(note("Qwen3-ASR 使用上方「实时全双工会话」里填写的 Qwen（DashScope）Key 与百炼业务空间 ID，中文口语、口音、较快语速和嘈杂环境下的准确率明显优于本机 Base 模型；语音会发送到阿里云百炼。若希望完全本机识别，可在下方把 Whisper 模型换成 Small（更准）或 Turbo（显卡）。"));
+            }
             if ouvir != "windows" {
                 // o Whisper no PC: o modelo, o download e o estado
                 use comum::whisper as wh;
