@@ -24,6 +24,10 @@ fn base() -> PathBuf {
     let _ = std::fs::create_dir_all(&p);
     p
 }
+/// a pasta onde ficam as tarefas em segundo plano (botão dos Ajustes)
+pub fn pasta_base() -> PathBuf {
+    base()
+}
 fn agora() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -93,11 +97,27 @@ fn executa(q: &str, pasta: &Path, origem: &str) -> (String, String) {
             .iter()
             .any(|k| l.contains(k));
     if longo {
-        if let Some(saida) = roda_codex(q, pasta) {
-            return ("Codex".into(), saida);
-        }
-        if let Some(saida) = roda_claude(q, pasta) {
-            return ("Claude Code".into(), saida);
+        let pref = crate::shell::setting("ilha_tarefas_cli", "auto");
+        match pref.as_str() {
+            "interno" => {}
+            "codex" => {
+                if let Some(saida) = roda_codex(q, pasta) {
+                    return ("Codex".into(), saida);
+                }
+            }
+            "claude" => {
+                if let Some(saida) = roda_claude(q, pasta) {
+                    return ("Claude Code".into(), saida);
+                }
+            }
+            _ => {
+                if let Some(saida) = roda_codex(q, pasta) {
+                    return ("Codex".into(), saida);
+                }
+                if let Some(saida) = roda_claude(q, pasta) {
+                    return ("Claude Code".into(), saida);
+                }
+            }
         }
     }
     // agente interno (mesmo cérebro configurado, com ferramentas do PC)

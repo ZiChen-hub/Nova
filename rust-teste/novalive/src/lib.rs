@@ -19,8 +19,10 @@ use std::time::{Duration, Instant};
 
 /// quem recebe o que o modelo diz e executa o que ele pede (o Shell liga no nova-drive)
 pub trait Brain: Send + Sync {
-    /// texto do modelo (legenda do que ele está falando, ou a transcrição do que a pessoa disse)
+    /// texto do modelo (legenda do que ele está falando)
     fn texto(&self, t: &str);
+    /// transcrição do que a pessoa falou (legenda de entrada), separada do texto do modelo
+    fn transcricao(&self, _t: &str) {}
     /// executa uma ferramenta e devolve o resultado para o modelo
     fn ferramenta(&self, nome: &str, args: &str) -> String;
     /// avisos de estado ("connected", "interrupted", "closed"...), opcional
@@ -93,7 +95,14 @@ impl Config {
                 };
                 format!("wss://{host}/api-ws/v1/realtime?model={modelo}")
             }
-            Provedor::Doubao => "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue".to_string(),
+            Provedor::Doubao => {
+                // Doubao-Seed-Realtime-1.0 (video + audio) usa /api/v3/realtime; o Seeduplex (voz) usa /api/v3/duplex/realtime/dialogue
+                if omni::doubao_seed_realtime(self) {
+                    "wss://openspeech.bytedance.com/api/v3/realtime".to_string()
+                } else {
+                    "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue".to_string()
+                }
+            }
         }
     }
     /// cabecalhos extras (o OpenAI Realtime usa Authorization; o Gemini leva a chave na URL)
@@ -152,10 +161,11 @@ impl Handle {
 /// le mensagens ate uma que satisfaca `contem` (ou um erro do servico); limite total de tempo
 fn le_setup(ws: &ws::Ws, contem: &dyn Fn(&str) -> bool, limite: Duration) -> Result<String, String> {
     let inicio = Instant::now();
+    let mut ultimo = String::new();
     loop {
         let resta = limite.checked_sub(inicio.elapsed()).unwrap_or(Duration::ZERO);
         if resta.is_zero() {
-            return Err("timeout".into());
+            return Err(if ultimo.is_empty() { "timeout".into() } else { format!("timeout (last message: {})", resumo(&ultimo)) });
         }
         let (dados, _) = ws.receber_com_limite(resta)?;
         let texto = String::from_utf8_lossy(&dados).to_string();
@@ -165,6 +175,21 @@ fn le_setup(ws: &ws::Ws, contem: &dyn Fn(&str) -> bool, limite: Duration) -> Res
         if contem(&texto) {
             return Ok(texto);
         }
+        ultimo = texto;
+    }
+}
+
+/// erro de conexao com uma dica util quando o servico recusa a chave (o Doubao usa uma chave propria do console de voz)
+fn dica_de_erro(prov: Provedor, e: &str) -> String {
+    if e.contains("HTTP 401") {
+        match prov {
+            Provedor::Doubao => format!("{e} — 豆包语音需要「豆包语音控制台 > API Key 管理」(console.volcengine.com/speech) 创建的语音 API Key，不是火山方舟 (ark-) 的密钥；也可以在上方改用 Qwen-Omni-Realtime"),
+            Provedor::Qwen => format!("{e} — 请检查阿里云百炼 API Key 是否正确（百炼控制台 > API-KEY 管理）"),
+            Provedor::Gemini => format!("{e} — 请检查 Gemini API Key 是否正确（aistudio.google.com）"),
+            Provedor::OpenAi => format!("{e} — 请检查 OpenAI API Key 是否正确"),
+        }
+    } else {
+        e.to_string()
     }
 }
 
@@ -177,7 +202,10 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
     if cfg.chave.trim().is_empty() {
         return Err("no API key for the realtime mode: paste one in Settings > Siri & Jarvis > Realtime".into());
     }
-    let ws = ws::Ws::conectar(&cfg.url(), &cfg.cabecalhos())?;
+    let ws = match ws::Ws::conectar(&cfg.url(), &cfg.cabecalhos()) {
+        Ok(w) => w,
+        Err(e) => return Err(dica_de_erro(cfg.provedor, &e)),
+    };
     let prepara = || -> Result<(), String> {
         match cfg.provedor {
             Provedor::Gemini => {
@@ -248,6 +276,14 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
     Ok(Handle { parar, erro, vivo, tx })
 }
 
+/// estado de um turno: ferramentas pendentes e se o serviço já mandou deltas (evita repetir o texto completo no ".done")
+#[derive(Default)]
+pub(crate) struct EstadoTurno {
+    pendentes: usize,
+    saida_delta: bool,
+    entrada_delta: bool,
+}
+
 struct Sessao {
     ws: ws::Ws,
     brain: Arc<dyn Brain>,
@@ -261,7 +297,7 @@ impl Sessao {
         let Sessao { ws, brain, cfg, parar, rx } = self;
         let mut ultimo_quadro = Instant::now();
         let intervalo = Duration::from_millis((1000 / cfg.fps.clamp(1, 4)) as u64);
-        let mut pendentes = 0usize;
+        let mut estado = EstadoTurno::default();
         let mut enviou_audio = false;
         let fecha = || {
             if let Some(m) = omni::fecha(&cfg) {
@@ -327,7 +363,7 @@ impl Sessao {
             match ws.receber_com_limite(Duration::from_millis(60)) {
                 Ok((dados, _binario)) => {
                     let texto = String::from_utf8_lossy(&dados).to_string();
-                    if let Err(e) = trata_msg(&cfg, &ws, brain.as_ref(), &texto, &mut pendentes) {
+                    if let Err(e) = trata_msg(&cfg, &ws, brain.as_ref(), &texto, &mut estado) {
                         return Some(e);
                     }
                 }
@@ -341,7 +377,7 @@ impl Sessao {
     }
 }
 
-fn trata_msg(cfg: &Config, ws: &ws::Ws, brain: &dyn Brain, texto: &str, pendentes: &mut usize) -> Result<(), String> {
+fn trata_msg(cfg: &Config, ws: &ws::Ws, brain: &dyn Brain, texto: &str, estado: &mut EstadoTurno) -> Result<(), String> {
     if cfg.provedor == Provedor::Gemini {
         if let Some(resp) = gemini::tool_response(cfg, texto, brain) {
             ws.enviar_texto(&resp)?;
@@ -350,9 +386,13 @@ fn trata_msg(cfg: &Config, ws: &ws::Ws, brain: &dyn Brain, texto: &str, pendente
         for (pcm, taxa) in gemini::audio_parts(cfg, texto) {
             brain.audio(&pcm, taxa);
         }
-        // legendas: o que a pessoa falou e o que o Jarvis está falando
-        for (_quem, t) in gemini::transcricoes(cfg, texto) {
-            brain.texto(&t);
+        // legendas: a fala da pessoa e a resposta do modelo ficam separadas
+        for (quem, t) in gemini::transcricoes(cfg, texto) {
+            if quem {
+                brain.transcricao(&t);
+            } else {
+                brain.texto(&t);
+            }
         }
         for t in gemini::textos(cfg, texto) {
             brain.texto(&t);
@@ -369,7 +409,7 @@ fn trata_msg(cfg: &Config, ws: &ws::Ws, brain: &dyn Brain, texto: &str, pendente
         }
         return Ok(());
     }
-    for m in omni::trata(cfg, texto, brain, pendentes)? {
+    for m in omni::trata(cfg, texto, brain, estado)? {
         ws.enviar_texto(&m)?;
     }
     Ok(())

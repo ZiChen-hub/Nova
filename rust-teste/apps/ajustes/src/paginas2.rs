@@ -322,7 +322,7 @@ pub fn inteligencia() -> Page {
     let provs = &siri::PROVEDORES;
     let prov = setting("siri_provedor", "0").trim().parse::<usize>().unwrap_or(0).min(provs.len() - 1);
     let nomes: Vec<String> = provs.iter().map(|pv| pv.nome.to_string()).collect();
-    let rp = popup_v("Serviço", nomes, move || prov as i32, |i| {
+    let rp = popup_v("AI 服务商（Siri 与 Jarvis 共用）", nomes, move || prov as i32, |i| {
         set_setting("siri_provedor", &i.to_string());
         let v = &siri::PROVEDORES;
         if i <= 0 || i as usize >= v.len() {
@@ -373,7 +373,7 @@ pub fn inteligencia() -> Page {
             if !ms.is_empty() {
                 let sel = ms.iter().position(|m| *m == atual).unwrap_or(0) as i32;
                 let ms2 = ms.clone();
-                rows.push(popup_v("Modelo", ms, move || sel, move |i| {
+                rows.push(popup_v("模型", ms, move || sel, move |i| {
                     if let Some(m) = ms2.get(i as usize) {
                         set_setting("siri_modelo", m);
                     }
@@ -381,57 +381,61 @@ pub fn inteligencia() -> Page {
                 }));
             }
             let det = if SIRI_BUSCANDO.load(Ordering::SeqCst) != 0 {
-                tr("Buscando os modelos…")
+                tr("正在获取模型列表…")
             } else if !SIRI_ERRO.get().is_empty() {
-                format!("{} {}", tr("Não deu para buscar:"), SIRI_ERRO.get())
+                format!("{} {}", tr("获取失败："), SIRI_ERRO.get())
             } else {
-                tr("Busca no serviço os modelos que a sua conta pode usar agora.")
+                tr("从服务商获取当前账号可用的模型列表。")
             };
-            rows.push(button("Lista de modelos", "Atualizar", move || siri_busca_modelos(prov), &det));
+            rows.push(button("模型列表", "刷新", move || siri_busca_modelos(prov), &det));
             if pv.fmt == siri::Formato::Gemini {
                 // issue #42: respostas com a pesquisa do Google
-                rows.push(toggle("Pesquisar na web", not0("siri_web", "1"), flag_set("siri_web"), "Para notícias, clima e o que aconteceu hoje, o Gemini pesquisa no Google antes de responder."));
+                rows.push(toggle("联网搜索（Google）", not0("siri_web", "1"), flag_set("siri_web"), "遇到新闻、天气或最新信息时，让 Gemini 先用 Google 搜索再回答。"));
             }
-            rows.push(button("Usar outro modelo", "Colar nome", || {
+            rows.push(button("使用其他模型", "粘贴名称", || {
                 let t = texto_copiado();
                 if !t.is_empty() && t.chars().count() < 120 && !t.contains([' ', '\r', '\n', '\t', '"']) {
                     set_setting("siri_modelo", &t);
                 }
                 rebuild();
-            }, "Copie o nome do modelo no site do serviço e cole aqui."));
+            }, "复制服务商网站上的模型名称后粘贴到这里。"));
             if pv.precisa_chave {
                 let k = siri::le_chave(prov);
-                rows.push(button("Chave da API", "Colar chave", move || {
+                rows.push(button("API Key", "粘贴 Key", move || {
                     let t = texto_copiado();
                     if !t.is_empty() && t.len() < 400 && !t.contains([' ', '\r', '\n', '\t']) && siri::grava_chave(prov, &t) {
                         siri_busca_modelos(prov);
                     }
                     rebuild();
-                }, &if k.is_empty() { tr("Nenhuma chave. Copie a chave e clique em Colar chave.") } else { siri::chave_mascarada(&k) }));
+                }, &if k.is_empty() { "还没有 Key：复制 Key 后点击「粘贴 Key」。".to_string() } else { siri::chave_mascarada(&k) }));
                 if !k.is_empty() {
-                    rows.push(button("Apagar a chave deste PC", "Apagar", move || {
+                    rows.push(button("删除本机保存的 Key", "删除", move || {
                         siri::grava_chave(prov, "");
                         rebuild();
                     }, ""));
                 }
-                nota = format!("{} {}", tr("Pegue a chave no site do serviço e use \"Colar chave\". A chave fica cifrada nesta conta do Windows, e as perguntas vão direto do PC para o serviço."), pv.site);
+                nota = format!("在服务商网站获取 Key 后点击「粘贴 Key」。Key 会加密保存在当前 Windows 账户中，提问由本机直接发送给服务商。{}", pv.site);
             } else {
-                nota = format!("{} {}", tr("Roda no próprio PC: as perguntas não saem dele. Abra o app antes de perguntar."), pv.site);
+                nota = format!("在本机运行，提问不会离开电脑；提问前请先打开对应应用。{}", pv.site);
             }
         }
     }
-    rows.push(toggle("Sons da Siri e do Spotlight", is1("siri_sons", "0"), flag_set("siri_sons"), "Toca efeitos sonoros ao abrir ou usar a Siri e o Spotlight (usa sons\\siri\\*.wav se presentes)."));
     p.groups.push(g(rows, "Siri", &nota));
     {
-        // o modo em tempo real do Jarvis: microfone + tela em fluxo contínuo. Gemini Live, 通义千问 Qwen-Omni-Realtime
-        // (阿里云百炼) e 豆包实时语音 Seeduplex (火山引擎) — os dois últimos com conexão direta da China e chave própria.
+        // 实时全双工会话（Siri 与 Jarvis 共用）：开启后，两者的语音输入、语音输出与打字追问都走这里配置的实时模型。
+        // Gemini Live、通义千问 Qwen-Omni-Realtime（阿里云百炼）、豆包实时（火山引擎）— 后两者国内直连、各自独立 Key。
         let prov = setting("ilha_live_provedor", "gemini").to_lowercase();
         let chave = siri::le_chave_live_de(&prov);
         let mut r = Vec::new();
-        r.push(toggle("Modo em tempo real (Live)", is1("ilha_live", "0"), flag_set("ilha_live"), "Fala com o Jarvis enquanto ele ve a tela, sem esperar o fim da frase: microfone e tela vão em fluxo contínuo para o modelo escolhido. Precisa da chave abaixo."));
+        r.push(toggle(
+            "实时全双工会话总开关（Siri 与 Jarvis 共用）",
+            is1("ilha_live", "0"),
+            flag_set("ilha_live"),
+            "开启后：Siri 和 Jarvis 无论语音还是打字都走本组的实时模型。Jarvis 直接播放模型返回的音频并同步显示流式字幕；Siri 不播放音频，只显示流式文字。关闭后：语音输入走下方单独配置的语音识别（Whisper/Groq），Jarvis 的语音输出走单独配置的语音引擎/音色/语速/音调。",
+        ));
         r.push(popup(
-            "Servico",
-            &["Gemini Live (Google · precisa de proxy)", "Qwen-Omni-Realtime (阿里云百炼 · 国内直连)", "豆包 Seeduplex (火山引擎 · 国内直连)", "OpenAI Realtime (ainda nao ligado)"],
+            "实时服务商",
+            &["Gemini Live（Google · 需要代理）", "通义千问 Qwen-Omni-Realtime（阿里云百炼 · 国内直连）", "豆包实时（火山引擎 · 国内直连）", "OpenAI Realtime（暂未接入）"],
             move || match setting("ilha_live_provedor", "gemini").to_lowercase().as_str() {
                 "qwen" | "dashscope" | "aliyun" | "bailian" => 1,
                 "doubao" | "volc" | "volcengine" | "seeduplex" => 2,
@@ -440,12 +444,12 @@ pub fn inteligencia() -> Page {
             },
             |i| {
                 let codigos = ["gemini", "qwen", "doubao", "openai"];
-                let modelos = ["gemini-2.0-flash-exp", "qwen3.5-omni-flash-realtime", "1.2.6.1", ""];
+                let modelos = ["gemini-2.0-flash-exp", "qwen3.5-omni-flash-realtime", "Doubao-Seed-Realtime-1.0", ""];
                 let vozes = ["Puck", "Tina", "zh_female_vv_uranus_bigtts", ""];
                 let i = (i.max(0) as usize).min(3);
                 set_setting("ilha_live_provedor", codigos[i]);
                 let atual_m = setting("ilha_live_modelo", "");
-                if atual_m.trim().is_empty() || modelos.contains(&atual_m.as_str()) {
+                if atual_m.trim().is_empty() || modelos.contains(&atual_m.as_str()) || (i == 2 && (atual_m == "1.2.6.1" || atual_m == "Doubao-Seed-Realtime-1.0")) {
                     set_setting("ilha_live_modelo", modelos[i]);
                 }
                 let atual_v = setting("ilha_live_voz", "");
@@ -457,21 +461,21 @@ pub fn inteligencia() -> Page {
         ));
         let desc_chave = match prov.as_str() {
             "qwen" | "dashscope" | "aliyun" | "bailian" => "百炼 API Key：阿里云百炼控制台 → API-KEY 管理（bailian.console.aliyun.com）",
-            "doubao" | "volc" | "volcengine" | "seeduplex" => "火山引擎语音 API Key：控制台 → API Key 管理（console.volcengine.com/speech）",
+            "doubao" | "volc" | "volcengine" | "seeduplex" => "豆包语音 API Key：火山引擎「豆包语音控制台」→ API Key 管理（console.volcengine.com/speech/new/setting/apikeys）。注意：不是火山方舟（ark- 开头）的密钥，两者不通用。",
             _ => "Gemini API Key（aistudio.google.com）",
         };
         let p1 = prov.clone();
-        r.push(button("Chave da API", "Colar chave", move || {
+        r.push(button("API Key", "粘贴 Key", move || {
             let t = texto_copiado();
             let t = t.trim();
             if !t.is_empty() && t.len() < 400 && !t.contains(char::is_whitespace) {
                 siri::grava_chave_live_de(&p1, t);
             }
             rebuild();
-        }, &if chave.is_empty() { tr("Nenhuma chave. Copie a chave e clique em Colar chave.") } else { siri::chave_mascarada(&chave) }));
+        }, &if chave.is_empty() { "还没有 Key：复制 Key 后点击「粘贴 Key」。".to_string() } else { siri::chave_mascarada(&chave) }));
         if !chave.is_empty() {
             let p2 = prov.clone();
-            r.push(button("Apagar a chave deste PC", "Apagar", move || {
+            r.push(button("删除本机保存的 Key", "删除", move || {
                 siri::grava_chave_live_de(&p2, "");
                 rebuild();
             }, ""));
@@ -479,10 +483,10 @@ pub fn inteligencia() -> Page {
         r.push(note(desc_chave));
         let (modelo_def, voz_def) = match prov.as_str() {
             "qwen" | "dashscope" | "aliyun" | "bailian" => ("qwen3.5-omni-flash-realtime", "Tina"),
-            "doubao" | "volc" | "volcengine" | "seeduplex" => ("1.2.6.1", "zh_female_vv_uranus_bigtts"),
+            "doubao" | "volc" | "volcengine" | "seeduplex" => ("Doubao-Seed-Realtime-1.0", "zh_female_vv_uranus_bigtts"),
             _ => ("gemini-2.0-flash-exp", "Puck"),
         };
-        r.push(button("Modelo", "Colar nome", move || {
+        r.push(button("实时模型", "粘贴名称", move || {
             let t = texto_copiado();
             let t = t.trim();
             if !t.is_empty() && t.chars().count() < 80 && !t.contains([' ', '\r', '\n', '\t', '"']) {
@@ -490,7 +494,7 @@ pub fn inteligencia() -> Page {
             }
             rebuild();
         }, &setting("ilha_live_modelo", modelo_def)));
-        r.push(button("Voz", "Colar nome", move || {
+        r.push(button("实时音色", "粘贴名称", move || {
             let t = texto_copiado();
             let t = t.trim();
             if !t.is_empty() && t.chars().count() < 80 && !t.contains([' ', '\r', '\n', '\t', '"']) {
@@ -499,7 +503,7 @@ pub fn inteligencia() -> Page {
             rebuild();
         }, &setting("ilha_live_voz", voz_def)));
         if prov == "qwen" || prov == "dashscope" || prov == "aliyun" || prov == "bailian" {
-            r.push(button("百炼业务空间 ID", "Colar ID", || {
+            r.push(button("百炼业务空间 ID", "粘贴 ID", || {
                 let t = texto_copiado();
                 let t = t.trim();
                 if !t.is_empty() && t.chars().count() < 80 && !t.contains(char::is_whitespace) {
@@ -507,37 +511,36 @@ pub fn inteligencia() -> Page {
                 }
                 rebuild();
             }, &setting("ilha_live_workspace", "留空则使用 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 需填业务空间 ID")));
-            r.push(note("Qwen-Omni-Realtime：实时音频+画面输入，语音+文本流式输出，支持 Function Calling 控制电脑。默认 qwen3.5-omni-flash-realtime 走 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 必须填业务空间 ID。"));
+            r.push(note("Qwen-Omni-Realtime：实时音频 + 画面输入，语音 + 文本流式输出，支持 Function Calling 控制电脑。默认 qwen3.5-omni-flash-realtime 走 dashscope.aliyuncs.com；qwen3.8-omni-flash-realtime 必须填业务空间 ID。"));
         } else if prov == "doubao" || prov == "volc" || prov == "volcengine" || prov == "seeduplex" {
-            r.push(note("豆包实时语音 Seeduplex（model 1.2.6.1）：中文全双工语音，支持 Function Calling 控制电脑；要上传屏幕画面，把上方模型改成 Doubao-Seed-Realtime-1.0（最多 2 FPS 视频帧）。"));
+            r.push(note("豆包实时：Doubao-Seed-Realtime-1.0 支持音频 + 屏幕画面（2 FPS）输入、音频 + 文字流式输出、Function Calling，服务端模型 1.3.0.0；想只用语音、减少带宽时把模型改为 1.2.6.1（Seeduplex）。"));
         }
-        r.push(button("Iniciar sessao agora", "Iniciar (10 min)", || {
+        r.push(note("开启总开关后，实时模型同时接管 Siri 与 Jarvis：Jarvis 播放模型音频 + 字幕，Siri 只显示文字（静音）。关闭总开关后，两者语音输入用各自 ASR，Jarvis 用下方独立的 TTS 引擎与音色。"));
+        r.push(button("测试实时会话（10 分钟）", "开始测试", || {
             let exe = comum::install_dir().join("bin").join("NovaLiveProbe.exe");
             let _ = std::process::Command::new(exe).arg("--run").arg("600").spawn();
-        }, "Abre uma sessao de 10 minutos: fale normalmente; Esc duas vezes para os movimentos na hora."));
-        p.groups.push(g(r, "Tempo real (Realtime · 全双工多模态)", &tr("Microfone e tela vao para o servico escolhido enquanto a sessao estiver aberta. A chave fica cifrada nesta conta do Windows e nao vai para nenhum repositorio. Sem chave, a sessao avisa e nao abre.")));
+        }, "打开一个 10 分钟的实时会话：直接说话即可；连按两次 Esc 立即停止电脑操作。"));
+        p.groups.push(g(r, "实时全双工会话（Realtime · 全双工多模态）", "麦克风和屏幕会持续发送到所选服务商。Key 加密保存在当前 Windows 账户中，不会上传到任何仓库；缺 Key 时会提示并保持原模式。"));
     }
     {
         // issue #38: instruções personalizadas (o que a Siri sabe sobre você e como responder), num .txt editável
         let ins = siri::instrucoes();
         let det = if ins.is_empty() {
-            tr("Nenhuma. Escreva o que a Siri deve saber sobre você e como ela deve responder.")
+            "还没有自定义指令，点击编辑填写你希望 Siri / Jarvis 知道的信息和回答风格。".to_string()
         } else if ins.chars().count() > 90 {
             format!("{}…", ins.chars().take(90).collect::<String>())
         } else {
             ins
         }
         .replace(['\r', '\n'], " ");
-        p.groups.push(g(vec![button("Instruções personalizadas", "Editar…", || {
+        p.groups.push(g(vec![button("自定义指令（Siri 与 Jarvis 共用）", "编辑…", || {
             let f = siri::arquivo_instrucoes();
             if !f.exists() {
-                let _ = std::fs::write(&f, format!("{}\n{}\n\n", tr("# Instruções personalizadas da Siri: escreva abaixo o que ela deve saber sobre você e como deve responder."), tr("# Linhas que começam com # são ignoradas. Salve o arquivo; vale já na próxima pergunta.")));
+                let _ = std::fs::write(&f, format!("# Siri / Jarvis 自定义指令：在下方写你希望它知道的个人信息、称呼、偏好与回答方式。\n# 以 # 开头的行会被忽略；保存文件后，下一次提问立即生效。\n\n"));
             }
             shell_open(&f.to_string_lossy(), None);
-        }, &det)], "", &tr("Vão junto com cada pergunta, em qualquer serviço (inclusive os modelos no PC).")));
+        }, &det)], "自定义指令（Siri 与 Jarvis 共用）", "这些指令会随每次提问一起发送给所选服务商（包括本地模型和实时会话）。"));
     }
-    p.groups.push(plain(hero(0xE720, C_PURPLE, "Assistente e Fala", "No Windows, o assistente é o Copilot e o reconhecimento de fala fica nos ajustes de Fala.")));
-    p.groups.push(g0(vec![uri("Copilot", "ms-copilot:", 0xE99A, C_PURPLE), uri("Fala", "ms-settings:speech", 0xE720, C_GRAY)]));
     p
 }
 
@@ -927,8 +930,8 @@ fn baixa_voz_local(id: &str) {
 fn voz_api_ajustes(ia: &mut Vec<Row>, fish: bool) {
     let (idx, ch_vozes, ch_voz) = if fish { (102usize, "ilha_ia_fish_vozes", "ilha_ia_voz_fish") } else { (103usize, "ilha_ia_eleven_vozes", "ilha_ia_voz_eleven") };
     let k = comum::siri::le_chave(idx);
-    let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-    ia.push(button(if fish { "Chave do Fish Audio" } else { "Chave do ElevenLabs" }, "Colar chave", move || {
+    let rot = if k.is_empty() { "还没有 Key".to_string() } else { comum::siri::chave_mascarada(&k) };
+    ia.push(button(if fish { "Fish Audio Key" } else { "ElevenLabs Key" }, "粘贴 Key", move || {
         let t = texto_copiado();
         if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
             comum::siri::grava_chave(idx, t.trim());
@@ -949,7 +952,7 @@ fn voz_api_ajustes(ia: &mut Vec<Row>, fish: bool) {
     let mut nomes: Vec<String> = Vec::new();
     if fish {
         ids.push(String::new());
-        nomes.push(tr("Padrão do Fish Audio"));
+        nomes.push("Fish Audio 默认音色".to_string());
     }
     for (id, nome) in &lista {
         ids.push(id.clone());
@@ -958,17 +961,17 @@ fn voz_api_ajustes(ia: &mut Vec<Row>, fish: bool) {
     let atual = setting(ch_voz, "");
     if !atual.is_empty() && !ids.contains(&atual) {
         ids.push(atual.clone());
-        nomes.push(format!("{} {}", tr("ID colado:"), atual.chars().take(10).collect::<String>()));
+        nomes.push(format!("已粘贴的 ID：{}", atual.chars().take(10).collect::<String>()));
     }
     if !nomes.is_empty() {
         let ids2 = ids.clone();
         let ids3 = ids.clone();
-        ia.push(popup_v(if fish { "Voz do Fish Audio" } else { "Voz do ElevenLabs" }, nomes, move || {
+        ia.push(popup_v(if fish { "Fish Audio 音色" } else { "ElevenLabs 音色" }, nomes, move || {
             let a = setting(ch_voz, "");
             ids2.iter().position(|x| *x == a).unwrap_or(0) as i32
         }, move |i| set_setting(ch_voz, &ids3[(i.max(0) as usize).min(ids3.len() - 1)])));
     }
-    ia.push(button("Outra voz", "Colar ID da voz", move || {
+    ia.push(button("其他音色", "粘贴音色 ID", move || {
         // o ID sozinho ou o endereço da página da voz (o ID é o último pedaço alfanumérico longo)
         let t = texto_copiado();
         let id = t.trim().split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| p.len() >= 16).last().unwrap_or("").to_string();
@@ -976,18 +979,18 @@ fn voz_api_ajustes(ia: &mut Vec<Row>, fish: bool) {
             set_setting(ch_voz, &id);
         }
         rebuild();
-    }, &tr("Colar ID da voz")));
+    }, "粘贴音色 ID"));
     if !fish {
-        const MODELOS: [(&str, &str); 3] = [("eleven_flash_v2_5", "Flash v2.5 (mais rápido)"), ("eleven_multilingual_v2", "Multilingual v2 (mais natural)"), ("eleven_v3", "v3 (mais expressivo)")];
-        ia.push(popup_v("Modelo do ElevenLabs", MODELOS.iter().map(|m| tr(m.1)).collect(), || {
+        const MODELOS: [(&str, &str); 3] = [("eleven_flash_v2_5", "Flash v2.5（更快）"), ("eleven_multilingual_v2", "Multilingual v2（更自然）"), ("eleven_v3", "v3（更有表现力）")];
+        ia.push(popup_v("ElevenLabs 模型", MODELOS.iter().map(|m| m.1.to_string()).collect(), || {
             let v = setting("ilha_ia_eleven_modelo", MODELOS[0].0);
             MODELOS.iter().position(|m| m.0 == v).unwrap_or(0) as i32
         }, |i| set_setting("ilha_ia_eleven_modelo", MODELOS[(i.max(0) as usize).min(2)].0)));
     }
     ia.push(note(if fish {
-        "Crie a chave em fish.audio/app/api-keys e aperte Colar chave (fica cifrada neste PC). Para usar uma voz da biblioteca, abra a voz em fish.audio, copie o endereço da página e aperte Colar ID da voz. A API do Fish Audio cobra por uso."
+        "在 fish.audio/app/api-keys 创建 Key 并点击「粘贴 Key」（加密保存在本机）。要使用音色库里的音色：在 fish.audio 打开该音色，复制页面地址，再点「粘贴音色 ID」。Fish Audio API 按用量计费。"
     } else {
-        "Crie a chave em elevenlabs.io (Developers > API Keys) e aperte Colar chave (fica cifrada neste PC); as vozes da sua conta aparecem na lista. O plano grátis dá 10 mil caracteres por mês. Para outra voz, copie o ID dela e aperte Colar ID da voz."
+        "在 elevenlabs.io（Developers > API Keys）创建 Key 并点击「粘贴 Key」（加密保存在本机）；账号里的音色会出现在列表中。免费套餐每月 1 万字符。要使用其他音色，复制其 ID 后点「粘贴音色 ID」。"
     }));
 }
 /// busca as vozes da conta (ElevenLabs: /v2/voices; Fish: os modelos da própria conta) e guarda "id|nome;..."
@@ -1044,13 +1047,13 @@ fn busca_vozes_api(fish: bool) {
 
 /// o bloco completo do assistente de voz (Jarvis): usado so na pagina propria "Siri 涓?Jarvis"
 pub fn assistente_voz_rows() -> Vec<Row> {
-        let mut ia = vec![toggle("Assistente de voz", is1("ilha_ia", "0"), flag_set_rb("ilha_ia"), "按 Win+J 或点击麦克风说话：语音助手会聆听、语音回答，可打开应用/网站、搜索、控制音乐、音量与计时器。使用上方「模型与实时服务」中选择的 AI 服务。")];
+        let mut ia = vec![toggle("启用语音助手（总开关，与灵动岛同步）", is1("ilha_ia", "0"), flag_set_rb("ilha_ia"), "打开或关闭语音助手 Jarvis 与 Siri。按 Win+J 或点击麦克风说话：会聆听、语音回答，并打开应用/网站、搜索、控制音乐、音量与计时器。实时全双工开关打开时，语音与打字都走上方的实时模型；关闭时语音输入用下方单独配置的识别。")];
         if setting("ilha_ia", "0") == "1" {
-            ia.push(toggle("Ler a resposta em voz alta", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), ""));
+            ia.push(toggle("朗读回复", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), "关闭实时全双工开关时，Jarvis 的语音输出使用这里的语音引擎、音色、语速与音调。"));
             if setting("ilha_ia_voz", "1") == "1" {
-                // o motor da voz: a do Windows (no PC) ou uma realista na nuvem com a chave já colada para a Siri
+                // 语音引擎：Windows 本地、Edge Neural（免费）、Gemini/OpenAI/Azure/Fish/ElevenLabs 云端、Piper 本地
                 const MOTORES: [&str; 8] = ["windows", "edge", "gemini", "openai", "piper", "azure", "fish", "eleven"];
-                ia.push(popup("Voz", &["Windows (no PC, grátis)", "Edge Neural (natural, grátis)", "Gemini (realista)", "OpenAI (realista)", "Local natural (Piper, no PC, grátis)", "Azure (Microsoft, realista)", "Fish Audio (realista)", "ElevenLabs (realista)"], || {
+                ia.push(popup("语音引擎", &["Windows 本地语音（免费）", "Edge Neural（自然，免费）", "Gemini（真人感）", "OpenAI（真人感）", "Piper 本地自然语音（免费）", "Azure 微软神经语音", "Fish Audio（真人感）", "ElevenLabs（真人感）"], || {
                     let v = setting("ilha_ia_motor", "windows");
                     MOTORES.iter().position(|x| *x == v).unwrap_or(0) as i32
                 }, |i| {
@@ -1072,11 +1075,11 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                         ("ja-JP-KeitaNeural", "圭太 · 日本語 男性"),
                         ("pt-BR-AntonioNeural", "Antonio · Português (Brasil)"),
                     ];
-                    ia.push(popup_v("Voz do Edge Neural", VOZES_EDGE.iter().map(|v| v.1.to_string()).collect(), || {
+                    ia.push(popup_v("Edge Neural 音色", VOZES_EDGE.iter().map(|v| v.1.to_string()).collect(), || {
                         let n = setting("ilha_ia_voz_edge", "zh-CN-YunxiNeural");
                         VOZES_EDGE.iter().position(|v| v.0 == n).unwrap_or(0) as i32
                     }, |i| set_setting("ilha_ia_voz_edge", VOZES_EDGE[(i.max(0) as usize).min(VOZES_EDGE.len() - 1)].0)));
-                    ia.push(note("Vozes neurais da Microsoft pelo serviço de leitura do Edge: grátis, sem chave, com internet. Se a conexão falhar, a voz do Windows lê."));
+                    ia.push(note("微软 Edge 神经网络语音：免费、无需 Key，但需要联网。连接失败时会自动改用 Windows 本地语音。"));
                 } else if motor == "azure" {
                     // 01/12/2026: as vozes neurais da Microsoft pela API oficial (Azure Speech); o plano F0 é grátis
                     const VOZES_AZ: [(&str, &str); 8] = [
@@ -1089,25 +1092,25 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                         ("es-ES-ElviraNeural", "Elvira (espanhol)"),
                         ("fr-FR-DeniseNeural", "Denise (francês)"),
                     ];
-                    ia.push(popup_v("Voz do Azure", VOZES_AZ.iter().map(|v| tr(v.1)).collect(), || {
+                    ia.push(popup_v("Azure 音色", VOZES_AZ.iter().map(|v| tr(v.1)).collect(), || {
                         let n = setting("ilha_ia_voz_azure", VOZES_AZ[0].0);
                         VOZES_AZ.iter().position(|v| v.0 == n).unwrap_or(0) as i32
                     }, |i| set_setting("ilha_ia_voz_azure", VOZES_AZ[(i.max(0) as usize).min(VOZES_AZ.len() - 1)].0)));
                     const REGIOES: [&str; 10] = ["eastus", "eastus2", "westus2", "centralus", "southcentralus", "brazilsouth", "westeurope", "northeurope", "uksouth", "southeastasia"];
-                    ia.push(popup("Região do recurso", &REGIOES, || {
+                    ia.push(popup("Azure 资源区域", &REGIOES, || {
                         let r = setting("ilha_ia_azure_regiao", "eastus");
                         REGIOES.iter().position(|x| *x == r).unwrap_or(0) as i32
                     }, |i| set_setting("ilha_ia_azure_regiao", REGIOES[(i.max(0) as usize).min(REGIOES.len() - 1)])));
                     let k = comum::siri::le_chave(100);
                     let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-                    ia.push(button("Chave do Azure", "Colar chave", || {
+                    ia.push(button("Azure Key", "粘贴 Key", || {
                         let t = texto_copiado();
                         if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
                             comum::siri::grava_chave(100, &t);
                         }
                         rebuild();
                     }, &rot));
-                    ia.push(note("Crie grátis um recurso \"Fala\" (Speech) no portal.azure.com, no plano F0 (500 mil caracteres por mês sem custo). Copie a CHAVE 1 e escolha aqui a mesma região do recurso; depois aperte Colar chave. A chave fica cifrada neste PC."));
+                    ia.push(note("在 portal.azure.com 免费创建「语音服务 (Speech)」资源，F0 套餐每月 50 万字符免费。复制密钥 1 并在此选择相同区域，然后点击「粘贴 Key」；Key 会加密保存在本机。"));
                 } else if motor == "fish" || motor == "eleven" {
                     voz_api_ajustes(&mut ia, motor == "fish");
                 } else if motor == "piper" {
@@ -1116,8 +1119,8 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     let loc = comum::idioma::locale().to_lowercase();
                     let padrao = if loc.starts_with("zh") { "zh_CN-huayan-medium" } else if loc.starts_with("pt") { "pt_BR-faber-medium" } else { "en_US-amy-medium" };
                     let id = setting("ilha_ia_voz_piper", padrao);
-                    ia.push(note(&format!("{} {}", tr("Voz em uso:"), id)));
-                    ia.push(note("Para ouvir, baixar e trocar entre as mais de 190 vozes do Piper, abra o painel da Ilha Dinâmica e vá em Vozes. Elas rodam no seu PC, sem internet e sem custo."));
+                    ia.push(note(&format!("当前使用的音色：{id}")));
+                    ia.push(note("piper 的 190 多种音色可在灵动岛面板的「语音库」中试听、下载与切换；全部在本机运行，无需联网、免费。"));
                 } else if motor == "gemini" || motor == "openai" {
                     let gem = motor == "gemini";
                     // as vozes prontas de cada serviço (a primeira é a padrão)
@@ -1129,7 +1132,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     let chave_aj: &'static str = if gem { "ilha_ia_voz_gemini" } else { "ilha_ia_voz_openai" };
                     let (v1, v2) = (vozes.clone(), vozes.clone());
                     ia.push(popup_v(
-                        if gem { "Voz do Gemini" } else { "Voz da OpenAI" },
+                        if gem { "Gemini 音色" } else { "OpenAI 音色" },
                         vozes,
                         move || {
                             let n = setting(chave_aj, "");
@@ -1139,10 +1142,10 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     ));
                     let tem_chave = !comum::siri::le_chave(if gem { 1 } else { 3 }).is_empty();
                     ia.push(note(match (gem, tem_chave) {
-                        (true, false) => "Falta a chave do Google Gemini: cole em Apple Intelligence e Siri (escolha o Gemini, cole a chave e volte ao serviço de antes, se quiser). Sem a chave, a voz do Windows lê.",
-                        (false, false) => "Falta a chave da OpenAI: cole em Apple Intelligence e Siri (escolha a OpenAI, cole a chave e volte ao serviço de antes, se quiser). Sem a chave, a voz do Windows lê.",
-                        (true, true) => "A voz é gerada pelo Gemini com a sua chave. O plano grátis do AI Studio tem um limite de pedidos por dia; passou dele, a voz do Windows lê. A primeira frase começa a tocar enquanto o resto é gerado.",
-                        (false, true) => "A voz é gerada pela OpenAI (gpt-4o-mini-tts) com a sua chave e é cobrada por uso, alguns centavos por resposta. A primeira frase começa a tocar enquanto o resto é gerado.",
+                        (true, false) => "还缺 Google Gemini 的 Key：请到上方「AI 服务商」选择 Gemini 并粘贴 Key。没有 Key 时会退回 Windows 本地语音。",
+                        (false, false) => "还缺 OpenAI 的 Key：请到上方「AI 服务商」选择 OpenAI 并粘贴 Key。没有 Key 时会退回 Windows 本地语音。",
+                        (true, true) => "语音由 Gemini 使用你的 Key 生成。AI Studio 免费套餐有每日请求上限，超出后会退回 Windows 本地语音；第一句会边生成边播放。",
+                        (false, true) => "语音由 OpenAI（gpt-4o-mini-tts）使用你的 Key 生成，按用量计费（每次回答几分钱）；第一句会边生成边播放。",
                     }));
                 } else {
                     let vozes = vozes_do_windows();
@@ -1151,7 +1154,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     let nome_de = |v: &str| -> String { v.rsplit_once(" (").map(|(a, _)| a.to_string()).unwrap_or_else(|| v.to_string()) };
                     let (v1, v2) = (vozes.clone(), vozes);
                     ia.push(popup_v(
-                        "Voz do Windows",
+                        "Windows 本地音色",
                         opts,
                         move || {
                             let n = setting("ilha_ia_voz_nome", "");
@@ -1162,26 +1165,26 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 }
                 // ajustes finos de voz (24/12/2026): velocidade e tom para todas as vozes (Edge SSML, Windows SAPI e
                 // o ritmo das vozes em nuvem), e o modo expressivo que usa a pontuação para dar ênfase e pausas
-                const VELS: [(&str, &str); 7] = [("-20", "Mais devagar (-20%)"), ("-10", "Devagar (-10%)"), ("0", "Normal"), ("10", "Um pouco mais rápido (+10%)"), ("20", "Rápido (+20%)"), ("30", "Muito rápido (+30%)"), ("40", "Acelerado (+40%)")];
-                ia.push(popup("Velocidade da voz", &VELS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
+                const VELS: [(&str, &str); 7] = [("-20", "更慢（-20%）"), ("-10", "稍慢（-10%）"), ("0", "正常"), ("10", "稍快（+10%）"), ("20", "较快（+20%）"), ("30", "很快（+30%）"), ("40", "最快（+40%）")];
+                ia.push(popup("语速", &VELS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
                     let v = setting("ilha_ia_voz_velocidade", "0");
                     VELS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
                 }, |i| set_setting("ilha_ia_voz_velocidade", VELS[(i.max(0) as usize).min(VELS.len() - 1)].0)));
-                const TONS: [(&str, &str); 5] = [("-6", "Mais grave (-6 Hz)"), ("-3", "Grave (-3 Hz)"), ("0", "Normal"), ("3", "Brilhante (+3 Hz)"), ("6", "Agudo (+6 Hz)")];
-                ia.push(popup("Tom da voz", &TONS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
+                const TONS: [(&str, &str); 5] = [("-6", "更低沉（-6 Hz）"), ("-3", "低沉（-3 Hz）"), ("0", "正常"), ("3", "明亮（+3 Hz）"), ("6", "高亢（+6 Hz）")];
+                ia.push(popup("音调", &TONS.iter().map(|x| x.1).collect::<Vec<_>>(), || {
                     let v = setting("ilha_ia_voz_tom", "0");
                     TONS.iter().position(|x| x.0 == v).unwrap_or(2) as i32
                 }, |i| set_setting("ilha_ia_voz_tom", TONS[(i.max(0) as usize).min(TONS.len() - 1)].0)));
-                ia.push(toggle("Fala expressiva", || setting("ilha_ia_voz_expressivo", "1") != "0", flag_set_rb("ilha_ia_voz_expressivo"), "Usa a pontuação e o tipo de frase para variar a entonação: pausas nas vírgulas e pontos, ênfase em exclamações e perguntas, e pede ao modelo de voz da nuvem um tom mais natural e caloroso."));
+                ia.push(toggle("表现力语调", || setting("ilha_ia_voz_expressivo", "1") != "0", flag_set_rb("ilha_ia_voz_expressivo"), "根据标点与句式变化语气：逗号、句号处停顿，感叹句与疑问句加强语气；云端语音模型还会使用更自然温暖的风格。建议开启。"));
             }
             // o nome é livre (pedido de 01/12/2026): é o que aparece na ilha, o que ela escuta e como a IA se apresenta
             let nome_ia = setting("ilha_ia_nome", "Hey Siri");
             let n2 = nome_ia.clone();
-            ia.push(button("Nome do assistente", "Mudar", move || {
+            ia.push(button("助手名字", "修改", move || {
                 crate::ask_text(
-                    &tr("Nome do assistente"),
-                    &tr("Como você quer chamar a sua IA (ex.: Hey Siri, Jarvis, Sexta-feira). Com \"Chamar pelo nome\" ligado, é o que ela escuta."),
-                    "Salvar",
+                    &tr("助手名字"),
+                    &tr("你想怎么称呼你的 AI（例如 Jarvis、Hey Siri、星期五）。开启「叫名字唤醒」后，它会听这个名字。"),
+                    "保存",
                     false,
                     Rc::new(|t: String| {
                         let n = t.trim();
@@ -1195,7 +1198,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
             // 02/12/2026, build-63: a OpenAI sem crédito. Agora o padrão é grátis: o Whisper no PC e o Groq de reserva)
             // 语音识别：统一走本地 Whisper（或 Groq 云端）；不再提供会弹出 Windows 语音访问悬浮条的「Windows 语音识别」
             const OUVIR: [&str; 5] = ["auto", "whisper", "groq", "openai", "gemini"];
-            ia.push(popup("Entender a fala", &["Automático (Whisper no PC, depois Groq)", "Whisper (no PC, grátis)", "Groq (nuvem, grátis)", "OpenAI", "Gemini"], || {
+            ia.push(popup("语音识别（关闭实时全双工时使用）", &["自动（优先本机 Whisper，其次 Groq）", "Whisper（本机，免费）", "Groq（云端，免费）", "OpenAI", "Gemini"], || {
                 let v = setting("ilha_ia_ouvir", "auto");
                 OUVIR.iter().position(|x| *x == v).unwrap_or(0) as i32
             }, |i| {
@@ -1207,40 +1210,47 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 // o Whisper no PC: o modelo, o download e o estado
                 use comum::whisper as wh;
                 let padrao = wh::modelo_padrao();
-                ia.push(popup_v("Modelo do Whisper", wh::MODELOS.iter().map(|m| format!("{} · {:.1} GB", tr(m.nome), m.bytes as f64 / 1e9)).collect(), move || {
-                    let v = setting("ilha_whisper_modelo", padrao);
-                    wh::MODELOS.iter().position(|m| m.id == v).unwrap_or(0) as i32
+                let salvo = setting("ilha_whisper_modelo", padrao);
+                let efetivo = wh::modelo_efetivo(&salvo);
+                let efetivo_c = efetivo.clone();
+                ia.push(popup_v("Whisper 模型", wh::MODELOS.iter().map(|m| format!("{} · {:.1} GB", tr(m.nome), m.bytes as f64 / 1e9)).collect(), move || {
+                    wh::MODELOS.iter().position(|m| m.id == efetivo_c).unwrap_or(0) as i32
                 }, |i| {
                     set_setting("ilha_whisper_modelo", wh::MODELOS[(i.max(0) as usize).min(wh::MODELOS.len() - 1)].id);
                     rebuild();
                 }));
-                let mid = setting("ilha_whisper_modelo", padrao);
+                let mid = efetivo.clone();
+                if efetivo != salvo && !salvo.is_empty() {
+                    ia.push(note(&format!("当前没有 NVIDIA 显卡：已保存的 {salvo} 在处理器上太慢，实际自动使用较轻的「{}」。", tr(wh::modelo(&efetivo).nome))));
+                } else if efetivo == "base" && !wh::tem_nvidia() {
+                    ia.push(note("当前没有 NVIDIA 显卡：Whisper 在处理器上运行，Base 模型最轻最快（约 1–2 秒/句）。"));
+                }
                 let fase = wh::FASE.load(std::sync::atomic::Ordering::SeqCst);
                 if fase == 1 || fase == 2 {
                     let (f, t) = (wh::FEITO.load(std::sync::atomic::Ordering::Relaxed), wh::TOTAL.load(std::sync::atomic::Ordering::Relaxed).max(1));
                     let pct = (f as f64 * 100.0 / t as f64).round();
-                    let txt = if fase == 2 { tr("Conferindo o arquivo baixado…") } else { format!("{} {pct}% ({:.0} / {:.0} MB)", tr("Baixando o Whisper…"), f as f64 / 1e6, t as f64 / 1e6) };
-                    ia.push(button(&txt, "Cancelar", || {
+                    let txt = if fase == 2 { "正在校验下载的文件…".to_string() } else { format!("正在下载 Whisper… {pct}% ({:.0} / {:.0} MB)", f as f64 / 1e6, t as f64 / 1e6) };
+                    ia.push(button(&txt, "取消", || {
                         wh::CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }, &tr("Cancelar")));
+                    }, "取消"));
                 } else if wh::pronto(&mid) {
-                    let gpu = if wh::motores().iter().any(|m| m.0 == "cuda") { tr("na placa de vídeo (CUDA)") } else { tr("no processador") };
-                    ia.push(note(&format!("{} {gpu}. {}", tr("O Whisper está instalado e roda"), tr("Uma frase volta em cerca de 1 segundo, sem internet e sem custo."))));
+                    let gpu = if wh::motores().iter().any(|m| m.0 == "cuda") { "在显卡上（CUDA）" } else { "在处理器上" };
+                    ia.push(note(&format!("Whisper 已安装，运行{gpu}。一句话约 1 秒返回，无需联网、免费。")));
                     let mid2 = mid.clone();
-                    ia.push(button("Modelo baixado", "Remover", move || {
+                    ia.push(button("已下载的 Whisper 模型", "移除", move || {
                         wh::remove_modelo(&mid2);
                         rebuild();
-                    }, &tr("Remover")));
+                    }, "移除"));
                 } else {
                     if fase == 3 {
-                        ia.push(note(&format!("{} {}", tr("O download parou:"), tr(&wh::ERRO.lock().unwrap().clone()))));
+                        ia.push(note(&format!("下载中断：{}", tr(&wh::ERRO.lock().unwrap().clone()))));
                     }
                     let falta = wh::falta_baixar(&mid);
-                    let rot = format!("{} ({:.0} MB)", tr("Baixar"), falta as f64 / 1e6);
+                    let rot = format!("下载（{:.0} MB）", falta as f64 / 1e6);
                     let mid2 = mid.clone();
-                    ia.push(button("Whisper não instalado", "Baixar", move || {
+                    ia.push(button("Whisper 尚未安装", "下载", move || {
                         wh::baixa(&mid2, rebuild);
-                        // a página mostra o progresso enquanto baixa
+                        // 下载期间刷新进度
                         std::thread::spawn(|| {
                             while matches!(wh::FASE.load(std::sync::atomic::Ordering::SeqCst), 1 | 2) {
                                 std::thread::sleep(std::time::Duration::from_millis(700));
@@ -1250,59 +1260,120 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                         rebuild();
                     }, &rot));
                     ia.push(note(if wh::tem_nvidia() {
-                        "Baixa o whisper.cpp oficial (motor da placa de vídeo NVIDIA e o de reserva no processador, do GitHub do projeto) e o modelo (do Hugging Face). Tudo é conferido pelo SHA-256 publicado antes de valer."
+                        "从项目 GitHub 下载官方 whisper.cpp（含 NVIDIA 显卡引擎与处理器备用引擎）以及 Hugging Face 的模型；全部在通过已发布的 SHA-256 校验后才生效。"
                     } else {
-                        "Baixa o whisper.cpp oficial (do GitHub do projeto) e o modelo (do Hugging Face). Tudo é conferido pelo SHA-256 publicado antes de valer. Sem placa da NVIDIA, roda no processador: o modelo Base é o mais leve."
+                        "从项目 GitHub 下载官方 whisper.cpp 与 Hugging Face 的模型；全部通过 SHA-256 校验后才生效。没有 NVIDIA 显卡时在处理器运行：Base 模型最轻量，速度最快。"
                     }));
                 }
-                // o Groq: a reserva na nuvem (grátis com conta)
+                // Groq 云端备用（免费账号）
                 let k = comum::siri::le_chave(101);
-                let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-                ia.push(button("Chave do Groq", "Colar chave", || {
+                let rot = if k.is_empty() { "还没有 Key".to_string() } else { comum::siri::chave_mascarada(&k) };
+                ia.push(button("Groq Key（云端备用识别）", "粘贴 Key", || {
                     let t = texto_copiado();
                     if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
                         comum::siri::grava_chave(101, t.trim());
                     }
                     rebuild();
                 }, &rot));
-                ia.push(note("O Groq transcreve com o Whisper na nuvem, de graça com uma conta em console.groq.com (API Keys). Copie a chave e aperte Colar chave; ela fica cifrada neste PC. Se o escolhido falhar (sem crédito, limite ou sem internet), a Ilha passa para o próximo grátis e avisa."));
+                ia.push(note("Groq 使用云端 Whisper 转写，在 console.groq.com（API Keys）注册即可免费使用。复制 Key 后点击「粘贴 Key」，会加密保存在本机。若所选识别方式失败（没额度、限流或断网），会自动切到下一个免费方式并提示。"));
             }
-            ia.push(toggle("Conversa contínua", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "Depois de responder, a Ilha volta a ouvir sozinha: dá para conversar sem chamar de novo. Ela para quando você fica em silêncio, diz \"pode parar\", \"tchau\" ou \"é só isso\", ou fecha a Ilha."));
-            ia.push(toggle("Interromper falando", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Enquanto a Ilha fala, fale por cima e ela se cala na hora e ouve o que você disse. Com caixa de som alta, um fone de ouvido evita que a própria voz dela interrompa."));
-            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com o Claude Code ou o Codex escolhidos, a IA pode rodar comandos, abrir programas e criar ou editar arquivos neste PC para fazer o que você pede. Antes de algo destrutivo (apagar, desinstalar, enviar, comprar), ela descreve e pede confirmação. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
+            ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
+            ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
+            ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "选择 Claude Code 或 Codex 时，AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));
             if setting("ilha_ia_agente", "0") == "1" {
-                ia.push(toggle("Modo agente com serviços por chave", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "Com Groq, OpenAI, OpenRouter, Mistral, DeepSeek, xAI ou LM Studio escolhidos (não o Gemini), a IA também pode rodar comandos do PowerShell neste PC. Comandos que apagam, sobrescrevem, desinstalam ou mudam o sistema só rodam depois de você confirmar na conversa. Modelos menores erram mais: ligue só se confiar no que pede."));
+                ia.push(toggle("API 服务也启用 Agent 模式", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "选择 Groq、OpenAI、OpenRouter、Mistral、DeepSeek、xAI 或 LM Studio（不含 Gemini）时，AI 也可以在本机运行 PowerShell 命令。删除、覆盖、卸载或修改系统等命令只有在你于对话中确认后才会执行。小模型更容易出错，请只在信任所提请求时开启。"));
             }
-            ia.push(toggle("Chamar pelo nome", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "Diga o nome do assistente e o pedido, juntos (\"Jarvis, como está o tempo?\") ou separados. O microfone fica ligado o tempo todo (a bolinha laranja acende); com o Whisper baixado, é ele que reconhece o nome, no próprio PC."));
+            // 电脑控制权限（原来在灵动岛面板里，搬到本页并明确约束 Jarvis 与 Siri）
+            const PERMS: [(&str, &str); 3] = [("completo", "完全控制（可点击、输入、运行脚本）"), ("limitado", "受限（可操作界面，但不能运行脚本）"), ("leitura", "只读（只能看屏幕，不能操作）")];
+            ia.push(popup_v("电脑控制权限（Jarvis 与 Siri 共用）", PERMS.iter().map(|x| x.1.to_string()).collect(), || {
+                let v = setting("ilha_ia_perm", "completo");
+                PERMS.iter().position(|x| x.0 == v).unwrap_or(0) as i32
+            }, |i| set_setting("ilha_ia_perm", PERMS[(i.max(0) as usize).min(PERMS.len() - 1)].0)));
+            ia.push(toggle("叫名字唤醒", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "说出助手名字和请求，可以连在一起说（“Jarvis，现在几点？”）或分开说。麦克风会持续开启（橙色指示点亮起）；安装 Whisper 后由它在本地识别名字。"));
             if setting("ilha", "0") != "1" {
-                // com a ilha ligada, a opção fica no grupo dela
-                ia.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
+                // 灵动岛开启时，该选项在灵动岛分组里
+                ia.push(toggle("灵动岛宠物", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "住在灵动岛里的小宠物：静止时眨眼、东张西望；配合语音助手会一起聆听、思考和说话。"));
             }
-            ia.push(note("Na ilha aberta, a aba Assistente mostra a conversa, as tarefas, os lembretes, os hábitos e o que a IA guardou na memória (com as rotinas). Peça pela voz: “anota comprar pão”, “me lembra às 15h de ligar pro João”, “marca o hábito de ler”, “lembra que eu sou vegetariano”, “quando eu disser bom dia, toca minha playlist”. Clique no círculo para marcar; botão direito apaga."));
-            ia.push(note("O que você fala é transcrito pelo Whisper no próprio PC (ou pelo Groq, se configurado) e enviado ao serviço de IA escolhido acima. O reconhecimento antigo do Windows saiu porque abria a barra flutuante de acessibilidade por cima da barra de menus e da Ilha."));
+            ia.push(note("打开灵动岛面板的「助手」页可以看到对话、后台任务、提醒、习惯以及 AI 记住的个人信息（含自动化规则）。可以用语音说：“记一下买面包”、“15 点提醒我给小王打电话”、“打卡读书习惯”、“记住我是素食者”、“当我说早安时播放我的歌单”。点击圆圈标记完成，右键删除。"));
+            ia.push(note("关闭实时全双工时，你的语音由本机 Whisper（或配置的 Groq）转成文字，再发送给上方选择的 AI 服务商。旧版 Windows 语音识别已移除，因为它会弹出悬浮辅助条遮挡菜单栏和灵动岛。"));
+            ia.push(note("电脑控制权限会同时约束 Jarvis 与 Siri 的界面点击、键盘输入与脚本调用（Nova Drive / 终端工具）；所有实际操作都会写入本地审计日志。"));
         }
-    ia
+        ia
 }
 
+/// 把 Jarvis 的选项按用途分成三组：输出与身份 / 输入与识别 / 电脑控制与安全
+fn reparte_voz(ia: Vec<Row>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
+    let mut saida = Vec::new();
+    let mut entrada = Vec::new();
+    let mut controle = Vec::new();
+    let mut atual = 0u8;
+    for r in ia {
+        match r.label.as_str() {
+            "启用语音助手（总开关，与灵动岛同步）" => {
+                saida.push(r);
+                continue;
+            }
+            "朗读回复" => atual = 0,
+            "语音识别（关闭实时全双工时使用）" => atual = 1,
+            "Agent 模式（代理执行）" => atual = 2,
+            "叫名字唤醒" => atual = 1,
+            _ => {}
+        }
+        match atual {
+            0 => saida.push(r),
+            1 => entrada.push(r),
+            _ => controle.push(r),
+        }
+    }
+    (saida, entrada, controle)
+}
 
 /// a página própria "Siri 与 Jarvis": cérebro/modelo/realtime (comuns) + Jarvis (voz, ASR, wake, agente) + Siri
 pub fn siri_jarvis() -> Page {
     let mut p = Page::default();
-    p.groups.push(plain(hero(0xE720, C_PURPLE, "Siri 与 Jarvis", "同一个大脑、同一份持久记忆、同一套能力：Jarvis 有语音播报，Siri 只有文字面板。这里集中管理二者共用的配置与各自专属选项。")));
+    p.groups.push(plain(hero(0xE720, C_PURPLE, "Siri 与 Jarvis", "同一个大脑、同一份持久记忆、同一套能力。上方是两者共用的服务、模型、实时全双工会话与自定义指令；下方是 Jarvis 与 Siri 各自专属的设置。")));
     let mut comum = inteligencia();
     if !comum.groups.is_empty() {
         comum.groups.remove(0); // tira o hero antigo da página "Siri"
     }
-    // tira os atalhos do Windows (Copilot/Fala) e deixa o título do grupo de provedores claro para as duas IAs
-    comum.groups.retain(|gr| gr.title != "Assistente e Fala");
     for gr in comum.groups.iter_mut() {
         if gr.title == "Siri" {
-            gr.title = "模型与实时服务（Siri 与 Jarvis 共用）".into();
+            gr.title = "大脑服务与模型（Siri 与 Jarvis 共用）".into();
         }
     }
     p.groups.extend(comum.groups);
-    p.groups.push(g(vec![note("上面是 Jarvis 和 Siri 共用的大脑服务、API Key、模型、实时（Realtime）模式与自定义指令。下面这一段是 Jarvis 专属。")], "通用（Jarvis 与 Siri 共用）", "两个助手用的是同一个服务、同一个模型、同一份记忆和同一套电脑控制能力。"));
-    p.groups.push(g(assistente_voz_rows(), "Jarvis 专属", "语音输出、语音引擎与音色、语速与语气、语音识别（Whisper）、唤醒词、连续对话、打断、Agent 与后台任务。"));
-    p.groups.push(g(vec![note("Siri 与 Jarvis 共用上方通用的大脑、密钥、模型、实时模式、记忆、权限与 Agent 能力。Siri 保留独立面板外观，只输出文字，不朗读；面板外观与快捷键在 Spotlight / 中央 de Controle 里。")], "Siri 专属", "Siri 面板不朗读，只显示文字；其余能力与 Jarvis 完全一致。"));
+    let (saida, entrada, controle) = reparte_voz(assistente_voz_rows());
+    if !saida.is_empty() {
+        p.groups.push(g(saida, "Jarvis 专属 · 总开关与语音输出", "总开关与灵动岛里的「语音助手」是同一项。关闭实时全双工总开关时，Jarvis 的朗读使用这里的语音引擎、音色、语速与音调；开启后由实时模型直接输出音频。"));
+    }
+    if !entrada.is_empty() {
+        p.groups.push(g(entrada, "Jarvis 专属 · 语音输入与识别", "关闭实时全双工总开关时，语音输入使用这里的语音识别（本机 Whisper 或云端 Groq）、连续对话、说话打断与叫名字唤醒。"));
+    }
+    if !controle.is_empty() {
+        p.groups.push(g(controle, "电脑控制与安全（Siri 与 Jarvis 共用）", "Agent 模式、API 代理执行与电脑控制权限（只读 / 受限 / 完全控制）。权限同时约束 Jarvis 与 Siri。"));
+    }
+    // 后台任务（tarefas.rs）
+    const CLI: [&str; 4] = ["auto", "codex", "claude", "interno"];
+    let tarefas = vec![
+        toggle("后台任务完成时通知我", is1("ilha_tarefas_aviso", "1"), flag_set("ilha_tarefas_aviso"), "长任务完成后在灵动岛弹出通知；Jarvis 还会语音播报摘要。关闭后仍会完成并保存结果，只是不打扰你。"),
+        popup("长任务委托方式", &["自动（优先 Codex，其次 Claude Code）", "仅 Codex CLI", "仅 Claude Code CLI", "仅内置代理（当前 AI 服务）"], || {
+            let v = setting("ilha_tarefas_cli", "auto");
+            CLI.iter().position(|x| *x == v).unwrap_or(0) as i32
+        }, |i| set_setting("ilha_tarefas_cli", CLI[(i.max(0) as usize).min(CLI.len() - 1)])),
+        button("后台任务文件夹", "打开", || {
+            let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("tarefas");
+            shell_open(&p.to_string_lossy(), None);
+        }, "所有后台任务的请求、结果与产出文件（PDF / HTML / 文档等）都保存在这里。"),
+        note("书稿总结、生成 PDF / HTML、编写项目等耗时长的请求会自动转入后台队列：Jarvis / Siri 先立即回复“已转到后台”，你可以继续聊天或做别的事；完成后通知你。也可以直接说“帮我……完成后通知我”。"),
+    ];
+    p.groups.push(g(tarefas, "后台任务（分身任务）", "长任务在后台由 Codex CLI、Claude Code CLI 或内置代理执行，产出文件保存在任务文件夹中。"));
+    // Siri 专属
+    let siri_rows = vec![
+        toggle("Siri 与聚焦的声音", is1("siri_sons", "0"), flag_set("siri_sons"), "打开或使用 Siri、聚焦搜索时播放提示音（存在 sons\\siri\\*.wav 时使用）。"),
+        note("Siri 与 Jarvis 共用上方的大脑服务、模型、实时全双工会话、自定义指令、电脑控制权限与后台任务。"),
+        note("开启实时全双工会话总开关后，Siri 的语音输入与文字提问也走实时模型；Siri 只显示流式文字，不播放音频。关闭开关后，Siri 的语音输入使用「Jarvis 专属 · 语音输入与识别」里配置的那套识别（Whisper / Groq）。"),
+        note("Siri 面板外观与快捷键在「聚焦 / 中央控制」相关设置中管理。"),
+    ];
+    p.groups.push(g(siri_rows, "Siri 专属", "Siri 只输出文字，不朗读；其余能力与 Jarvis 完全一致。"));
     p
 }

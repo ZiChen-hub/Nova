@@ -47,6 +47,15 @@ pub fn tem_nvidia() -> bool {
 pub fn modelo_padrao() -> &'static str {
     if tem_nvidia() { "turbo" } else { "base" }
 }
+/// o modelo que de fato roda: sem NVIDIA, Turbo/Turbo compacto cai para o Base (se instalado), como o Shell faz ao ouvir
+pub fn modelo_efetivo(pedido: &str) -> String {
+    let m = if pedido.trim().is_empty() { modelo_padrao() } else { pedido.trim() };
+    if !tem_nvidia() && (m == "turbo" || m == "turbo-q5") && modelo_instalado("base") {
+        "base".into()
+    } else {
+        m.to_string()
+    }
+}
 pub fn modelo(id: &str) -> &'static Modelo {
     MODELOS.iter().find(|m| m.id == id).unwrap_or(&MODELOS[0])
 }

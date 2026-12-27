@@ -3282,6 +3282,8 @@ struct Ia {
     texto_modo: bool,
     /// o modo ao vivo está aberto (Gemini Live): microfone e tela em fluxo contínuo, a voz chega em pedaços
     live: bool,
+    /// no modo ao vivo, a transcrição da fala atual do usuário está chegando (o próximo pedaço acumula em `ouvido`)
+    live_ouvindo: bool,
     escrito: String,
     escrito_at: f64,
     /// Personalizar: a expressão escolhida para ver no mascote grande
@@ -3361,7 +3363,9 @@ fn step_ia_bars() {
 /// a escuta do nome (ilha_ia_palavra): só com a IA ligada e parada; muda só quando o pedido muda
 fn ia_palavra_liga() {
     let a = ia();
-    let quer = if a.on && a.palavra && a.fase == IaFase::Nada && !a.digitando { a.nome.clone() } else { String::new() };
+    // 实时会话（Siri 或 Jarvis）占用麦克风时，叫名字唤醒暂停；会话结束后自动恢复
+    let livre = !crate::ilha_live::ativo() && !crate::ilha_live::conectando();
+    let quer = if a.on && a.palavra && a.fase == IaFase::Nada && !a.digitando && livre { a.nome.clone() } else { String::new() };
     if quer == a.pal_atual {
         return;
     }
@@ -3371,6 +3375,10 @@ fn ia_palavra_liga() {
     } else {
         crate::voz::palavra(s().wnd, WM_IL_PALAVRA, &quer);
     }
+}
+/// 实时会话结束/切换后让叫名字唤醒重新判断是否需要开启
+pub fn palavra_rearmar() {
+    ia_palavra_liga();
 }
 /// a ilha ainda é a janela da frente? (para não roubar o foco quando a pessoa foi para outro app)
 fn sou_frente() -> bool {
@@ -3399,7 +3407,7 @@ fn janela_ativavel(ativa: bool) {
 }
 fn ia_fecha() {
     let a = ia();
-    crate::ilha_live::para(); // o modo ao vivo termina junto (e cala a voz que estiver tocando)
+    crate::ilha_live::para_de(crate::ilha_live::Alvo::Jarvis); // o modo ao vivo do Jarvis termina junto (e cala a voz)
     a.live = false;
     a.texto_modo = false;
     IAFIM_ESPERA.store(0, Ordering::Relaxed);
@@ -3440,8 +3448,11 @@ fn ia_fecha() {
 fn ia_digitar_inicia() {
     let st = s();
     let a = ia();
-    crate::ilha_live::para(); // escrever encerra o modo ao vivo (o microfone volta para o modo normal)
-    a.live = false;
+    // com o modo ao vivo ligado, escrever NÃO encerra a sessão: o texto digitado também vai para o modelo em tempo real
+    if !crate::ilha_live::ligado() {
+        crate::ilha_live::para_de(crate::ilha_live::Alvo::Jarvis); // escrever encerra o modo ao vivo
+        a.live = false;
+    }
     if !a.on || st.full {
         return;
     }
@@ -3484,7 +3495,7 @@ fn ia_comeca() {
     }
     // modo ao vivo (Ajustes > Siri > Tempo real): o Win+J abre/fecha a sessão de tempo real em vez da escuta local
     if crate::ilha_live::ligado() {
-        if a.live || crate::ilha_live::ativo() || crate::ilha_live::conectando() {
+        if a.live || crate::ilha_live::ativo_para(crate::ilha_live::Alvo::Jarvis) || crate::ilha_live::conectando_para(crate::ilha_live::Alvo::Jarvis) {
             ia_fecha();
         } else {
             escrita_fim();
@@ -3495,7 +3506,7 @@ fn ia_comeca() {
             a.pal_atual.clear();
             a.no_painel = false;
             let _ = unsafe { KillTimer(st.wnd, TM_IAFIM) };
-            crate::ilha_live::comeca();
+            crate::ilha_live::comeca_para(crate::ilha_live::Alvo::Jarvis);
         }
         return;
     }
@@ -3720,6 +3731,10 @@ fn ia_resposta(texto: String, erro: bool, falar: bool) {
 }
 /// aviso de tarefa em segundo plano concluída (chamado na thread da interface pelo módulo tarefas)
 pub fn tarefa_concluida(titulo: &str, resumo: &str, pasta: &str, arquivos: &str, origem: &str) {
+    if shell::setting("ilha_tarefas_aviso", "1") == "0" {
+        log!("ilha: tarefa concluída (aviso desligado): {titulo} ({pasta})");
+        return;
+    }
     let curto: String = resumo.chars().take(110).collect::<String>();
     let mut sub = curto.clone();
     if !arquivos.is_empty() {
@@ -4279,6 +4294,29 @@ fn ia_pergunta(q: String) {
         let r = crate::tarefas::inicia(q.clone(), "jarvis");
         ia().ouvido = q;
         ia_resposta(r, false, false);
+        return;
+    }
+    // 实时全双工会话总开关打开时：打字和语音都走实时模型（打开会话 → 发文本 → 流式字幕 + 语音）
+    if crate::ilha_live::ligado() {
+        let a = ia();
+        a.live = true;
+        a.fase = IaFase::Resposta;
+        a.fase_at = anim::now();
+        a.ouvido = q.clone();
+        a.num += 1;
+        a.resp.clear();
+        a.resp_h = 0.0;
+        a.feito.clear();
+        a.erro = false;
+        a.fim_marcado = false;
+        a.emocao = None;
+        unsafe {
+            let _ = KillTimer(s().wnd, TM_IAFIM);
+        }
+        log!("ilha: IA pergunta no modo ao vivo ({} letras)", q.chars().count());
+        crate::ilha_live::pede_texto(crate::ilha_live::Alvo::Jarvis, &q);
+        update();
+        start_frames();
         return;
     }
     let a = ia();
@@ -11214,37 +11252,47 @@ pub fn live_estado(estado: &str, msg: &str) {
     match estado {
         "conectando" => {
             a.live = true;
+            a.live_ouvindo = false;
             a.erro = false;
             a.fase = IaFase::Pensando;
             a.fase_at = anim::now();
-            a.ouvido = tr("Conectando ao modo ao vivo…");
+            a.ouvido = "正在连接实时会话…".to_string();
             a.resp.clear();
             a.feito.clear();
         }
         "ao_vivo" => {
             a.live = true;
+            a.live_ouvindo = false;
             a.erro = false;
             a.fase = IaFase::Ouvindo;
             a.fase_at = anim::now();
-            a.ouvido = tr("Ao vivo");
-            a.resp.clear();
+            a.ouvido = "实时会话中".to_string();
+            if !a.resp.is_empty() && a.fase == IaFase::Ouvindo {
+                // a legenda de uma pergunta digitada já pode ter começado a chegar; mantém
+            } else {
+                a.resp.clear();
+            }
             a.feito.clear();
             a.no_painel = false;
         }
         "erro" => {
             a.live = false;
+            a.live_ouvindo = false;
             a.fase = IaFase::Resposta;
             a.fase_at = anim::now();
             a.erro = true;
             a.fim_marcado = false;
-            a.ouvido = tr("Modo ao vivo");
-            a.resp = if msg.is_empty() { tr("Não consegui abrir o modo ao vivo.") } else { format!("{}: {msg}", tr("Modo ao vivo")) };
+            a.ouvido = "实时会话".to_string();
+            a.resp = if msg.is_empty() { "无法打开实时会话。".to_string() } else { format!("实时会话：{msg}") };
+            let curto: String = a.resp.chars().take(160).collect();
+            show_peek(Peek { title: "实时会话未连接".into(), sub: curto, glyph: 0xE7BA, color: ORANGE, ..Default::default() }, 10000);
             unsafe {
-                SetTimer(s().wnd, TM_IAFIM, 9000, None);
+                SetTimer(s().wnd, TM_IAFIM, 12000, None);
             }
         }
         _ => {
             a.live = false;
+            a.live_ouvindo = false;
             a.resp.clear();
             a.fase = IaFase::Nada;
             a.no_painel = false;
@@ -11258,19 +11306,99 @@ pub fn live_estado(estado: &str, msg: &str) {
     }
 }
 
+/// a transcrição do que a pessoa falou no modo ao vivo: começa um turno novo na legenda
+pub fn live_ouvido(t: &str) {
+    let a = ia();
+    if !a.live {
+        return;
+    }
+    if !a.live_ouvindo {
+        a.live_ouvindo = true;
+        a.resp.clear();
+        a.resp_h = 0.0;
+        a.feito.clear();
+        a.erro = false;
+        a.fim_marcado = false;
+        a.fase = IaFase::Ouvindo;
+        a.fase_at = anim::now();
+        a.ouvido.clear();
+    }
+    let mut ouv = std::mem::take(&mut a.ouvido);
+    if ouv.is_empty() {
+        ouv.push_str("你：");
+    }
+    crate::ilha_live::junta_legenda(&mut ouv, t);
+    if ouv.chars().count() > 100 {
+        ouv = format!("{}…", ouv.chars().take(100).collect::<String>());
+    }
+    a.ouvido = ouv;
+    if !s().running {
+        paint();
+    }
+    start_frames();
+}
+
+/// a pessoa falou por cima no modo ao vivo: a resposta anterior sai e a legenda volta a ouvir
+pub fn live_novo_turno() {
+    let a = ia();
+    if !a.live {
+        return;
+    }
+    a.live_ouvindo = false;
+    a.resp.clear();
+    a.resp_h = 0.0;
+    a.feito.clear();
+    a.erro = false;
+    a.fim_marcado = false;
+    a.ouvido = "实时会话中".to_string();
+    if a.fase != IaFase::Ouvindo {
+        a.fase = IaFase::Ouvindo;
+        a.fase_at = anim::now();
+    }
+    update();
+    start_frames();
+}
+
+/// o modelo terminou o turno no modo ao vivo (a sessão continua aberta para a próxima fala)
+pub fn live_turno_fim() {
+    let a = ia();
+    if !a.live {
+        return;
+    }
+    a.live_ouvindo = false;
+    if a.resp.is_empty() {
+        a.ouvido = "实时会话中".to_string();
+        a.fase = IaFase::Ouvindo;
+    } else {
+        a.fase = IaFase::Resposta;
+    }
+    a.fase_at = anim::now();
+    a.fim_marcado = true;
+    if !s().running {
+        paint();
+    }
+    update();
+    start_frames();
+}
+
 /// a legenda do que o modelo está dizendo/falando no modo ao vivo
 pub fn live_caption(t: &str) {
     let a = ia();
     if !a.live {
         return;
     }
-    if a.resp.chars().count() > 360 {
+    if a.fase != IaFase::Resposta || a.live_ouvindo {
+        a.fase = IaFase::Resposta;
+        a.fase_at = anim::now();
+        a.ouvido = "实时会话中".to_string();
+        a.live_ouvindo = false;
+        a.fim_marcado = false;
+    }
+    if a.resp.chars().count() > 1200 {
         a.resp.clear();
     }
-    if !a.resp.is_empty() {
-        a.resp.push(' ');
-    }
-    a.resp.push_str(t.trim());
+    crate::ilha_live::junta_legenda(&mut a.resp, t);
+    a.resp_h = ia_mede(&a.resp);
     if !s().running {
         paint();
     }

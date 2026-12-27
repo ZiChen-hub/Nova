@@ -41,14 +41,17 @@ fn sistema(cfg: &Config) -> &str {
     }
 }
 
+/// o Doubao-Seed-Realtime-1.0 (modelo 1.3.0.0 no servico) tem video + audio; o Seeduplex (1.2.6.1) e so voz
+pub fn doubao_seed_realtime(cfg: &Config) -> bool {
+    let m = cfg.modelo.to_lowercase();
+    m.contains("seed-realtime") || m.contains("seed_realtime") || m.contains("1.0") || m.contains("1.3.0")
+}
+
 /// o Doubao-Seed-Realtime-1.0 aceita quadros de tela (o Seeduplex sozinho e so voz)
 pub fn aceita_video(cfg: &Config) -> bool {
     match cfg.provedor {
         Provedor::Qwen => true,
-        Provedor::Doubao => {
-            let m = cfg.modelo.to_lowercase();
-            m.contains("seed-realtime") || m.contains("seed_realtime") || m.contains("1.0")
-        }
+        Provedor::Doubao => doubao_seed_realtime(cfg),
         _ => false,
     }
 }
@@ -58,7 +61,15 @@ pub fn setup(cfg: &Config) -> String {
     match cfg.provedor {
         Provedor::Doubao => {
             let voz = if cfg.voz.trim().is_empty() { "zh_female_vv_uranus_bigtts" } else { cfg.voz.trim() };
-            let modelo = if cfg.modelo.trim().is_empty() { "1.2.6.1" } else { cfg.modelo.trim() };
+            let seed = doubao_seed_realtime(cfg);
+            // 1.3.0.0 = Seed-Realtime-1.0 no endpoint /api/v3/realtime; o Seeduplex usa 1.2.6.1 em /api/v3/duplex/realtime/dialogue
+            let modelo = if seed {
+                "1.3.0.0"
+            } else if cfg.modelo.trim().is_empty() || cfg.modelo.to_lowercase().contains("realtime") {
+                "1.2.6.1"
+            } else {
+                cfg.modelo.trim()
+            };
             let mut session = json!({
                 "model": modelo,
                 "instructions": sistema(cfg),
@@ -68,8 +79,8 @@ pub fn setup(cfg: &Config) -> String {
                 },
                 "tools": ferramentas_doubao()
             });
-            if aceita_video(cfg) {
-                session["video"] = json!({"frame_format": "JPEG"});
+            if seed {
+                session["video"] = json!({"frame_format": "JPEG", "frame_rate": "2"});
             }
             json!({"type": "session.create", "session": session}).to_string()
         }
@@ -136,7 +147,7 @@ fn texto_de(v: &Value, chaves: &[&str]) -> String {
 
 /// trata uma mensagem do servidor; devolve os eventos que precisam ser enviados de volta (resultado de ferramenta
 /// e, no Qwen, o response.create que retoma a resposta)
-pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, pendentes: &mut usize) -> Result<Vec<String>, String> {
+pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, estado: &mut crate::EstadoTurno) -> Result<Vec<String>, String> {
     let mut enviar: Vec<String> = Vec::new();
     let Ok(v) = serde_json::from_str::<Value>(bruto) else { return Ok(enviar) };
     let tipo = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
@@ -152,8 +163,18 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, pendentes: &mut usize
         }
         "input_audio_buffer.speech_started" => {
             // a pessoa falou por cima (ou comecou a falar): cala o audio na hora
+            estado.entrada_delta = false;
             brain.interrompido();
             brain.estado("interrupted");
+        }
+        "response.created" => {
+            estado.saida_delta = false;
+        }
+        "response.canceled" => {
+            // 被打断/取消：清空本地播放并结束这一轮的状态，下一轮从安静开始
+            estado.saida_delta = false;
+            brain.interrompido();
+            brain.estado("turn_complete");
         }
         "response.audio.delta" | "response.output_audio.delta" => {
             let b64 = texto_de(&v, &["delta"]);
@@ -165,25 +186,33 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, pendentes: &mut usize
         "response.audio_transcript.delta" | "response.output_text.delta" => {
             let t = texto_de(&v, &["delta"]);
             if !t.trim().is_empty() {
+                estado.saida_delta = true;
                 brain.texto(&t);
             }
         }
         "response.audio_transcript.done" => {
             let t = texto_de(&v, &["transcript", "text"]);
-            if !t.trim().is_empty() {
+            // se os deltas já chegaram, o done repete a frase inteira: não manda de novo
+            if !estado.saida_delta && !t.trim().is_empty() {
                 brain.texto(&t);
             }
         }
         "response.output_text.done" => {
             let t = texto_de(&v, &["text", "transcript"]);
-            if !t.trim().is_empty() {
+            if !estado.saida_delta && !t.trim().is_empty() {
                 brain.texto(&t);
             }
         }
         "conversation.item.input_audio_transcription.delta" | "conversation.item.input_audio_transcription.completed" => {
             let t = texto_de(&v, &["delta", "transcript", "text"]);
-            if !t.trim().is_empty() {
-                brain.texto(&t);
+            let delta = tipo.ends_with(".delta");
+            if delta {
+                if !t.trim().is_empty() {
+                    estado.entrada_delta = true;
+                    brain.transcricao(&t);
+                }
+            } else if !estado.entrada_delta && !t.trim().is_empty() {
+                brain.transcricao(&t);
             }
         }
         "response.function_call_arguments.done" => {
@@ -222,13 +251,15 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, pendentes: &mut usize
                         );
                     }
                 }
-                *pendentes += 1;
+                estado.pendentes += 1;
             }
         }
         "response.done" => {
             brain.estado("turn_complete");
-            if *pendentes > 0 {
-                *pendentes = 0;
+            estado.saida_delta = false;
+            estado.entrada_delta = false;
+            if estado.pendentes > 0 {
+                estado.pendentes = 0;
                 // no Qwen o resultado da ferramenta so retoma a resposta com um response.create; o Doubao continua sozinho
                 if cfg.provedor == Provedor::Qwen {
                     enviar.push(json!({"type": "response.create"}).to_string());
@@ -278,7 +309,11 @@ mod testes {
         assert_eq!(v["session"]["audio"]["output"]["format"]["type"], "pcm_s16le");
         let s2 = setup(&cfg(Provedor::Doubao, "Doubao-Seed-Realtime-1.0"));
         let v2: Value = serde_json::from_str(&s2).unwrap();
+        assert_eq!(v2["session"]["model"], "1.3.0.0");
         assert_eq!(v2["session"]["video"]["frame_format"], "JPEG");
+        assert_eq!(v2["session"]["video"]["frame_rate"], "2");
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "Doubao-Seed-Realtime-1.0".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new() }.url().ends_with("/api/v3/realtime"));
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "1.2.6.1".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new() }.url().ends_with("/api/v3/duplex/realtime/dialogue"));
     }
 
     #[test]
@@ -295,14 +330,14 @@ mod testes {
     #[test]
     fn ferramenta_doubao_volta_com_role_tool() {
         let c = cfg(Provedor::Doubao, "1.2.6.1");
-        let mut p = 0;
+        let mut p = crate::EstadoTurno::default();
         let r = trata(&c, r#"{"type":"response.function_call_arguments.done","items":[{"call_id":"c1","name":"act","arguments":"{\"action\":\"click\"}"}]}"#, &B, &mut p).unwrap();
-        assert_eq!(p, 1);
+        assert_eq!(p.pendentes, 1);
         assert_eq!(r.len(), 1);
         let v: Value = serde_json::from_str(&r[0]).unwrap();
         assert_eq!(v["items"][0]["role"], "tool");
         assert_eq!(v["items"][0]["call_id"], "c1");
-        let mut p2 = 0;
+        let mut p2 = crate::EstadoTurno::default();
         let r2 = trata(&c, r#"{"type":"response.done"}"#, &B, &mut p2).unwrap();
         assert!(r2.is_empty());
     }
@@ -310,13 +345,36 @@ mod testes {
     #[test]
     fn ferramenta_qwen_volta_e_pede_resposta() {
         let c = cfg(Provedor::Qwen, "m");
-        let mut p = 0;
+        let mut p = crate::EstadoTurno::default();
         let r = trata(&c, r#"{"type":"response.function_call_arguments.done","call_id":"c1","name":"find","arguments":"{}"}"#, &B, &mut p).unwrap();
         assert_eq!(r.len(), 1);
         assert!(r[0].contains("function_call_output"));
         let r2 = trata(&c, r#"{"type":"response.done"}"#, &B, &mut p).unwrap();
         assert_eq!(r2.len(), 1);
         assert!(r2[0].contains("response.create"));
-        assert_eq!(p, 0);
+        assert_eq!(p.pendentes, 0);
+    }
+
+    #[test]
+    fn delta_seguido_de_done_nao_repete_o_texto() {
+        use std::sync::Mutex;
+        struct C(Mutex<Vec<String>>);
+        impl Brain for C {
+            fn texto(&self, t: &str) {
+                self.0.lock().unwrap().push(t.to_string());
+            }
+            fn ferramenta(&self, _n: &str, _a: &str) -> String {
+                String::new()
+            }
+        }
+        let c = C(Mutex::new(Vec::new()));
+        let mut est = crate::EstadoTurno::default();
+        let cfg_ = cfg(Provedor::Qwen, "m");
+        trata(&cfg_, r#"{"type":"response.created"}"#, &c, &mut est).unwrap();
+        trata(&cfg_, r#"{"type":"response.audio_transcript.delta","delta":"olá "}"#, &c, &mut est).unwrap();
+        trata(&cfg_, r#"{"type":"response.audio_transcript.delta","delta":"mundo"}"#, &c, &mut est).unwrap();
+        trata(&cfg_, r#"{"type":"response.audio_transcript.done","transcript":"olá mundo"}"#, &c, &mut est).unwrap();
+        trata(&cfg_, r#"{"type":"response.done"}"#, &c, &mut est).unwrap();
+        assert_eq!(*c.0.lock().unwrap(), vec!["olá ".to_string(), "mundo".to_string()]);
     }
 }

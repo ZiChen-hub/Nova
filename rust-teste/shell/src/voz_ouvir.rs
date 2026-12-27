@@ -32,15 +32,8 @@ impl Fonte {
     }
 }
 fn whisper_modelo() -> String {
-    let m = shell::setting("ilha_whisper_modelo", comum::whisper::modelo_padrao());
     // sem NVIDIA, o Turbo compacto na CPU levava ~11 s por frase (parecia travado); usa o Base já baixado
-    if !comum::whisper::tem_nvidia() && (m == "turbo" || m == "turbo-q5") && comum::whisper::modelo_instalado("base") {
-        "base".into()
-    } else if m.is_empty() {
-        comum::whisper::modelo_padrao().into()
-    } else {
-        m
-    }
+    comum::whisper::modelo_efetivo(&shell::setting("ilha_whisper_modelo", comum::whisper::modelo_padrao()))
 }
 fn disponivel(f: Fonte) -> bool {
     match f {

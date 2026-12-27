@@ -46,6 +46,8 @@ impl Tipo {
 static OP: Mutex<Option<IAsyncOperation<SpeechRecognitionResult>>> = Mutex::new(None);
 static GEN: AtomicI32 = AtomicI32::new(0);
 static ATIVA: AtomicBool = AtomicBool::new(false);
+/// 本地流式识别：说话过程中每 ~0.9 秒用 Whisper 转写当前已录到的片段，文字先上屏（与最终转写互斥，避免抢占 whisper-server）
+static PARTIAL_BUSY: AtomicBool = AtomicBool::new(false);
 static PAL_GEN: AtomicI32 = AtomicI32::new(0); // a escuta da palavra de ativação (`palavra`): cada uma tem um número
 static PAL_ATIVA: AtomicBool = AtomicBool::new(false); // a sessão contínua dela ainda segura o microfone
 /// a thread da escuta do nome existe (abrindo, ouvindo ou esperando para tentar de novo); a Ilha confere de vez em quando
@@ -192,7 +194,7 @@ fn base64(b: &[u8]) -> String {
 }
 /// grava até a pessoa parar de falar (1,2 s de silêncio depois da fala; 7 s sem fala nenhuma; 20 s no máximo).
 /// Err = o microfone não abriu; vazio = ninguém falou
-fn grava(gen: i32) -> std::result::Result<Vec<u8>, ()> {
+fn grava(gen: i32, to: isize, msg: u32, parcial: bool) -> std::result::Result<Vec<u8>, ()> {
     unsafe {
         let wf = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: 16000, nAvgBytesPerSec: 32000, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
         let mut wi = HWAVEIN::default();
@@ -217,6 +219,7 @@ fn grava(gen: i32) -> std::result::Result<Vec<u8>, ()> {
         let (mut idx, mut pedacos, mut seguidos, mut silencio) = (0usize, 0, 0, 0);
         let (mut piso, mut pico) = (1.0f64, 0.0f64);
         let mut falou = false;
+        let mut ultima_parcial = 0u64;
         let t0 = agora();
         while gen == GEN.load(Ordering::SeqCst) {
             std::sync::atomic::compiler_fence(Ordering::SeqCst);
@@ -252,6 +255,24 @@ fn grava(gen: i32) -> std::result::Result<Vec<u8>, ()> {
                 seguidos = 0;
                 if falou {
                     silencio += 1;
+                }
+            }
+            // 本地流式识别：说话中每隔 ~0.9 s 把已录到的片段在后台转写一次，先把文字显示出来
+            if parcial && falou && pedacos >= 6 && pcm.len() >= 32000 && agora().saturating_sub(ultima_parcial) >= 900 {
+                ultima_parcial = agora();
+                if PARTIAL_BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    let snap = pcm.clone();
+                    let g = gen;
+                    std::thread::spawn(move || {
+                        let wav = wav_de(&snap);
+                        if let Ok(t) = whisper_texto(&wav, "") {
+                            let t = t.trim().trim_matches(|c: char| c == ',' || c == '，' || c == '。' || c == '.').to_string();
+                            if !t.is_empty() && g == GEN.load(Ordering::SeqCst) {
+                                manda(to, msg, g, Tipo::Parcial, t);
+                            }
+                        }
+                        PARTIAL_BUSY.store(false, Ordering::SeqCst);
+                    });
                 }
             }
             // 1,1 s de silêncio depois da fala (02/12/2026: era 1,6 s; "tem como ser mais rápido?"), 7 s sem fala, 25 s
@@ -363,10 +384,16 @@ pub fn ouvir(to: HWND, msg: u32) {
             // a gravação própria e a transcrição; o Whisper já abre enquanto a pessoa fala
             whisper_prepara();
             log!("voz: ouvindo (gravação; transcrição: {})", cad.iter().map(|f| f.nome()).collect::<Vec<_>>().join(" -> "));
-            match grava(gen) {
+            match grava(gen, to, msg, cad.contains(&Fonte::Whisper)) {
                 Err(()) => manda(to, msg, gen, Tipo::Erro, tr("Não deu para ouvir agora. Confira se há um microfone ligado.")),
                 Ok(pcm) if pcm.is_empty() => manda(to, msg, gen, Tipo::Final, String::new()),
                 Ok(pcm) => {
+                    for _ in 0..100 {
+                        if !PARTIAL_BUSY.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
                     manda(to, msg, gen, Tipo::Parcial, tr("Entendendo…"));
                     match transcreve_cadeia(&pcm, &cad) {
                         Ok(t) => manda(to, msg, gen, Tipo::Final, t),
@@ -593,6 +620,15 @@ fn fala_windows(texto: &str, nome_voz: &str, gen: i32) {
             let ok = unsafe { PlaySoundW(PCWSTR(g.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT).as_bool() };
             FALA_FIM.store(if ok { agora() + ms + 150 } else { 0 }, Ordering::SeqCst);
             log!("voz: falando {ms} ms ({voz})");
+            drop(g);
+            // espera a frase tocar antes de devolver: em fluxo (uma frase por vez), a próxima chamada não pode
+            // cortar a anterior (era o que fazia a fala em pedaços pular trechos)
+            if ok {
+                let fim = agora() + ms + 160;
+                while agora() < fim && gen == FALA_GEN.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
         }
         Err(e) => {
             log!("voz: não falou (0x{:08X} {})", e.code().0 as u32, e.message());

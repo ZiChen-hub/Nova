@@ -572,6 +572,10 @@ struct S {
     q: String,
     a: String,
     busy: bool,
+    /// 实时全双工模式：会话属于 Siri（只显示流式文字，不播放音频）
+    live: bool,
+    /// 实时模式下用户这一轮的话正在转写（下一次转写片段接到 q 后面）
+    live_ouvindo: bool,
     erro: bool,
     pontos: i32,
     scroll: f32,
@@ -874,7 +878,16 @@ fn paint() {
     st.copiar_rect = rf(0.0, 0.0, 0.0, 0.0);
     let mut text_w = ww - PAD * 2.0 - ORB - 14.0;
     // com o streaming, o que já chegou aparece enquanto pensa; sem nada ainda, os pontinhos
-    let mut a = if st.busy && st.a.is_empty() { format!("{}{}", tr("Pensando"), ".".repeat((st.pontos % 3 + 1) as usize)) } else { st.a.clone() };
+    let rot_busy = if st.live { "实时响应中".to_string() } else { tr("Pensando") };
+    let mut a = if st.busy && st.a.is_empty() {
+        if st.live && st.entrada {
+            "正在聆听…".to_string()
+        } else {
+            format!("{}{}", rot_busy, ".".repeat((st.pontos % 3 + 1) as usize))
+        }
+    } else {
+        st.a.clone()
+    };
     let mut ah = altura_texto(&a, &tf_a, text_w); // a altura do texto inteiro: o painel não cresce aos pulos enquanto ele "digita"
     // a resposta aparece como se fosse digitada (issue #38): ~110 letras por segundo, no máximo 2,2 s
     if !st.busy && !st.entrada && st.answer_at > 0.0 {
@@ -969,9 +982,17 @@ fn paint() {
             if st.entrada {
                 // o campo: o texto digitado (ou o convite em cinza), o cursor piscando e o microfone à direita
                 let y0 = (h - zona - ah) / 2.0;
-                let ouvindo = voz::ouvindo();
+                let ouvindo = voz::ouvindo() || (st.live && st.busy && st.a.is_empty());
                 let vazio = st.texto.is_empty();
-                let t = if vazio { tr(if ouvindo { "Ouvindo…" } else { "Pergunte à Siri…" }) } else { st.texto.clone() };
+                let t = if vazio {
+                    if st.live && st.busy && st.a.is_empty() {
+                        "正在聆听…".to_string()
+                    } else {
+                        tr(if ouvindo { "Ouvindo…" } else { "Pergunte à Siri…" }).to_string()
+                    }
+                } else {
+                    st.texto.clone()
+                };
                 let (mx, my) = (ww - PAD - 14.0, (h - zona) / 2.0);
                 st.mic = rf(mx - 16.0, my - 16.0, mx + 16.0, my + 16.0);
                 if ouvindo {
@@ -1165,6 +1186,10 @@ fn fecha() {
     if !st.open {
         return;
     }
+    // 实时会话属于 Siri 时一起关掉（只关 Siri 的，不影响 Jarvis 的）
+    crate::ilha_live::para_de(crate::ilha_live::Alvo::Siri);
+    st.live = false;
+    st.live_ouvindo = false;
     orbe_fecha();
     if !st.teste {
         shell::siri_sound("siri_close", None);
@@ -1241,7 +1266,28 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let k = sc();
             let (x, y) = (get_x_lparam(l) as f32 / k - M, get_y_lparam(l) as f32 / k - M);
             if st.entrada && in_rect(&st.mic, x, y) {
-                if voz::ouvindo() {
+                if crate::ilha_live::ligado() {
+                    // 实时全双工模式：点麦克风开启/停止 Siri 的实时会话（不播放音频，只显示流式文字）
+                    if st.live || crate::ilha_live::ativo_para(crate::ilha_live::Alvo::Siri) || crate::ilha_live::conectando_para(crate::ilha_live::Alvo::Siri) {
+                        crate::ilha_live::para_de(crate::ilha_live::Alvo::Siri);
+                        st.live = false;
+                        st.live_ouvindo = false;
+                        st.busy = false;
+                        paint();
+                    } else {
+                        st.live = true;
+                        st.live_ouvindo = false;
+                        st.q.clear();
+                        st.a.clear();
+                        st.erro = false;
+                        st.busy = true;
+                        st.pontos = 0;
+                        st.answer_at = 0.0;
+                        ui::frame_clock(h, WM_SIRI_FRAME, true);
+                        crate::ilha_live::comeca_para(crate::ilha_live::Alvo::Siri);
+                        paint();
+                    }
+                } else if voz::ouvindo() {
                     voz::parar();
                 } else {
                     voz::ouvir(h, WM_SIRI_VOZ);
@@ -1575,6 +1621,8 @@ pub fn abrir(teste: bool) {
     st.teste = teste;
     nova_entrada();
     st.busy = false;
+    st.live = false;
+    st.live_ouvindo = false;
     st.erro = false;
     NUM.fetch_add(1, Ordering::SeqCst);
     st.cursor_on = true;
@@ -1588,6 +1636,143 @@ pub fn abrir(teste: bool) {
 }
 pub fn aberta() -> bool {
     s().open
+}
+
+// ---- 实时全双工会话（由 ilha_live 在界面线程回调）：Siri 只显示流式文字，不播放音频
+/// 状态变化：conectando / ao_vivo / erro / fechado
+pub fn live_estado(estado: &str, msg: &str) {
+    let st = s();
+    match estado {
+        "conectando" => {
+            st.live = true;
+            st.live_ouvindo = false;
+            st.busy = true;
+            st.erro = false;
+            st.a.clear();
+            st.answer_at = 0.0;
+        }
+        "ao_vivo" => {
+            st.live = true;
+            if st.a.is_empty() && st.q.is_empty() {
+                st.busy = true;
+            }
+        }
+        "erro" => {
+            st.live = false;
+            st.live_ouvindo = false;
+            st.busy = false;
+            if st.open {
+                st.entrada = false;
+                st.erro = true;
+                st.a = if msg.is_empty() { "无法打开实时会话。".to_string() } else { format!("实时会话：{msg}") };
+                st.answer_at = -1.0e9;
+            }
+            unsafe {
+                let _ = KillTimer(st.wnd, T_PONTOS);
+            }
+        }
+        _ => {
+            st.live = false;
+            st.live_ouvindo = false;
+            if st.open {
+                st.busy = false;
+                st.a.clear();
+                st.answer_at = -1.0e9;
+            }
+            unsafe {
+                let _ = KillTimer(st.wnd, T_PONTOS);
+            }
+        }
+    }
+    if st.open && !st.wnd.0.is_null() {
+        paint();
+        ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
+    }
+}
+
+/// 模型输出的一段文字：直接追到面板里显示
+pub fn live_texto(t: &str) {
+    let st = s();
+    if !st.open {
+        return;
+    }
+    st.live = true;
+    st.erro = false;
+    st.busy = true;
+    st.answer_at = 0.0;
+    if st.entrada {
+        st.entrada = false;
+        st.texto.clear();
+        st.sel = false;
+        unsafe {
+            let _ = KillTimer(st.wnd, T_CURSOR);
+        }
+    }
+    if st.a.chars().count() > 6000 {
+        st.a.clear();
+    }
+    crate::ilha_live::junta_legenda(&mut st.a, t);
+    st.scroll = 0.0;
+    paint();
+    if !st.wnd.0.is_null() {
+        ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
+    }
+}
+
+/// 用户的语音转写：新的一轮开始，清掉上一轮回答并显示正在听的内容
+pub fn live_ouvido(t: &str) {
+    let st = s();
+    if !st.open || !st.live {
+        return;
+    }
+    if !st.live_ouvindo {
+        st.live_ouvindo = true;
+        st.a.clear();
+        st.q.clear();
+        st.busy = true;
+        st.erro = false;
+        st.entrada = false;
+        st.answer_at = 0.0;
+        st.scroll = 0.0;
+        unsafe {
+            let _ = KillTimer(st.wnd, T_CURSOR);
+        }
+    }
+    crate::ilha_live::junta_legenda(&mut st.q, t);
+    paint();
+    if !st.wnd.0.is_null() {
+        ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
+    }
+}
+
+/// 模型这一轮说完了（会话还开着，可以继续说或打字）
+pub fn live_turno_fim() {
+    let st = s();
+    if !st.open || !st.live {
+        return;
+    }
+    st.live_ouvindo = false;
+    st.busy = false;
+    st.answer_at = -1.0e9;
+    if st.a.is_empty() && st.q.is_empty() {
+        st.entrada = true;
+    }
+    unsafe {
+        let _ = KillTimer(st.wnd, T_PONTOS);
+    }
+    paint();
+    if !st.wnd.0.is_null() {
+        ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
+    }
+}
+
+/// 用户打断/开始新说话：下一段转写当作新一轮
+pub fn live_interrompido() {
+    let st = s();
+    if !st.open || !st.live {
+        return;
+    }
+    st.live_ouvindo = false;
 }
 pub fn perguntar(q: &str) {
     perguntar_com(q, false);
@@ -1605,11 +1790,53 @@ pub fn perguntar_com(q: &str, teste: bool) {
         st.q = q.to_string();
         st.a = r;
         st.busy = false;
+        st.live = false;
+        st.live_ouvindo = false;
         st.erro = false;
         st.answer_at = anim::now();
         mostra_painel(teste);
         paint();
         return;
+    }
+    // 实时全双工会话总开关打开时：Siri 的打字和语音都走实时模型（只显示流式文字，不播放音频）
+    if crate::ilha_live::ligado() && !teste {
+        if voz::ouvindo() {
+            voz::parar();
+        }
+        st.entrada = false;
+        st.texto.clear();
+        st.sel = false;
+        unsafe {
+            let _ = KillTimer(st.wnd, T_CURSOR);
+        }
+        st.q = q.to_string();
+        st.a.clear();
+        st.busy = true;
+        st.live = true;
+        st.live_ouvindo = false;
+        st.erro = false;
+        st.scroll = 0.0;
+        st.pontos = 0;
+        st.answer_at = 0.0;
+        NUM.fetch_add(1, Ordering::SeqCst);
+        mostra_painel(teste);
+        if !teste {
+            if estava_aberta {
+                shell::siri_sound("siri_send", Some("Pop"));
+            } else {
+                shell::siri_sound("siri_open", Some("Glass"));
+            }
+        }
+        unsafe {
+            SetTimer(st.wnd, T_PONTOS, 420, None);
+        }
+        crate::ilha_live::pede_texto(crate::ilha_live::Alvo::Siri, q);
+        return;
+    }
+    if st.live || crate::ilha_live::ativo_para(crate::ilha_live::Alvo::Siri) {
+        crate::ilha_live::para_de(crate::ilha_live::Alvo::Siri);
+        st.live = false;
+        st.live_ouvindo = false;
     }
     if voz::ouvindo() {
         voz::parar();

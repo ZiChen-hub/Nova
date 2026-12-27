@@ -76,12 +76,15 @@ impl Ws {
                 let _ = WinHttpCloseHandle(sessao);
                 return Err(format!("the server refused the connection: {e}"));
             }
+            let mut status = 0u32;
+            let mut sz = 4u32;
+            let _ = WinHttpQueryHeaders(pedido, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut _ as *mut c_void), &mut sz, std::ptr::null_mut());
             let sock = WinHttpWebSocketCompleteUpgrade(pedido, 0);
             let _ = WinHttpCloseHandle(pedido);
             let _ = WinHttpCloseHandle(conexao);
             let _ = WinHttpCloseHandle(sessao);
             if sock.is_null() {
-                return Err("the WebSocket upgrade was refused (check the API key)".into());
+                return Err(format!("the WebSocket upgrade was refused (HTTP {status}; check endpoint and API key)"));
             }
             // 118 = WINHTTP_OPTION_WEB_SOCKET_RECEIVE_TIMEOUT: sem isso o receber trava para sempre
             let ms: u32 = 60;

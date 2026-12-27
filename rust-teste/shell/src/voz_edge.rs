@@ -721,7 +721,36 @@ fn edge_toca(mp3: &[u8], voz: &str, gen: i32, t0: u64) -> bool {
         FALA_FIM.store(agora() + dur + 250, Ordering::SeqCst);
     }
     log!("voz: edge ({voz}) falando {dur} ms ({} bytes, {} ms de espera)", mp3.len(), agora() - t0);
+    // espera a duração antes de devolver: a frase seguinte do fluxo não pode fechar o alias e cortar esta
+    let fim_tocar = agora() + dur + 120;
+    while agora() < fim_tocar {
+        if gen != FALA_GEN.load(Ordering::SeqCst) {
+            let _ = edge_cmd("stop nova_voz_edge".into(), false);
+            let _ = edge_cmd("close nova_voz_edge".into(), false);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
+    }
     true
+}
+/// sintetiza tentando uma segunda vez quando o serviço fecha a conexão no meio (falha transitória do Edge)
+fn edge_sintetiza_ok(texto: &str, voz: &str, gen: i32) -> Option<Vec<u8>> {
+    for tentativa in 0..2 {
+        if gen != FALA_GEN.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(b) = edge_sintetiza(texto, voz, gen) {
+            return Some(b);
+        }
+        if tentativa == 0 {
+            if gen != FALA_GEN.load(Ordering::SeqCst) {
+                return None;
+            }
+            log!("voz: edge falhou; tentando de novo");
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    None
 }
 /// depois de uma falha (sem internet, serviço fora), o Edge fica de lado por 5 min: cada frase cairia em 12 s de
 /// espera antes da voz do Windows, e a resposta sairia muda por todo esse tempo
@@ -743,71 +772,67 @@ pub fn fala_edge(texto: &str, nome_voz: &str, gen: i32) -> bool {
     FALA_FIM.store(agora() + 30000, Ordering::SeqCst);
     let t0 = agora();
     let partes = edge_partes(&limpo);
-    let mut todos: Vec<u8> = Vec::new();
-    // uma parte só (quase sempre): sintetiza e toca. Várias (resposta longa): sintetiza 3 de cada vez (a espera do
-    // serviço é o que pesa) e junta na ordem, sem mudar o áudio
+    // uma parte só (quase sempre): sintetiza e toca até o fim
     if partes.len() == 1 {
-        match edge_sintetiza(&partes[0], &voz, gen) {
-            Some(mut b) => todos.append(&mut b),
-            None => {
-                if gen == FALA_GEN.load(Ordering::SeqCst) {
-                    FALA_FIM.store(0, Ordering::SeqCst);
-                }
-                EDGE_FALHA_ATE.store(agora() + 5 * 60_000, Ordering::SeqCst);
-                log!("voz: edge ({voz}) não falou; tenta a voz do Windows");
-                return false;
+        let Some(todos) = edge_sintetiza_ok(&partes[0], &voz, gen) else {
+            if gen == FALA_GEN.load(Ordering::SeqCst) {
+                FALA_FIM.store(0, Ordering::SeqCst);
             }
+            EDGE_FALHA_ATE.store(agora() + 5 * 60_000, Ordering::SeqCst);
+            log!("voz: edge ({voz}) não falou; tenta a voz do Windows");
+            return false;
+        };
+        if gen != FALA_GEN.load(Ordering::SeqCst) {
+            return true;
         }
-    } else {
-        // texto longo: fala em fluxo — sintetiza a primeira parte e já toca enquanto as seguintes são sintetizadas
-        // (antes esperava TODAS as partes ficarem prontas e só então começava a falar: quanto maior a resposta, maior o
-        // silêncio entre o texto aparecer e a voz começar)
-        FALA_FIM.store(agora() + 90_000, Ordering::SeqCst);
-        let (voz2, gen2, partes2) = (voz.clone(), gen, partes.clone());
-        std::thread::spawn(move || {
-            for (i, p) in partes2.iter().enumerate() {
-                if gen2 != FALA_GEN.load(Ordering::SeqCst) {
-                    return;
-                }
-                let Some(b) = edge_sintetiza(p, &voz2, gen2) else {
-                    if gen2 == FALA_GEN.load(Ordering::SeqCst) {
-                        FALA_FIM.store(0, Ordering::SeqCst);
-                    }
-                    EDGE_FALHA_ATE.store(agora() + 5 * 60_000, Ordering::SeqCst);
-                    log!("voz: edge ({voz2}) não falou uma parte; para");
-                    return;
-                };
-                if gen2 != FALA_GEN.load(Ordering::SeqCst) {
-                    return;
-                }
-                let dur = edge_toca_parte(&b, &voz2, gen2, i, t0);
-                // um respiro de 80 ms entre frases e a próxima parte já emendando
-                std::thread::sleep(std::time::Duration::from_millis(80));
-                if gen2 != FALA_GEN.load(Ordering::SeqCst) {
-                    return;
-                }
-                let _ = dur;
-                FALA_FIM.store(agora() + 250, Ordering::SeqCst);
-            }
+        if todos.is_empty() {
+            FALA_FIM.store(0, Ordering::SeqCst);
+            return false;
+        }
+        let ok = edge_toca(&todos, &voz, gen, t0);
+        if !ok && gen == FALA_GEN.load(Ordering::SeqCst) {
+            FALA_FIM.store(0, Ordering::SeqCst);
+            return false;
+        }
+        if gen == FALA_GEN.load(Ordering::SeqCst) {
             EDGE_FALHA_ATE.store(0, Ordering::SeqCst);
+        }
+        return true;
+    }
+    // texto longo: sintetiza uma parte de cada vez e espera ela terminar antes de começar a seguinte (bloqueante, na
+    // thread de quem chamou: a frase seguinte do fluxo não fecha o player e não corta esta)
+    FALA_FIM.store(agora() + 90_000, Ordering::SeqCst);
+    for (i, p) in partes.iter().enumerate() {
+        if gen != FALA_GEN.load(Ordering::SeqCst) {
+            return true;
+        }
+        let Some(b) = edge_sintetiza_ok(p, &voz, gen) else {
+            if gen != FALA_GEN.load(Ordering::SeqCst) {
+                return true;
+            }
+            EDGE_FALHA_ATE.store(agora() + 5 * 60_000, Ordering::SeqCst);
+            log!("voz: edge ({voz}) não falou a parte {i}");
+            if i == 0 {
+                FALA_FIM.store(0, Ordering::SeqCst);
+                return false; // nenhuma parte falou: a voz do Windows lê a frase toda
+            }
             FALA_FIM.store(agora() + 250, Ordering::SeqCst);
-        });
-        return true;
+            return true; // as anteriores já tocaram: não repete tudo em outra voz
+        };
+        if gen != FALA_GEN.load(Ordering::SeqCst) {
+            return true;
+        }
+        let _ = edge_toca_parte(&b, &voz, gen, i, t0); // espera a duração
+        if i + 1 < partes.len() {
+            std::thread::sleep(std::time::Duration::from_millis(70));
+        }
+        FALA_FIM.store(agora() + if i + 1 < partes.len() { 30_000 } else { 250 }, Ordering::SeqCst);
     }
-    if gen != FALA_GEN.load(Ordering::SeqCst) {
-        return true;
-    }
-    if todos.is_empty() {
-        FALA_FIM.store(0, Ordering::SeqCst);
-        return false;
-    }
-    let ok = edge_toca(&todos, &voz, gen, t0);
-    if !ok && gen == FALA_GEN.load(Ordering::SeqCst) {
-        FALA_FIM.store(0, Ordering::SeqCst);
-    } else {
+    if gen == FALA_GEN.load(Ordering::SeqCst) {
         EDGE_FALHA_ATE.store(0, Ordering::SeqCst);
+        FALA_FIM.store(agora() + 250, Ordering::SeqCst);
     }
-    ok
+    true
 }
 
 /// toca uma parte do MP3 pelo MCI e espera ela terminar (para o fluxo do texto longo); devolve a duração em ms
