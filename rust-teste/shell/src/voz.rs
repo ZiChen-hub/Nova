@@ -388,6 +388,14 @@ pub fn ouvir(to: HWND, msg: u32) {
                 Err(()) => manda(to, msg, gen, Tipo::Erro, tr("Não deu para ouvir agora. Confira se há um microfone ligado.")),
                 Ok(pcm) if pcm.is_empty() => manda(to, msg, gen, Tipo::Final, String::new()),
                 Ok(pcm) => {
+                    if let Err(aviso) = whitelist_confere(&pcm) {
+                        manda(to, msg, gen, Tipo::Erro, aviso);
+                        if gen == GEN.load(Ordering::SeqCst) {
+                            ATIVA.store(false, Ordering::SeqCst);
+                            retoma_palavra();
+                        }
+                        return;
+                    }
                     for _ in 0..100 {
                         if !PARTIAL_BUSY.load(Ordering::SeqCst) {
                             break;
@@ -533,6 +541,42 @@ include!("voz_edge.rs");
 /// o volume da voz do assistente (Ajustes da Ilha, ilha_ia_volume 0..100)
 pub fn volume_voz() -> f32 {
     shell::setting("ilha_ia_volume", "100").parse::<f32>().unwrap_or(100.0).clamp(0.0, 100.0) / 100.0
+}
+/// 本地声纹白名单的设置与判定：开启后，不在白名单里的声音会被忽略（太短或没有清晰人声的片段不拦）
+pub fn whitelist_ativa() -> bool {
+    shell::setting("ilha_voz_whitelist", "0") == "1" && !comum::vozprint::perfis().is_empty()
+}
+pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
+    if shell::setting("ilha_voz_whitelist", "0") != "1" {
+        return Ok(());
+    }
+    let lista = comum::vozprint::perfis();
+    if lista.is_empty() {
+        return Ok(());
+    }
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.86").parse::<f32>().unwrap_or(0.86).clamp(0.4, 0.99);
+    let Some((nome, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
+        return Ok(()); // 太短/没有清晰人声：不误杀简短回答
+    };
+    if sim >= limiar {
+        log!("voz: 声纹匹配「{nome}」({sim:.2})");
+        Ok(())
+    } else {
+        log!("voz: 声纹未通过（最接近「{nome}」{sim:.2} < {limiar:.2}），已忽略");
+        Err(format!("声音不在白名单里（最接近「{nome}」，相似度 {sim:.2} < {limiar:.2}），已忽略。可在 设置 > Siri 与 Jarvis > 语音输入 里录入声纹或调整阈值。"))
+    }
+}
+/// 实时声纹门控：从 shell 设置生成给 nova_live 用的（声纹向量列表，阈值）；未开启或没有档案时为 None
+pub fn whitelist_gate() -> Option<(Vec<Vec<f32>>, f32)> {
+    if shell::setting("ilha_voz_whitelist", "0") != "1" {
+        return None;
+    }
+    let lista = comum::vozprint::perfis();
+    if lista.is_empty() {
+        return None;
+    }
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.86").parse::<f32>().unwrap_or(0.86).clamp(0.4, 0.99);
+    Some((lista.into_iter().map(|p| p.vetor).collect(), limiar))
 }
 /// multiplica amostras de 16 bits por k (o volume)
 pub fn escala_pcm(d: &mut [u8], k: f32) {
@@ -1546,6 +1590,90 @@ fn idioma_de_gramatica() -> String {
 pub fn palavra_parar() {
     *PAL_PEDIDO.lock().unwrap() = None;
     PAL_GEN.fetch_add(1, Ordering::SeqCst);
+}
+/// 叫名字唤醒是否还占着麦克风（实时会话/声纹录音开始前要等它释放）
+pub fn palavra_ocupada() -> bool {
+    PAL_ATIVA.load(Ordering::SeqCst)
+}
+/// 等叫名字唤醒释放麦克风，最多 `ms` 毫秒
+pub fn palavra_espera(ms: u64) -> bool {
+    let t0 = agora();
+    while PAL_ATIVA.load(Ordering::SeqCst) {
+        if agora().saturating_sub(t0) >= ms {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    true
+}
+/// 录制一段固定时长的人声用于本地声纹录入（16 kHz 单声道 PCM16）
+pub fn grava_vozprint(segundos: u32) -> std::result::Result<Vec<u8>, String> {
+    palavra_parar();
+    palavra_espera(2000);
+    unsafe {
+        let wf = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: 16000, nAvgBytesPerSec: 32000, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
+        let mut wi = HWAVEIN::default();
+        if waveInOpen(Some(&mut wi), WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
+            return Err("麦克风无法打开（请检查麦克风与系统隐私权限）".into());
+        }
+        const N: usize = 8;
+        const B: usize = 3200;
+        let tam = std::mem::size_of::<WAVEHDR>() as u32;
+        let mut mem: Vec<Vec<u8>> = (0..N).map(|_| vec![0u8; B]).collect();
+        let mut hd: Vec<WAVEHDR> = (0..N).map(|_| WAVEHDR::default()).collect();
+        for i in 0..N {
+            hd[i].lpData = PSTR(mem[i].as_mut_ptr());
+            hd[i].dwBufferLength = B as u32;
+            waveInPrepareHeader(wi, &mut hd[i], tam);
+            waveInAddBuffer(wi, &mut hd[i], tam);
+        }
+        waveInStart(wi);
+        let mut pcm: Vec<u8> = Vec::new();
+        let alvo = (segundos.max(1) * 32000) as usize;
+        let mut idx = 0usize;
+        let t0 = std::time::Instant::now();
+        while pcm.len() < alvo && t0.elapsed().as_secs() < segundos as u64 + 4 {
+            std::sync::atomic::compiler_fence(Ordering::SeqCst);
+            let flags = std::ptr::addr_of!((*hd.as_ptr().add(idx)).dwFlags).read_unaligned();
+            if flags & WHDR_DONE == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            }
+            let n = hd[idx].dwBytesRecorded as usize;
+            pcm.extend_from_slice(&mem[idx][..n.min(B)]);
+            hd[idx].dwFlags &= !WHDR_DONE;
+            waveInAddBuffer(wi, &mut hd[idx], tam);
+            idx = (idx + 1) % N;
+        }
+        waveInStop(wi);
+        waveInReset(wi);
+        for h in hd.iter_mut() {
+            waveInUnprepareHeader(wi, h, tam);
+        }
+        waveInClose(wi);
+        pcm.truncate(alvo);
+        Ok(pcm)
+    }
+}
+/// --vozprint=<名字>|<结果文件>：录 4 秒声纹并保存（由设置页「添加声纹」以隐藏进程调用）
+pub fn teste_vozprint(arg: &str) -> i32 {
+    let (nome, saida) = arg.split_once('|').unwrap_or((arg, ""));
+    let r = (|| -> std::result::Result<String, String> {
+        if nome.trim().is_empty() {
+            return Err("名字不能为空".into());
+        }
+        let pcm = grava_vozprint(4)?;
+        let n = comum::vozprint::adiciona(nome, &pcm)?;
+        Ok(format!("已录入声纹「{}」，本机共保存 {n} 个声纹。", nome.trim()))
+    })();
+    let txt = match r {
+        Ok(s) => s,
+        Err(e) => format!("录入失败：{e}"),
+    };
+    if !saida.is_empty() {
+        let _ = std::fs::write(saida, &txt);
+    }
+    0
 }
 fn escuta_palavra(to: isize, msg: u32, nome: &str, gen: i32) -> Result<u32> {
     let tag = idioma_de_gramatica();

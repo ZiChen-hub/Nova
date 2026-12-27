@@ -45,6 +45,12 @@ pub fn ligado() -> bool {
     crate::shell::setting("ilha_ia_agente_drive", "1") == "1"
 }
 
+/// 用户是否刚接管了鼠标/键盘（点击、按住，或按了两次 Esc 停止自动操作）
+pub fn usuario_assumiu() -> bool {
+    let m = motor();
+    m.pausado() || m.parado() || nova_drive::hooks::pessoa_segurando()
+}
+
 /// o Jarvis recebe as ferramentas drive_*
 pub fn disponivel() -> bool {
     ligado()

@@ -1385,6 +1385,89 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 }, &rot));
                 ia.push(note("Groq 使用云端 Whisper 转写，在 console.groq.com（API Keys）注册即可免费使用。复制 Key 后点击「粘贴 Key」，会加密保存在本机。若所选识别方式失败（没额度、限流或断网），会自动切到下一个免费方式并提示。"));
             }
+            // 本地声纹识别与白名单：只有录入的声音能触发 Jarvis/Siri（房间里的其他人、电视、音乐会被过滤）
+            ia.push(toggle("声纹白名单（本地声纹）", is1("ilha_voz_whitelist", "0"), flag_set_rb("ilha_voz_whitelist"), "开启后只有已录入声纹的声音才会被识别：房间里的其他人说话、电视或音乐声会在本机被过滤掉（实时模式与非实时模式都生效）。声纹只保存在本机 %APPDATA%\\Shell\\vozprint.txt，不上传。未录入声纹或关闭开关时不过滤。"));
+            const LIMIARES: [(&str, &str); 3] = [("0.92", "严格（0.92 · 只认本人，误识最少）"), ("0.86", "标准（0.86 · 推荐）"), ("0.78", "宽松（0.78 · 感冒/换麦克风时更容易通过）")];
+            ia.push(popup("声纹相似度阈值", &LIMIARES.iter().map(|x| x.1).collect::<Vec<_>>(), || {
+                let v = setting("ilha_voz_whitelist_limiar", "0.86");
+                LIMIARES.iter().position(|x| x.0 == v).unwrap_or(1) as i32
+            }, |i| set_setting("ilha_voz_whitelist_limiar", LIMIARES[(i.max(0) as usize).min(LIMIARES.len() - 1)].0)));
+            let perfis = comum::vozprint::perfis();
+            if perfis.is_empty() {
+                ia.push(note("还没有录入声纹。点击下方「录入新声纹」，按提示连续说 3–4 秒话即可；可以录入多个（本人、家人等）。"));
+            } else {
+                ia.push(note(&format!("已录入声纹：{}。", perfis.iter().map(|p| p.nome.clone()).collect::<Vec<_>>().join("、"))));
+                for p in perfis {
+                    let nome2 = p.nome.clone();
+                    ia.push(button(&format!("声纹「{}」", p.nome), "删除", move || {
+                        comum::vozprint::remove(&nome2);
+                        rebuild();
+                    }, ""));
+                }
+            }
+            ia.push(button("录入新声纹", "录入…", || {
+                crate::ask_text(
+                    "添加声纹",
+                    "输入这个声音的名字（例如：主人、女朋友）。点击「开始录音」并按提示对着麦克风连续说 3–4 秒话（建议用平时对 Jarvis 说话的音量和距离）。",
+                    "开始录音",
+                    false,
+                    Rc::new(|t: String| {
+                        let nome = t.trim().to_string();
+                        if nome.is_empty() {
+                            return;
+                        }
+                        let exe = comum::install_dir().join("bin").join("NovaShell.exe");
+                        let arq = std::env::temp_dir().join(format!("nova-vozprint-{}.txt", std::process::id()));
+                        let arq_c = arq.clone();
+                        std::thread::spawn(move || {
+                            unsafe {
+                                MessageBoxW(None, pc(&wz("点击「确定」后开始录音，请对着麦克风连续说 3–4 秒话（例如：你好，我是……）。")), pc(&wz("添加声纹")), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+                            }
+                            let _ = std::fs::remove_file(&arq_c);
+                            use std::os::windows::process::CommandExt;
+                            let mut cmd = std::process::Command::new(&exe);
+                            cmd.arg(format!("--vozprint={}|{}", nome, arq_c.to_string_lossy())).creation_flags(0x0800_0000);
+                            let texto = match cmd.spawn() {
+                                Ok(mut filho) => {
+                                    let inicio = std::time::Instant::now();
+                                    loop {
+                                        match filho.try_wait() {
+                                            Ok(Some(_)) => break,
+                                            Ok(None) => {
+                                                if inicio.elapsed().as_secs() > 15 {
+                                                    let _ = filho.kill();
+                                                    break;
+                                                }
+                                                std::thread::sleep(std::time::Duration::from_millis(120));
+                                            }
+                                            Err(_) => break,
+                                        }
+                                    }
+                                    std::fs::read_to_string(&arq_c).unwrap_or_else(|_| "录音没有返回结果（可能超时或被系统拦截）。".into())
+                                }
+                                Err(e) => format!("无法启动录音：{e}"),
+                            };
+                            let _ = std::fs::remove_file(&arq_c);
+                            crate::na_interface(Box::new(move || {
+                                let t = wz(&texto);
+                                let c = wz("添加声纹");
+                                unsafe {
+                                    MessageBoxW(None, pc(&t), pc(&c), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+                                }
+                                rebuild();
+                            }));
+                        });
+                    }),
+                    "",
+                );
+            }, "按提示录一段 3–4 秒的人声，提取的声纹特征只保存在本机。"));
+            if !comum::vozprint::perfis().is_empty() {
+                ia.push(button("删除全部声纹", "清空", || {
+                    comum::vozprint::limpa();
+                    rebuild();
+                }, ""));
+            }
+            ia.push(note("声纹识别完全在本机运行（MFCC 特征比对），不会上传录音；它用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式下首次说话会多约 0.6 秒判定延迟；未授权的声音在实时会话中被替换为静音。"));
             ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
             ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
             ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "选择 Claude Code 或 Codex 时，AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));
@@ -1455,7 +1538,7 @@ pub fn siri_jarvis() -> Page {
         p.groups.push(g(saida, "Jarvis 专属 · 总开关与语音输出", "总开关与灵动岛里的「语音助手」是同一项。关闭实时全双工总开关时，Jarvis 的朗读使用这里的语音引擎、音色、语速与音调；开启后由实时模型直接输出音频。"));
     }
     if !entrada.is_empty() {
-        p.groups.push(g(entrada, "Jarvis 专属 · 语音输入与识别", "关闭实时全双工总开关时，语音输入使用这里的语音识别（本机 Whisper 或云端 Groq）、连续对话、说话打断与叫名字唤醒。"));
+        p.groups.push(g(entrada, "Jarvis 专属 · 语音输入与识别", "关闭实时全双工总开关时，语音输入使用这里的语音识别（本机 Whisper 或云端 Groq）；声纹白名单（本地声纹）在实时与非实时模式下都生效，只识别已录入的声音；下方还有连续对话、说话打断与叫名字唤醒。"));
     }
     if !controle.is_empty() {
         p.groups.push(g(controle, "电脑控制与安全（Siri 与 Jarvis 共用）", "Agent 模式、API 代理执行与电脑控制权限（只读 / 受限 / 完全控制）。权限同时约束 Jarvis 与 Siri。"));

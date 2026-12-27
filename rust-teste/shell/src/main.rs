@@ -206,6 +206,10 @@ fn main() {
     if let Some(m) = args.iter().find_map(|a| a.strip_prefix("--teste-falar=")) {
         std::process::exit(voz::teste_falar(m)); // fala uma frase com a voz da nuvem (resultado em %TEMP%\nova-teste-falar.txt)
     }
+    if let Some(v) = args.iter().find_map(|a| a.strip_prefix("--vozprint=")) {
+        shell::load_settings();
+        std::process::exit(voz::teste_vozprint(v)); // 录 4 秒声纹并保存到本机白名单
+    }
     if let Some(w) = args.iter().find_map(|a| a.strip_prefix("--teste-ouvir=")) {
         std::process::exit(voz::teste_ouvir(w)); // transcreve um WAV pela cadeia (resultado em <wav>.txt)
     }

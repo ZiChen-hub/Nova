@@ -659,6 +659,9 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 if dur < 0.35 || fala_da_ilha {
                     continue;
                 }
+                if whitelist_confere(&trecho).is_err() {
+                    continue; // 不是白名单里的声音：不转写、不唤醒
+                }
                 match whisper_texto(&wav_de(&trecho), "") {
                     Ok(t) => {
                         let t = limpa_whisper(&t);
@@ -817,7 +820,11 @@ fn vigia_interrupcao_laco(to: isize, msg_voz: u32, msg_int: u32, fg: i32, cad: V
                     if som >= 5 && agora() - ultimo_teste > 700 && janela.len() >= 8 {
                         ultimo_teste = agora();
                         let trecho: Vec<u8> = janela.iter().flatten().copied().collect();
-                        let ouvido = whisper_texto(&wav_de(&trecho), "").map(|t| limpa_whisper(&t)).unwrap_or_default();
+                        let ouvido = if whitelist_confere(&trecho).is_err() {
+                            String::new()
+                        } else {
+                            whisper_texto(&wav_de(&trecho), "").map(|t| limpa_whisper(&t)).unwrap_or_default()
+                        };
                         if !ouvido.is_empty() && fala_por_cima(&ouvido, &resp_palavras, &nome) && FALA_GEN.load(Ordering::SeqCst) == fg {
                             log!("voz: interrompida por palavras ditas por cima");
                             calar();

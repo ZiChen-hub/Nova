@@ -1,0 +1,307 @@
+//! 本地声纹识别与白名单（纯本地、无模型下载）：16 kHz PCM16 → 预加重 / Hamming → 512 点 FFT →
+//! 26 组 Mel 滤波器 → 对数能量 → DCT-II 取 12 维 MFCC（不含 c0）及一阶差分；只在有声帧上统计 mean/std，
+//! 拼成 36 维特征向量并 L2 归一化。两个声纹用余弦相似度比较。
+//!
+//! 档案保存在 %APPDATA%\Shell\vozprint.txt（每行：名字<TAB>v1,v2,...），只在本机使用。
+
+use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub struct Perfil {
+    pub nome: String,
+    pub vetor: Vec<f32>,
+}
+
+pub fn arquivo() -> PathBuf {
+    let dir = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Shell");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("vozprint.txt")
+}
+
+pub fn perfis() -> Vec<Perfil> {
+    let txt = std::fs::read_to_string(arquivo()).unwrap_or_default();
+    let mut v = Vec::new();
+    for l in txt.lines() {
+        let Some((nome, nums)) = l.split_once('\t') else { continue };
+        let vetor: Vec<f32> = nums.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
+        if !nome.trim().is_empty() && vetor.len() == 36 && vetor.iter().all(|x| x.is_finite()) {
+            v.push(Perfil { nome: nome.trim().to_string(), vetor });
+        }
+    }
+    v
+}
+
+pub fn salva(lista: &[Perfil]) {
+    let mut t = String::new();
+    for p in lista {
+        let nums: Vec<String> = p.vetor.iter().map(|x| format!("{x:.5}")).collect();
+        t += &format!("{}\t{}\n", p.nome.replace(['\t', '\r', '\n'], " "), nums.join(","));
+    }
+    let _ = std::fs::write(arquivo(), t);
+}
+
+/// 录入或更新一个人的声纹（同名覆盖，名字不区分大小写比较）
+pub fn adiciona(nome: &str, pcm: &[u8]) -> Result<usize, String> {
+    let nome = nome.trim();
+    if nome.is_empty() {
+        return Err("名字不能为空".into());
+    }
+    let Some(vetor) = embedding(pcm) else {
+        return Err("录音太短或没有检测到清晰的人声，请靠近麦克风连续说 2–5 秒".into());
+    };
+    let mut lista = perfis();
+    let baixo = nome.to_lowercase();
+    lista.retain(|p| p.nome.to_lowercase() != baixo);
+    lista.push(Perfil { nome: nome.to_string(), vetor });
+    salva(&lista);
+    Ok(lista.len())
+}
+
+pub fn remove(nome: &str) {
+    let baixo = nome.to_lowercase();
+    let mut lista = perfis();
+    lista.retain(|p| p.nome.to_lowercase() != baixo);
+    salva(&lista);
+}
+
+pub fn limpa() {
+    salva(&[]);
+}
+
+/// 声纹向量之间的余弦相似度（-1..1）
+pub fn similaridade(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for i in 0..a.len() {
+        dot += a[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
+    }
+    if na <= 1e-12 || nb <= 1e-12 {
+        0.0
+    } else {
+        dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
+/// 在档案里找最像的人：(名字, 相似度)
+pub fn mais_proximo(pcm: &[u8], lista: &[Perfil]) -> Option<(String, f32)> {
+    let v = embedding(pcm)?;
+    let mut melhor: Option<(String, f32)> = None;
+    for p in lista {
+        let s = similaridade(&v, &p.vetor);
+        let supera = match &melhor {
+            None => true,
+            Some((_, m)) => s > *m,
+        };
+        if supera {
+            melhor = Some((p.nome.clone(), s));
+        }
+    }
+    melhor
+}
+
+/// 白名单判定：太短/没人声的片段不拦（避免把一句简短的“行”误杀）；有人声时必须像白名单中的某个人
+pub fn passa(pcm: &[u8], lista: &[Perfil], limiar: f32) -> bool {
+    if lista.is_empty() {
+        return true;
+    }
+    let Some(v) = embedding(pcm) else {
+        return true;
+    };
+    let mut melhor = -1.0f32;
+    for p in lista {
+        let s = similaridade(&v, &p.vetor);
+        if s > melhor {
+            melhor = s;
+        }
+    }
+    melhor >= limiar
+}
+
+fn rms_amostras(a: &[i16]) -> f32 {
+    if a.is_empty() {
+        return 0.0;
+    }
+    let s: f64 = a.iter().map(|&x| (x as f64) * (x as f64)).sum();
+    (s / a.len() as f64).sqrt() as f32 / 32768.0
+}
+
+// ---- FFT 512 (radix-2, 迭代)
+fn fft(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2usize;
+    while len <= n {
+        let ang = -2.0 * std::f32::consts::PI / len as f32;
+        let (wr, wi) = (ang.cos(), ang.sin());
+        let mut i = 0;
+        while i < n {
+            let (mut cr, mut ci) = (1.0f32, 0.0f32);
+            for k in 0..len / 2 {
+                let u = i + k;
+                let v = u + len / 2;
+                let tr = re[v] * cr - im[v] * ci;
+                let ti = re[v] * ci + im[v] * cr;
+                re[v] = re[u] - tr;
+                im[v] = im[u] - ti;
+                re[u] += tr;
+                im[u] += ti;
+                let ncr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = ncr;
+            }
+            i += len;
+        }
+        len <<= 1;
+    }
+}
+
+fn mel(f: f32) -> f32 {
+    2595.0 * (1.0 + f / 700.0).log10()
+}
+fn hz(m: f32) -> f32 {
+    700.0 * (10.0f32.powf(m / 2595.0) - 1.0)
+}
+
+/// 从 16 kHz PCM16 中提取 36 维归一化声纹向量；录音太短或没有有声帧时返回 None
+pub fn embedding(pcm: &[u8]) -> Option<Vec<f32>> {
+    let n = pcm.len() / 2;
+    if n < 3200 {
+        return None; // < 0.2 s
+    }
+    let amostras: Vec<i16> = (0..n).map(|i| i16::from_le_bytes([pcm[i * 2], pcm[i * 2 + 1]])).collect();
+    const FRAME: usize = 400; // 25 ms
+    const HOP: usize = 160; // 10 ms
+    const NFFT: usize = 512;
+    let mut pre = vec![0.97f32; n]; // 预加重后的信号
+    for i in 1..n {
+        pre[i] = amostras[i] as f32 - 0.97 * amostras[i - 1] as f32;
+    }
+    // 26 组 Mel 三角形滤波器的 [lo, center, hi] bin
+    let (lo_m, hi_m) = (mel(80.0), mel(7600.0));
+    let nf = 26usize;
+    let centros: Vec<f32> = (0..nf + 2).map(|i| hz(lo_m + (hi_m - lo_m) * i as f32 / (nf + 1) as f32)).map(|f| f * NFFT as f32 / 16000.0).collect();
+    let janela: Vec<f32> = (0..FRAME).map(|i| 0.54 - 0.46 * (2.0 * std::f32::consts::PI * i as f32 / (FRAME - 1) as f32).cos()).collect();
+    let mut quadros: Vec<Vec<f32>> = Vec::new(); // cada quadro: 12 MFCC + rms
+    let mut pos = 0usize;
+    while pos + FRAME <= n {
+        let rms = rms_amostras(&amostras[pos..pos + FRAME]);
+        let mut re = vec![0.0f32; NFFT];
+        let mut im = vec![0.0f32; NFFT];
+        for i in 0..FRAME {
+            re[i] = pre[pos + i] * janela[i];
+        }
+        fft(&mut re, &mut im);
+        // 功率谱
+        let mut pot = vec![0.0f32; NFFT / 2 + 1];
+        for k in 0..=NFFT / 2 {
+            pot[k] = re[k] * re[k] + im[k] * im[k];
+        }
+        // Mel 能量
+        let mut mel_e = vec![0.0f32; nf];
+        for m in 0..nf {
+            let (c, l, r) = (centros[m + 1], centros[m], centros[m + 2]);
+            let mut soma = 0.0f32;
+            let kl = l.floor().max(0.0) as usize;
+            let kr = (r.ceil() as usize).min(NFFT / 2);
+            for k in kl..=kr {
+                let w = if (k as f32) <= c {
+                    if c > l { (k as f32 - l) / (c - l) } else { 0.0 }
+                } else if r > c {
+                    (r - k as f32) / (r - c)
+                } else {
+                    0.0
+                };
+                if w > 0.0 {
+                    soma += pot[k] * w;
+                }
+            }
+            mel_e[m] = (soma.max(1e-10)).ln();
+        }
+        // DCT-II，取 k=1..12（跳过表示响度的 c0）
+        let mut c12 = vec![0.0f32; 12];
+        for k in 1..=12 {
+            let mut s = 0.0f32;
+            for m in 0..nf {
+                s += mel_e[m] * (std::f32::consts::PI * k as f32 * (m as f32 + 0.5) / nf as f32).cos();
+            }
+            c12[k - 1] = s;
+        }
+        c12.push(rms);
+        quadros.push(c12);
+        pos += HOP;
+    }
+    if quadros.len() < 8 {
+        return None;
+    }
+    let medio: f32 = quadros.iter().map(|q| q[12]).sum::<f32>() / quadros.len() as f32;
+    let lim = (medio * 0.45).max(0.003);
+    let vozes: Vec<&Vec<f32>> = quadros.iter().filter(|q| q[12] >= lim).collect();
+    let sel: Vec<&Vec<f32>> = if vozes.len() >= 8 { vozes } else { quadros.iter().collect() };
+    if sel.len() < 8 {
+        return None;
+    }
+    let nsel = sel.len() as f32;
+    let mut feat: Vec<f32> = Vec::with_capacity(36);
+    for k in 0..12 {
+        let m: f32 = sel.iter().map(|q| q[k]).sum::<f32>() / nsel;
+        let v: f32 = sel.iter().map(|q| (q[k] - m) * (q[k] - m)).sum::<f32>() / nsel;
+        feat.push(m);
+        feat.push(v.sqrt());
+    }
+    // 一阶差分的均值（静态 MFCC 的变化速度，补充说话人的口腔/节奏特征）
+    for k in 0..12 {
+        let mut s = 0.0f32;
+        let mut cnt = 0usize;
+        for i in 1..sel.len().saturating_sub(1) {
+            s += (sel[i + 1][k] - sel[i - 1][k]) * 0.5;
+            cnt += 1;
+        }
+        feat.push(if cnt > 0 { s / cnt as f32 } else { 0.0 });
+    }
+    let norma = feat.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norma <= 1e-9 || !norma.is_finite() {
+        return None;
+    }
+    for x in feat.iter_mut() {
+        *x /= norma;
+    }
+    Some(feat)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn embedding_precisa_de_audio_suficiente() {
+        assert!(embedding(&vec![0u8; 1000]).is_none());
+        // 0,5 s de um tom suave: só precisa devolver um vetor finito e normalizado
+        let mut pcm = Vec::new();
+        for i in 0..8000 {
+            let v = ((i as f32 * 0.12).sin() * 6000.0) as i16;
+            pcm.extend_from_slice(&v.to_le_bytes());
+        }
+        let v = embedding(&pcm).expect("vetor");
+        assert_eq!(v.len(), 36);
+        assert!((v.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!((similaridade(&v, &v) - 1.0).abs() < 1e-4);
+    }
+}

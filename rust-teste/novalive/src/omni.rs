@@ -289,7 +289,7 @@ mod testes {
     }
 
     fn cfg(p: Provedor, modelo: &str) -> Config {
-        Config { provedor: p, chave: "k".into(), modelo: modelo.into(), fps: 1, sistema: "oi".into(), voz: String::new(), workspace: String::new() }
+        Config { provedor: p, chave: "k".into(), modelo: modelo.into(), fps: 1, sistema: "oi".into(), voz: String::new(), workspace: String::new(), gate_voz: None }
     }
 
     #[test]
@@ -316,8 +316,8 @@ mod testes {
         assert_eq!(v2["session"]["model"], "1.3.0.0");
         assert_eq!(v2["session"]["video"]["frame_format"], "JPEG");
         assert_eq!(v2["session"]["video"]["frame_rate"], "2");
-        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "Doubao-Seed-Realtime-1.0".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new() }.url().ends_with("/api/v3/realtime"));
-        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "1.2.6.1".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new() }.url().ends_with("/api/v3/duplex/realtime/dialogue"));
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "Doubao-Seed-Realtime-1.0".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None }.url().ends_with("/api/v3/realtime"));
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "1.2.6.1".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None }.url().ends_with("/api/v3/duplex/realtime/dialogue"));
     }
 
     #[test]

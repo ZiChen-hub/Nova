@@ -75,6 +75,8 @@ pub struct Config {
     pub voz: String,
     /// espaco de trabalho do Aliyun Bailian (vazio = dominio geral dashscope.aliyuncs.com)
     pub workspace: String,
+    /// 本地声纹白名单门控：(参考向量列表, 阈值)。None = 不过滤
+    pub gate_voz: Option<(Vec<Vec<f32>>, f32)>,
 }
 
 impl Config {
@@ -249,7 +251,7 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
     {
         let tx = tx.clone();
         let parar = parar.clone();
-        match audio::iniciar(tx, parar.clone()) {
+        match audio::iniciar(tx, parar.clone(), cfg.gate_voz.clone()) {
             Ok(()) => {}
             Err(e) => {
                 let _ = ws.fechar();
@@ -523,7 +525,7 @@ mod testes {
 
     #[test]
     fn sem_chave_nao_abre() {
-        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new() };
+        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None };
         struct B;
         impl Brain for B {
             fn texto(&self, _t: &str) {}
