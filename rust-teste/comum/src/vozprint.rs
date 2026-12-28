@@ -20,11 +20,14 @@ pub fn arquivo() -> PathBuf {
 
 pub fn perfis() -> Vec<Perfil> {
     let txt = std::fs::read_to_string(arquivo()).unwrap_or_default();
+    // 按文件头决定只接受哪种维度的向量：v3 只认 192 维神经声纹，否则只认 36 维 MFCC（避免混用）
+    let neural = txt.trim_start_matches('\u{feff}').trim_start().starts_with("#vozprint-v3");
+    let dim = if neural { 192 } else { 36 };
     let mut v = Vec::new();
     for l in txt.lines() {
         let Some((nome, nums)) = l.split_once('\t') else { continue };
         let vetor: Vec<f32> = nums.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
-        if !nome.trim().is_empty() && (vetor.len() == 36 || vetor.len() == 192) && vetor.iter().all(|x| x.is_finite()) {
+        if !nome.trim().is_empty() && vetor.len() == dim && vetor.iter().all(|x| x.is_finite()) {
             v.push(Perfil { nome: nome.trim().to_string(), vetor });
         }
     }
@@ -132,7 +135,9 @@ pub fn adiciona(nome: &str, pcm: &[u8]) -> Result<usize, String> {
     }
     let mut lista = perfis();
     let baixo = nome.to_lowercase();
-    lista.retain(|p| p.nome.to_lowercase() != baixo);
+    let dim = ms.first().map(|v| v.len()).unwrap_or(0);
+    // 只保留与新档案同维度的其它人（旧的 36 维 MFCC 与 192 维神经声纹不混存）
+    lista.retain(|p| p.nome.to_lowercase() != baixo && p.vetor.len() == dim);
     for v in &ms {
         lista.push(Perfil { nome: nome.to_string(), vetor: v.clone() });
     }
