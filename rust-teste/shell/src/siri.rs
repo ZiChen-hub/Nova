@@ -1783,6 +1783,26 @@ pub fn perguntar_com(q: &str, teste: bool) {
     if q.is_empty() || !ready() {
         return;
     }
+    // 本地停止/取消词（SayHand 风格）：取消正在执行的旧步骤，不再当成新问题发给模型
+    {
+        let limpo: String = q.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let base = limpo.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
+        if ["停", "停下", "停止", "别动", "算", "算了", "取消", "不用", "不要", "不对", "stop", "cancel"].contains(&base) || limpo == "算了" || limpo == "不要了" {
+            let st = s();
+            cancela_agente();
+            crate::drive::retomar();
+            st.q = q.to_string();
+            st.a = "好的，已经停下来了。".into();
+            st.busy = false;
+            st.erro = false;
+            st.live = false;
+            st.live_ouvindo = false;
+            st.answer_at = anim::now();
+            mostra_painel(teste);
+            paint();
+            return;
+        }
+    }
     let st = s();
     let estava_aberta = st.open && unsafe { IsWindowVisible(st.wnd).as_bool() };
     st.teste = teste;

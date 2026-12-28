@@ -344,6 +344,8 @@ fn texto_copiado() -> String {
 }
 static SIRI_BUSCANDO: AtomicUsize = AtomicUsize::new(0);
 static SIRI_ERRO: Global<String> = Global::new(String::new());
+static MIC_NIVEL: Global<String> = Global::new(String::new());
+static MIC_TESTANDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn siri_busca_modelos(prov: usize) {
     if SIRI_BUSCANDO.swap(prov, Ordering::SeqCst) != 0 {
         return;
@@ -605,6 +607,64 @@ pub fn inteligencia() -> Page {
             });
         }, "用当前服务商、模型与 Key 测试一次实时握手（约 8 秒），结果以弹窗显示，不会打开终端窗口。"));
         p.groups.push(g(r, "实时全双工会话（Realtime · 全双工多模态）", "麦克风和屏幕会持续发送到所选服务商。Key 加密保存在当前 Windows 账户中，不会上传到任何仓库；缺 Key 时会提示并保持原模式。"));
+    }
+    {
+        // 麦克风选择 + 电平检测（SayHand mic 思路，设置即时生效）
+        let devs = comum::microfone::dispositivos();
+        let n_devs = devs.len();
+        let mut opts = vec!["系统默认麦克风".to_string()];
+        opts.extend(devs);
+        let atual_i = setting("ilha_mic", "").trim().parse::<usize>().ok().and_then(|i| if i < n_devs { Some(i as i32 + 1) } else { None }).unwrap_or(0);
+        let mut r = Vec::new();
+        r.push(popup_v(
+            "语音输入麦克风（Siri 与 Jarvis 共用）",
+            opts,
+            move || {
+                setting("ilha_mic", "").trim().parse::<usize>().ok().and_then(|i| if i < n_devs { Some(i as i32 + 1) } else { None }).unwrap_or(0)
+            },
+            move |i| {
+                if i <= 0 {
+                    set_setting("ilha_mic", "");
+                } else {
+                    set_setting("ilha_mic", &(i - 1).to_string());
+                }
+                rebuild();
+            },
+        ));
+        let _ = atual_i;
+        let nivel_txt = MIC_NIVEL.get().clone();
+        r.push(button(
+            "麦克风电平检测",
+            "开始检测",
+            || {
+                if MIC_TESTANDO.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                *MIC_NIVEL.get() = "正在检测麦克风电平（约 2 秒，请对着麦克风正常说话）…".into();
+                na_interface(Box::new(rebuild));
+                std::thread::spawn(|| {
+                    let txt = match comum::microfone::medir_nivel(2000) {
+                        Ok((pico, med)) => {
+                            let estado = if pico < 0.008 {
+                                "几乎没有信号：请检查麦克风连接或 Windows 隐私权限"
+                            } else if pico < 0.04 {
+                                "声音偏小，可以靠近一些或更换麦克风"
+                            } else {
+                                "信号正常"
+                            };
+                            format!("最大电平 {:.1}% / 平均 {:.1}%（{}）", pico * 100.0, med * 100.0, estado)
+                        }
+                        Err(e) => format!("检测失败：{e}"),
+                    };
+                    *MIC_NIVEL.get() = txt;
+                    MIC_TESTANDO.store(false, Ordering::SeqCst);
+                    na_interface(Box::new(rebuild));
+                });
+            },
+            &nivel_txt,
+        ));
+        r.push(note("选择后立即写入 ilha_mic，下一次语音输入/实时会话生效（无需重启 Nova）。电平检测会用当前选择的麦克风采样约 2 秒，最大电平接近 0 时请检查 Windows 隐私权限或换一个麦克风；声纹录入也使用这里的麦克风。"));
+        p.groups.push(g(r, "麦克风（Siri 与 Jarvis 共用）", "语音识别、实时会话、声纹录入和名字唤醒都使用这里选择的麦克风。"));
     }
     {
         // issue #38: instruções personalizadas (o que a Siri sabe sobre você e como responder), num .txt editável

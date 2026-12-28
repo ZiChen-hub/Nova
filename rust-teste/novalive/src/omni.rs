@@ -345,6 +345,55 @@ pub struct PedidoFerramenta {
     pub call_id: String,
     pub nome: String,
     pub args: String,
+    /// 流式步骤执行使用的键；空表示没有流式接管
+    pub chave: String,
+}
+
+fn extrai_objetos_steps(buf: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(pos) = buf.find("\"steps\"") else { return out };
+    let rest = &buf[pos + 7..];
+    let Some(open) = rest.find('[') else { return out };
+    let corpo = &rest[open + 1..];
+    let bytes = corpo.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut start: Option<usize> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(s) = start.take() {
+                            out.push(corpo[s..=i].to_string());
+                        }
+                    }
+                }
+            }
+            b']' if depth == 0 => break,
+            _ => {}
+        }
+    }
+    out
 }
 
 pub fn mensagem_resultado(cfg: &Config, call_id: &str, saida: &str) -> String {
@@ -458,6 +507,68 @@ pub fn trata_fila(
                 brain.transcricao(&t);
             }
         }
+        "response.output_item.added" | "conversation.item.added" => {
+            if let Some(it) = v.get("item") {
+                if it.get("type").and_then(|x| x.as_str()) == Some("function_call") {
+                    let nome = texto_de(it, &["name"]);
+                    let cid = texto_de(it, &["call_id", "id"]);
+                    if !nome.is_empty() && !cid.is_empty() {
+                        if let Some(s) = estado.streams.iter_mut().rev().find(|s| s.chave == cid) {
+                            s.nome = nome;
+                        } else {
+                            estado.streams.push(crate::StreamChamada { chave: cid, nome, buf: String::new(), enviados: 0 });
+                        }
+                    }
+                }
+            }
+        }
+        "response.function_call_arguments.delta" | "conversation.item.function_call_arguments.delta" => {
+            let delta = texto_de(&v, &["delta"]);
+            if delta.is_empty() {
+                return Ok(enviar);
+            }
+            let mut chave = texto_de(&v, &["call_id", "item_id", "id"]);
+            if chave.is_empty() {
+                chave = v.pointer("/item/id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            }
+            let nome_ev = texto_de(&v, &["name"]);
+            let idx = if !chave.is_empty() {
+                estado.streams.iter().position(|s| s.chave == chave)
+            } else {
+                None
+            };
+            let i = match idx {
+                Some(i) => i,
+                None => {
+                    if chave.is_empty() {
+                        chave = format!("stream{}", estado.streams.len());
+                    }
+                    estado.streams.push(crate::StreamChamada { chave, nome: nome_ev.clone(), buf: String::new(), enviados: 0 });
+                    estado.streams.len() - 1
+                }
+            };
+            let s = &mut estado.streams[i];
+            if !nome_ev.is_empty() && s.nome.is_empty() {
+                s.nome = nome_ev;
+            }
+            s.buf.push_str(&delta);
+            if s.nome.is_empty() || s.nome == "act" || s.nome == "drive_act" {
+                if s.nome.is_empty() {
+                    // 有些服务端的 delta 不带工具名：默认就是 act，方便最后按名字对上是同一个流式调用
+                    s.nome = "act".into();
+                }
+                let passos = extrai_objetos_steps(&s.buf);
+                while s.enviados < passos.len() {
+                    let idxp = s.enviados;
+                    let nome_usado = if s.nome.is_empty() { "act" } else { s.nome.as_str() };
+                    if brain.passo_stream(&s.chave, nome_usado, idxp, &passos[idxp]) {
+                        s.enviados += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
         "response.function_call_arguments.done" | "conversation.item.function_call_arguments.done" | "response.output_item.done" => {
             for (call_id, nome, args) in chamadas_de(&v, tipo) {
                 let chave = if call_id.is_empty() { format!("{nome}:{args}") } else { call_id.clone() };
@@ -470,7 +581,14 @@ pub fn trata_fila(
                 estado.chamadas.push(chave);
                 estado.pendentes += 1;
                 estado.houve_ferramenta = true;
-                pedidos.push(PedidoFerramenta { call_id, nome, args });
+                // 找到同一个流式调用（优先同 call_id/item_id；否则同名的最近一个已有步骤的流）
+                let mut fluxo = String::new();
+                if let Some(pos) = estado.streams.iter().position(|s| !call_id.is_empty() && s.chave == call_id) {
+                    fluxo = estado.streams.remove(pos).chave;
+                } else if let Some(pos) = estado.streams.iter().rposition(|s| s.nome == nome && s.enviados > 0) {
+                    fluxo = estado.streams.remove(pos).chave;
+                }
+                pedidos.push(PedidoFerramenta { call_id, nome, args, chave: fluxo });
             }
         }
         "response.done" => {
@@ -478,6 +596,7 @@ pub fn trata_fila(
             estado.saida_delta = false;
             estado.entrada_delta = false;
             estado.turno_done = true;
+            estado.streams.clear();
         }
         _ => {}
     }
@@ -599,6 +718,18 @@ mod testes {
     }
 
     /// 豆包的输入转写 delta 是累积整句：只应把新增后缀传给界面
+    #[test]
+    fn extrai_objetos_steps_completos_no_meio_do_stream() {
+        let s = r#"{"steps":[{"action":"click","target":"打开"},{"action":"type","text":"你好"}"#;
+        let v = extrai_objetos_steps(s);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].contains("\"click\""));
+        assert!(v[1].contains("\"你好\""));
+        // 半个对象还不执行
+        let s2 = r#"{"steps":[{"action":"click","target":"打开""#;
+        assert_eq!(extrai_objetos_steps(s2).len(), 0);
+    }
+
     #[test]
     fn doubao_transcricao_cumulativa_vira_sufixo() {
         use std::sync::Mutex;

@@ -204,7 +204,7 @@ pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<
             cbSize: 0,
         };
         let mut aparelho = HWAVEIN::default();
-        let r = waveInOpen(Some(&mut aparelho), WAVE_MAPPER, &fmt, 0, 0, MIDI_WAVE_OPEN_TYPE(0));
+        let r = waveInOpen(Some(&mut aparelho), comum::microfone::selecionado(), &fmt, 0, 0, MIDI_WAVE_OPEN_TYPE(0));
         if r != 0 {
             let _ = aviso.send(Err(format!("waveInOpen failed ({r}). Is a microphone connected and allowed?")));
             return;

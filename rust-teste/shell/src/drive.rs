@@ -180,7 +180,9 @@ fn centro_de(h: isize, alvo: &str, idx: usize) -> Result<(i32, i32, String), Str
     let m = motor();
     if let Some(n) = m.achar(h, alvo)? {
         if !n.fora_da_tela && n.habilitado && n.largura > 0 && n.altura > 0 {
-            return Ok((n.x + n.largura / 2, n.y + n.altura / 2, n.nome));
+            let (cx, cy) = (n.x + n.largura / 2, n.y + n.altura / 2);
+            crate::anotacao::mostrar_ponteiro(cx, cy);
+            return Ok((cx, cy, n.nome));
         }
     }
     match centro_ocr(alvo, idx) {
@@ -197,10 +199,14 @@ fn centro_ocr(alvo: &str, idx: usize) -> Option<(i32, i32, String)> {
     // 小目标自动二次核对：放大目标周围重新 OCR，确认后再点
     if idx == 0 && (l.w <= 72 || l.h <= 24) {
         if let Some(r) = crate::visao::refina_ocr(alvo, l) {
-            return Some((r.x + r.w / 2, r.y + r.h / 2, r.texto));
+            let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+            crate::anotacao::mostrar_ponteiro(cx, cy);
+            return Some((cx, cy, r.texto));
         }
     }
-    Some((l.x + l.w / 2, l.y + l.h / 2, l.texto.clone()))
+    let (cx, cy) = (l.x + l.w / 2, l.y + l.h / 2);
+    crate::anotacao::mostrar_ponteiro(cx, cy);
+    Some((cx, cy, l.texto.clone()))
 }
 
 /// o texto do OCR numa linha só (a saída das ferramentas é linha a linha)
@@ -256,6 +262,31 @@ pub fn executar(tool: &str, args: &str) -> String {
         crate::permissoes::auditar(tool, args, &r);
         return r;
     }
+    // 真人式接管/自动续做（实时与非实时通用）：用户正在操作键鼠时先等停手（最多 3.5 秒），
+    // 几乎同时进入的取消令牌会让长步骤立刻退出。
+    if matches!(tool, "drive_act" | "drive_wait") && !(crate::ilha_live::cancelado() || crate::siri::ag_cancelado()) {
+        if usuario_assumiu() {
+            let t0 = std::time::Instant::now();
+            let mut avisou = false;
+            while usuario_assumiu() && t0.elapsed() < std::time::Duration::from_millis(3500) {
+                if crate::ilha_live::cancelado() || crate::siri::ag_cancelado() {
+                    return "CANCELLED: the user cancelled while waiting.".into();
+                }
+                if !avisou {
+                    crate::log!("drive: 用户正在使用鼠标/键盘，等待停手后自动继续（sayhand 续做）…");
+                    avisou = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if usuario_assumiu() {
+                return "USER_TOOK_OVER: the user is still using the mouse/keyboard. Paused; wait for their instruction (or say 继续).".into();
+            }
+            crate::log!("drive: 用户已停手，自动继续执行剩余步骤");
+        }
+    }
+    if crate::ilha_live::cancelado() || crate::siri::ag_cancelado() {
+        return "CANCELLED: the user said stop/cancel. Do nothing; wait for their next instruction.".into();
+    }
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     // plano curto numa só chamada (ideia do sayhand): steps=[{action:...}, {action:...}] executa em ordem, para no
     // primeiro erro ou verificação falha e devolve o resultado de cada passo (menos idas e voltas com o modelo)
@@ -266,8 +297,8 @@ pub fn executar(tool: &str, args: &str) -> String {
                 let mut feitos = 0usize;
                 let total = steps.len().min(30);
                 for (i, passo) in steps.iter().take(total).enumerate() {
-                    // 用户说“停/算了/取消”时立刻作废剩余步骤
-                    if crate::ilha_live::cancelado() {
+                    // 用户说“停/算了/取消”时立刻作废剩余步骤（实时/非实时都生效）
+                    if crate::ilha_live::cancelado() || crate::siri::ag_cancelado() {
                         out.push_str(&format!("(cancelled by user at step {}/{total})\n", i + 1));
                         break;
                     }
@@ -602,6 +633,32 @@ pub fn executar(tool: &str, args: &str) -> String {
             };
             // hover e pausa não mexem na tela: não vale gastar uma leitura neles
             let olhar_depois = !matches!(acao, Acao::Pausa { .. } | Acao::Hover { .. });
+            // 自绘指针显示目标位置 + 滚动时让已有标注跟着内容移动（SayHand track）
+            match &acao {
+                Acao::Click { x, y } | Acao::DuploClick { x, y } | Acao::BotaoDireito { x, y } | Acao::MeioClick { x, y } | Acao::Mover { x, y } | Acao::Hover { x, y } => {
+                    crate::anotacao::mostrar_ponteiro(*x, *y);
+                }
+                Acao::RolarEm { x, y, .. } => {
+                    crate::anotacao::mostrar_ponteiro(*x, *y);
+                }
+                Acao::Rolar { para_cima, passos } => {
+                    let d = *passos as f32 * 80.0;
+                    crate::anotacao::rolar_marcas(0.0, if *para_cima { d } else { -d });
+                }
+                Acao::RolarH { para_direita, passos } => {
+                    let d = *passos as f32 * 80.0;
+                    crate::anotacao::rolar_marcas(if *para_direita { -d } else { d }, 0.0);
+                }
+                Acao::Teclas(t) => {
+                    let tl = t.to_lowercase();
+                    if tl == "pagedown" || tl == "pgdn" || tl == "space" {
+                        crate::anotacao::rolar_marcas(0.0, -650.0);
+                    } else if tl == "pageup" || tl == "pgup" {
+                        crate::anotacao::rolar_marcas(0.0, 650.0);
+                    }
+                }
+                _ => {}
+            }
             let mut saida = match m.fazer(h, acao) {
                 Ok(msg) => msg,
                 Err(e) => format!("ERROR: {e}"),

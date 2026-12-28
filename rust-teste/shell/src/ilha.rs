@@ -4281,6 +4281,17 @@ fn ia_executa(f: &IaFim) -> String {
     feito
 }
 fn ia_pergunta(q: String) {
+    // 本地停止/取消词（SayHand 风格）：立即取消正在执行的非实时工具步骤，不再把它当新问题发给模型
+    let limpo: String = q.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let base = limpo.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
+    if ["停", "停下", "停止", "别动", "算", "算了", "取消", "不用", "不要", "不对", "stop", "cancel"].contains(&base) || limpo == "算了" || limpo == "不要了" {
+        crate::siri::cancela_agente();
+        crate::drive::retomar();
+        crate::log!("ilha: 收到停止/取消词（{limpo}），已取消当前工具步骤");
+        ia().ouvido = q;
+        ia_resposta("好的，已经停下来了。".into(), false, true);
+        return;
+    }
     if (CONTINUO.load(Ordering::SeqCst) || px().liga) && e_pedido_de_parar(&q) {
         log!("ilha: conversa encerrada pela pessoa");
         conversa_encerra();

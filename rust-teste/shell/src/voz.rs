@@ -198,7 +198,7 @@ fn grava(gen: i32, to: isize, msg: u32, parcial: bool) -> std::result::Result<Ve
     unsafe {
         let wf = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: 16000, nAvgBytesPerSec: 32000, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
         let mut wi = HWAVEIN::default();
-        let mr = waveInOpen(Some(&mut wi), WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL);
+        let mr = waveInOpen(Some(&mut wi), comum::microfone::selecionado(), &wf, 0, 0, CALLBACK_NULL);
         if mr != MMSYSERR_NOERROR {
             log!("voz: o microfone não abriu (waveInOpen {mr})");
             return Err(());
@@ -1702,7 +1702,7 @@ pub fn grava_vozprint(segundos: u32) -> std::result::Result<Vec<u8>, String> {
     unsafe {
         let wf = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: 16000, nAvgBytesPerSec: 32000, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
         let mut wi = HWAVEIN::default();
-        if waveInOpen(Some(&mut wi), WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
+        if waveInOpen(Some(&mut wi), comum::microfone::selecionado(), &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
             return Err("麦克风无法打开（请检查麦克风与系统隐私权限）".into());
         }
         const N: usize = 8;

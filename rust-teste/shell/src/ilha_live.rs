@@ -246,6 +246,68 @@ pub fn cancelado() -> bool {
     MEU_TOKEN.with(|c| c.get().is_some_and(|t| t != CANCEL_GEN.load(Ordering::SeqCst)))
 }
 
+enum MsgStream {
+    Passo(String),
+    Fim,
+}
+struct StreamWorker {
+    tx: std::sync::mpsc::Sender<MsgStream>,
+    rx: std::sync::mpsc::Receiver<String>,
+    enviados: usize,
+}
+fn stream_workers() -> &'static std::sync::Mutex<std::collections::HashMap<String, StreamWorker>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, StreamWorker>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 从完整参数 JSON 里取出 steps 数组的每个对象（与 nova-live 的流式解析同一规则）
+fn passos_do_args(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(pos) = args.find("\"steps\"") else { return out };
+    let rest = &args[pos + 7..];
+    let Some(open) = rest.find('[') else { return out };
+    let corpo = &rest[open + 1..];
+    let bytes = corpo.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut start: Option<usize> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(s) = start.take() {
+                            out.push(corpo[s..=i].to_string());
+                        }
+                    }
+                }
+            }
+            b']' if depth == 0 => break,
+            _ => {}
+        }
+    }
+    out
+}
+
 fn sessao_slot() -> &'static Mutex<Option<Sessao>> {
     SESSAO.get_or_init(|| Mutex::new(None))
 }
@@ -501,6 +563,104 @@ impl Brain for Cerebro {
             Alvo::Jarvis => crate::ilha::live_ouvido(&t),
             Alvo::Siri => crate::siri::live_ouvido(&t),
         });
+    }
+
+    fn passo_stream(&self, chave: &str, nome: &str, indice: usize, passo: &str) -> bool {
+        if !matches!(nome, "act" | "drive_act") {
+            return false;
+        }
+        if serde_json::from_str::<serde_json::Value>(passo).is_err() {
+            return false;
+        }
+        let Ok(mut map) = stream_workers().lock() else { return false };
+        if !map.contains_key(chave) {
+            if !self.atual() || cancelado() {
+                return false;
+            }
+            let (tx_step, rx_step) = std::sync::mpsc::channel::<MsgStream>();
+            let (tx_done, rx_done) = std::sync::mpsc::channel::<String>();
+            let chave_log = chave.to_string();
+            let nome_log = nome.to_string();
+            let _ = std::thread::Builder::new().name(format!("nova-stream-{nome}")).spawn(move || {
+                inicia_token();
+                crate::visao::tocar_atividade();
+                let mut out = String::new();
+                let mut n = 0usize;
+                let mut parou = false;
+                while let Ok(msg) = rx_step.recv() {
+                    match msg {
+                        MsgStream::Passo(p) => {
+                            if parou {
+                                continue;
+                            }
+                            if cancelado() {
+                                out.push_str("(cancelled by user before the remaining streamed steps)\n");
+                                parou = true;
+                                continue;
+                            }
+                            n += 1;
+                            crate::log!("live: 流式执行 {chave_log} 步骤 #{n}: {}", p.chars().take(140).collect::<String>());
+                            let txt = crate::drive::executar("drive_act", &p);
+                            out.push_str(&format!("step {n} (executed as written): {txt}\n"));
+                            if txt.starts_with("ERROR") || txt.starts_with("BLOCKED") || txt.starts_with("NOT RUN") || txt.contains("verify=failed") {
+                                parou = true;
+                                out.push_str("(progressive execution stopped because a step failed; remaining steps skipped)\n");
+                            }
+                        }
+                        MsgStream::Fim => {
+                            let _ = tx_done.send(out);
+                            return;
+                        }
+                    }
+                }
+                let _ = tx_done.send(out);
+            });
+            map.insert(chave.to_string(), StreamWorker { tx: tx_step, rx: rx_done, enviados: 0 });
+        }
+        if let Some(w) = map.get_mut(chave) {
+            if indice < w.enviados {
+                return true;
+            }
+            if indice != w.enviados {
+                return false;
+            }
+            if w.tx.send(MsgStream::Passo(passo.to_string())).is_ok() {
+                w.enviados += 1;
+                crate::log!("live: 模型边写边执行 {nome} 第 {} 步", indice + 1);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ferramenta_por_id(&self, chave: &str, nome: &str, args: &str) -> String {
+        inicia_token();
+        if !chave.is_empty() {
+            let w = stream_workers().lock().ok().and_then(|mut m| m.remove(chave));
+            if let Some(mut w) = w {
+                // 把最终完整参数里尚未通过 delta 送出的步骤补齐，然后收尾
+                let passos = passos_do_args(args);
+                for (i, p) in passos.iter().enumerate() {
+                    if i >= w.enviados {
+                        if w.tx.send(MsgStream::Passo(p.clone())).is_ok() {
+                            w.enviados = i + 1;
+                        }
+                    }
+                }
+                let total = w.enviados;
+                let _ = w.tx.send(MsgStream::Fim);
+                drop(w.tx);
+                match w.rx.recv_timeout(Duration::from_secs(360)) {
+                    Ok(out) if !out.trim().is_empty() => {
+                        crate::log!("live: 流式步骤汇总完成（{nome}，共 {total} 步）");
+                        return out;
+                    }
+                    Ok(_) => { /* 没有真正执行过步骤：走普通路径 */ }
+                    Err(_) => return "ERROR: streamed steps timed out".into(),
+                }
+            }
+        }
+        self.ferramenta(nome, args)
     }
 
     fn ferramenta(&self, nome: &str, args: &str) -> String {

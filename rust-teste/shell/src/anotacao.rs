@@ -17,8 +17,52 @@ use std::sync::{Mutex, OnceLock};
 use crate::ui;
 
 const TIMER_EXPIRA: usize = 0x5A17;
+const TIMER_PONTEIRO: usize = 0x5A18;
 const EXPIRE_MS: u32 = 25_000;
+const PONTEIRO_MS: u32 = 2500;
 const MAX_MARCAS: usize = 60;
+
+fn ponteiro() -> &'static Mutex<Option<(i32, i32)>> {
+    static P: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(None))
+}
+
+/// 自绘私有指针（SayHand pointer 思路）：不移动/不隐藏系统指针，只在目标位置画一个醒目的环，2.5 秒后淡出
+pub(crate) fn mostrar_ponteiro(x: i32, y: i32) {
+    if let Ok(mut p) = ponteiro().lock() {
+        *p = Some((x, y));
+    }
+    crate::shell::na_interface(Box::new(redesenha));
+}
+
+/// 滚动页面时让已有标注跟着内容移动（近似 SayHand track）
+pub(crate) fn rolar_marcas(dx: f32, dy: f32) {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    let mut mudou = false;
+    if let Ok(mut g) = marcas().lock() {
+        if !g.is_empty() {
+            for m in g.iter_mut() {
+                m.x += dx;
+                m.y += dy;
+                m.to_x += dx;
+                m.to_y += dy;
+            }
+            mudou = true;
+        }
+    }
+    if mudou {
+        crate::shell::na_interface(Box::new(redesenha));
+    }
+}
+
+unsafe extern "system" fn expirou_ponteiro(_: HWND, _: u32, _: usize, _: u32) {
+    if let Ok(mut p) = ponteiro().lock() {
+        *p = None;
+    }
+    redesenha();
+}
 
 #[derive(Clone, Debug, Default)]
 struct Marca {
@@ -60,6 +104,7 @@ unsafe extern "system" fn expirou(_: HWND, _: u32, _: usize, _: u32) {
     if h != 0 {
         let _ = ShowWindow(HWND(h as *mut core::ffi::c_void), SW_HIDE);
     }
+    let _ = KillTimer(None, TIMER_PONTEIRO);
 }
 
 fn num(v: &serde_json::Value, k: &str) -> f32 {
@@ -131,6 +176,9 @@ pub(crate) fn ferramenta_clear_marks() -> String {
     if let Ok(mut g) = marcas().lock() {
         g.clear();
     }
+    if let Ok(mut p) = ponteiro().lock() {
+        *p = None;
+    }
     crate::shell::na_interface(Box::new(esconde));
     "cleared screen marks".into()
 }
@@ -138,6 +186,7 @@ pub(crate) fn ferramenta_clear_marks() -> String {
 fn esconde() {
     unsafe {
         let _ = KillTimer(None, TIMER_EXPIRA);
+        let _ = KillTimer(None, TIMER_PONTEIRO);
         let h = janela().load(Ordering::SeqCst);
         if h != 0 {
             let _ = ShowWindow(HWND(h as *mut core::ffi::c_void), SW_HIDE);
@@ -145,10 +194,11 @@ fn esconde() {
     }
 }
 
-/// 在 UI 线程重画标注层
+/// 在 UI 线程重画标注层（含自绘指针）
 fn redesenha() {
     let list: Vec<Marca> = marcas().lock().map(|g| g.clone()).unwrap_or_default();
-    if list.is_empty() {
+    let pon = ponteiro().lock().map(|g| *g).unwrap_or(None);
+    if list.is_empty() && pon.is_none() {
         esconde();
         return;
     }
@@ -274,6 +324,20 @@ fn redesenha() {
                         }
                     }
                 }
+                // 自绘私有指针环（不隐藏系统光标）：外圈红/黄双环 + 中心点
+                if let Some((px, py)) = pon {
+                    if let Ok(brush) = rt.CreateSolidColorBrush(&col(1.0, 0.92, 0.25, 0.95), None) {
+                        let p = D2D_POINT_2F { x: (px - vx) as f32, y: (py - vy) as f32 };
+                        let e_out = D2D1_ELLIPSE { point: p, radiusX: 18.0, radiusY: 18.0 };
+                        rt.DrawEllipse(&e_out, &brush, 3.0, None);
+                        let _ = brush.SetColor(&col(1.0, 0.15, 0.1, 0.95));
+                        let e_mid = D2D1_ELLIPSE { point: p, radiusX: 10.0, radiusY: 10.0 };
+                        rt.DrawEllipse(&e_mid, &brush, 2.5, None);
+                        let _ = brush.SetColor(&col(1.0, 1.0, 1.0, 0.98));
+                        let e_dot = D2D1_ELLIPSE { point: p, radiusX: 3.2, radiusY: 3.2 };
+                        rt.FillEllipse(&e_dot, &brush);
+                    }
+                }
                 let _ = rt.EndDraw(None, None);
             }
         }
@@ -286,6 +350,12 @@ fn redesenha() {
         ReleaseDC(None, screen);
         let _ = SetWindowPos(wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let _ = KillTimer(None, TIMER_EXPIRA);
-        let _ = SetTimer(None, TIMER_EXPIRA, EXPIRE_MS, Some(expirou));
+        if !list.is_empty() {
+            let _ = SetTimer(None, TIMER_EXPIRA, EXPIRE_MS, Some(expirou));
+        }
+        let _ = KillTimer(None, TIMER_PONTEIRO);
+        if pon.is_some() {
+            let _ = SetTimer(None, TIMER_PONTEIRO, PONTEIRO_MS, Some(expirou_ponteiro));
+        }
     }
 }

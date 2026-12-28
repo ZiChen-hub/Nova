@@ -45,6 +45,15 @@ pub trait Brain: Send + Sync {
     fn transcricao(&self, _t: &str) {}
     /// executa uma ferramenta e devolve o resultado para o modelo
     fn ferramenta(&self, nome: &str, args: &str) -> String;
+    /// 流式工具调用：模型边写 steps 数组，每出现一个完整步骤对象就调用一次（立即排队执行，不阻塞）；
+    /// 返回 true 表示已接管这一步（最终结果由 `ferramenta_por_id` 汇总）。
+    fn passo_stream(&self, _chave: &str, _nome: &str, _indice: usize, _passo: &str) -> bool {
+        false
+    }
+    /// 流式工具调用的收尾：若该 call_id 已有流式执行的步骤，等待并按顺序汇总返回；否则回退到普通 `ferramenta`
+    fn ferramenta_por_id(&self, _chave: &str, nome: &str, args: &str) -> String {
+        self.ferramenta(nome, args)
+    }
     /// avisos de estado ("connected", "interrupted", "closed"...), opcional
     fn estado(&self, _s: &str) {}
     /// um pedaço de áudio da resposta (PCM16 mono, a `taxa` Hz): quem chama toca na hora, sem esperar a frase toda
@@ -335,6 +344,15 @@ pub(crate) struct EstadoTurno {
     /// 异步工具执行（实时会话不阻塞）：本轮 response.done 是否已到、本轮是否调用过工具
     turno_done: bool,
     houve_ferramenta: bool,
+    /// 正在流式生成的函数调用参数（逐字符累积，用于边生成 steps 边执行）
+    streams: Vec<StreamChamada>,
+}
+
+pub(crate) struct StreamChamada {
+    chave: String,
+    nome: String,
+    buf: String,
+    enviados: usize,
 }
 
 struct Sessao {
@@ -457,8 +475,9 @@ impl Sessao {
                                     let call_id = p.call_id.clone();
                                     let nome = p.nome.clone();
                                     let args = p.args.clone();
+                                    let chave = p.chave.clone();
                                     let _ = std::thread::Builder::new().name(format!("nova-tool-{nome}")).spawn(move || {
-                                        let saida = brain2.ferramenta(&nome, &args);
+                                        let saida = brain2.ferramenta_por_id(&chave, &nome, &args);
                                         let _ = tx.send(saida);
                                     });
                                     ativos.push(Ativo { call_id, rx });

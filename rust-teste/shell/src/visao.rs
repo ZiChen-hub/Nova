@@ -962,6 +962,40 @@ fn obs_q() -> &'static Mutex<VecDeque<Obs>> {
     static Q: OnceLock<Mutex<VecDeque<Obs>>> = OnceLock::new();
     Q.get_or_init(|| Mutex::new(VecDeque::new()))
 }
+
+/// 近 20 秒逐区域画面变化历史（像素网格差异定位出的变化区域 + 该区域 OCR 文本）
+#[derive(Clone)]
+struct ReplayItem {
+    ts: u64,
+    fg: String,
+    regiao: (i32, i32, i32, i32),
+    ocr: String,
+}
+fn replay_q() -> &'static Mutex<VecDeque<ReplayItem>> {
+    static Q: OnceLock<Mutex<VecDeque<ReplayItem>>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+fn replay_registra(ts: u64, fg: &str, r: (i32, i32, i32, i32), ocr: &str) {
+    if let Ok(mut q) = replay_q().lock() {
+        // 相同区域/文本且距离很近时不重复记
+        if let Some(last) = q.back() {
+            if last.fg == fg && last.ocr == ocr && ts.saturating_sub(last.ts) < 450 {
+                return;
+            }
+        }
+        q.push_back(ReplayItem { ts, fg: fg.to_string(), regiao: r, ocr: ocr.chars().take(600).collect() });
+        while let Some(front) = q.front() {
+            if ts.saturating_sub(front.ts) > 20_000 {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        while q.len() > 80 {
+            q.pop_front();
+        }
+    }
+}
 fn acoes_q() -> &'static Mutex<VecDeque<(u64, String)>> {
     static Q: OnceLock<Mutex<VecDeque<(u64, String)>>> = OnceLock::new();
     Q.get_or_init(|| Mutex::new(VecDeque::new()))
@@ -1024,6 +1058,7 @@ pub(crate) fn tocar_atividade() {
                         linhas_atuais.clear();
                     }
                     let novas = ocr_rect(&b, r);
+                    let texto_regiao: String = novas.iter().map(|l| l.texto.clone()).collect::<Vec<_>>().join(" ").chars().take(500).collect();
                     let dentro = |l: &OcrLinha| {
                         let cx = l.x + l.w / 2;
                         let cy = l.y + l.h / 2;
@@ -1033,6 +1068,8 @@ pub(crate) fn tocar_atividade() {
                     linhas_atuais = funde_linhas(&antigas, &novas, r);
                     ocr_novo = linhas_atuais.iter().map(|l| l.texto.clone()).collect::<Vec<_>>().join(" ").chars().take(2000).collect();
                     reg_efetiva = Some(r);
+                    // 逐区域画面变化历史（20 秒环形）：给 watch 回看刚才闪过的提示/弹窗/报错
+                    replay_registra(agora, &fg, r, &texto_regiao);
                     // o mapa vivo fica sempre quente: drive_find/click por texto usam este OCR sem repetir
                     guardar_mapa(&linhas_atuais, &fg, (b.x, b.y, b.w as i32, b.h as i32));
                 }
@@ -1558,6 +1595,38 @@ pub(crate) fn ferramenta_watch(args: &str) -> String {
     if n == 0 {
         s.push_str("(no recent observations in that window; call see to look now)\n");
     }
+    drop(q);
+    // 逐区域像素变化回放（20 秒）
+    let rq = replay_q().lock().unwrap();
+    let mut rn = 0;
+    s.push_str("changed screen regions (pixel-diff regions from the last seconds):\n");
+    for it in rq.iter().rev() {
+        let dt = agora.saturating_sub(it.ts);
+        if dt > segs * 1000 {
+            continue;
+        }
+        if !filtro.is_empty() && !normal(&it.ocr).contains(&filtro) && !normal(&it.fg).contains(&filtro) {
+            continue;
+        }
+        s.push_str(&format!(
+            "- [{:.1}s ago] window=\"{}\" region=[{},{},{}x{}] changed text: {}\n",
+            dt as f64 / 1000.0,
+            it.fg,
+            it.regiao.0,
+            it.regiao.1,
+            it.regiao.2,
+            it.regiao.3,
+            if it.ocr.trim().is_empty() { "(no text detected in region)" } else { it.ocr.trim() }
+        ));
+        rn += 1;
+        if rn >= 12 {
+            break;
+        }
+    }
+    if rn == 0 {
+        s.push_str("(no changed regions captured in that window)\n");
+    }
+    drop(rq);
     let acoes = acoes_q().lock().unwrap();
     let recentes: Vec<String> = acoes
         .iter()

@@ -338,9 +338,28 @@ fn modelo_ve_imagem(modelo: &str) -> bool {
 }
 
 /// a conversa com ferramentas: pergunta, roda o que o serviço pede, devolve a saída, até a resposta em texto. (texto, erro)
+thread_local! {
+    static AG_NUM_MEU: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+/// 语音“停/取消/算了”等：让正在运行的非实时工具步骤立刻中止
+pub(crate) fn cancela_agente() {
+    NUM.fetch_add(1, Ordering::SeqCst);
+    crate::ilha_live::cancela();
+}
+
+/// 非实时代理的取消判断：新问题把 NUM 递增（语音说“停/取消/算了”或重新提问）后，旧工具步骤立刻中止
+pub(crate) fn ag_cancelado() -> bool {
+    let novo = AG_NUM_MEU.with(|c| {
+        let n = c.get();
+        n != 0 && NUM.load(Ordering::SeqCst) != n
+    });
+    novo || crate::ilha_live::cancelado()
+}
+
 fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str, q: &str, num: i32, cb: Option<&dyn Fn(&str)>) -> (String, bool) {
+    AG_NUM_MEU.with(|c| c.set(num));
     // num == 0: tarefa em segundo plano (não é cancelada pela próxima pergunta da conversa)
-    let cancel = move || num != 0 && NUM.load(Ordering::SeqCst) != num;
+    let cancel = move || (num != 0 && NUM.load(Ordering::SeqCst) != num) || crate::ilha_live::cancelado() || (num != 0 && AG_NUM_MEU.with(|c| c.get() != num));
     // com um callback de streaming, pede a resposta em pedaços (SSE) nos serviços compatíveis com a OpenAI
     let quer_stream = cb.is_some() && pv.fmt == Formato::OpenAi;
     let pc_ok = computador_disponivel();
