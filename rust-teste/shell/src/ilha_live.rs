@@ -284,6 +284,14 @@ fn nome_do_app_pedido(t: &str) -> Option<String> {
     for kw in ["帮我打开", "请打开", "给我打开", "打开", "帮我开", "启动", "运行", "open ", "launch ", "start ", "abre ", "abrir "] {
         let pos = if kw.is_ascii() { low.find(kw) } else { t.find(kw) };
         let Some(pos) = pos else { continue; };
+        if !t.is_char_boundary(pos) {
+            continue; // 大小写转换改变了字节长度（极少见）：不预判，等完整的话
+        }
+        // 否定句不算预判：“不要打开微信”“别启动它”
+        let antes = &t[..pos];
+        if ["不要", "不用", "无需", "别", "取消", "don't", "do not", "não", "nao"].iter().any(|n| antes.to_lowercase().contains(n)) {
+            continue;
+        }
         let mut rest = &t[pos + kw.len()..];
         rest = rest.trim_start_matches(|c: char| c.is_whitespace() || "“\"'「『《".contains(c));
         for w in ["一下", "下 "] {
@@ -399,9 +407,12 @@ impl Brain for Cerebro {
         crate::log!("live[{}]: ouviu: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(120).collect::<String>());
         // 用户又开口了（新的一轮指令）：解除接管暂停；若手仍按在鼠标键盘上，下一次 act 会立刻重新暂停
         if INTERVENCAO.load(Ordering::SeqCst) {
-            let low = t.to_lowercase();
-            let retomar = ["继续", "接着", "可以了", "好了", "continue", "resume", "go on"].iter().any(|k| t.contains(k) || low.contains(k));
+            let retomar = ["继续", "接着", "可以了", "好了", "continue", "resume", "go on"].iter().any(|k| t.contains(k) || t.to_lowercase().contains(k));
             INTERVENCAO.store(false, Ordering::SeqCst);
+            if retomar {
+                // 之前按过两次 Esc（停止）时，用“继续”把它清掉，否则所有动作都会被 motor 拒绝
+                crate::drive::retomar();
+            }
             crate::log!("live: 收到新的语音指令（{}），恢复自动操作", if retomar { "说继续" } else { "新指令" });
         }
         if self.alvo == Alvo::Jarvis {
@@ -424,7 +435,7 @@ impl Brain for Cerebro {
             }
             if INTERVENCAO.load(Ordering::SeqCst) {
                 crate::log!("live: 用户接管了鼠标/键盘，暂停自动操作");
-                return "USER_TOOK_OVER: the user is using the mouse or keyboard right now. Do not click or type. Stop immediately, tell the user in one short sentence that you paused, and wait for their next instruction (they may say 继续 to let you continue).".into();
+                return "USER_TOOK_OVER: the user is using the mouse or keyboard right now. Do not click or type. Stop immediately, tell the user in one short sentence that you paused, and wait for their next instruction (they may say 继续 to let you continue). If a tool returned STOPPED because the user pressed Esc twice, also tell them they can say 继续 to resume.".into();
             }
             // 防止模型反复点同一处：连续 3 次完全相同的点击/输入直接拦下
             if repetivel_bloqueavel(args) {
@@ -667,6 +678,8 @@ pub fn comeca_para(alvo: Alvo) {
         if !crate::voz::palavra_espera(1800) {
             crate::log!("live: 叫名字唤醒仍在占用麦克风，继续尝试打开实时会话");
         }
+        // 新会话=新的授权：清掉之前两次 Esc 的停止状态（否则所有动作都会被 motor 拒绝）
+        crate::drive::retomar();
         let cfg = match config(alvo) {
             Ok(c) => c,
             Err(e) => {
@@ -798,6 +811,8 @@ pub fn pede_texto(alvo: Alvo, t: &str) {
         return;
     }
     INTERVENCAO.store(false, Ordering::SeqCst); // 用户主动发文字=新指令，恢复自动操作
+    repetida_reset();
+    crate::drive::retomar(); // 打字也是新的授权：清掉之前两次 Esc 的停止状态
     if let Some(s) = sessao_slot().lock().unwrap().as_ref() {
         if s.alvo == alvo {
             s.handle.texto(&t);

@@ -109,6 +109,11 @@ impl Motor {
         hooks::religar();
     }
 
+    /// a pessoa retomou (novo pedido ou "continue"): limpa tambem a parada do Esc duplo
+    pub fn retomar(&self) {
+        hooks::retomar();
+    }
+
     pub fn soltar_tudo(&self) {
         input::soltar_tudo();
     }

@@ -1653,8 +1653,9 @@ pub fn live_estado(estado: &str, msg: &str) {
         }
         "ao_vivo" => {
             st.live = true;
+            // 还没提问就不要一直显示“实时响应中”：会话开着、麦克风在听，等 live_ouvido 再进入思考状态
             if st.a.is_empty() && st.q.is_empty() {
-                st.busy = true;
+                st.busy = false;
             }
         }
         "erro" => {
@@ -1867,6 +1868,8 @@ pub fn perguntar_com(q: &str, teste: bool) {
         SetTimer(st.wnd, T_PONTOS, 420, None);
     }
     let to = st.wnd.0 as isize;
+    // 新的提问=新的授权：清掉两次 Esc 留下的停止状态
+    crate::drive::retomar();
     // a Siri usa o mesmo cérebro, a mesma memória e o mesmo histórico de conversa do Jarvis; só muda a saída (texto, sem voz)
     let hist = crate::ilha::historico_compartilhado(6);
     let mut prompt = String::new();

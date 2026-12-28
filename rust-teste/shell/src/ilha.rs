@@ -4320,6 +4320,8 @@ fn ia_pergunta(q: String) {
         return;
     }
     let a = ia();
+    // 新的提问=新的授权：清掉两次 Esc 留下的停止状态（否则之后所有点击都会被 motor 拒绝）
+    crate::drive::retomar();
     a.fase = IaFase::Pensando;
     a.fase_at = anim::now();
     a.ouvido = q.clone();
@@ -11267,11 +11269,7 @@ pub fn live_estado(estado: &str, msg: &str) {
             a.fase = IaFase::Ouvindo;
             a.fase_at = anim::now();
             a.ouvido = "实时会话中".to_string();
-            if !a.resp.is_empty() && a.fase == IaFase::Ouvindo {
-                // a legenda de uma pergunta digitada já pode ter começado a chegar; mantém
-            } else {
-                a.resp.clear();
-            }
+            // a.resp 保留：如果是打字提问，回答可能已经开始流式到达
             a.feito.clear();
             a.no_painel = false;
         }

@@ -145,6 +145,45 @@ fn texto_de(v: &Value, chaves: &[&str]) -> String {
     chaves.iter().find_map(|k| v.get(*k).and_then(|x| x.as_str())).unwrap_or("").to_string()
 }
 
+/// 从一条消息里取出工具调用 (call_id, nome, argumentos)。
+/// 各家的事件名不一样：Qwen/Gemini 风格是 `response.function_call_arguments.done`（可能带 items[]），
+/// OpenAI/豆包风格是 `conversation.item.function_call_arguments.done`（call_id/name/arguments 在顶层或 item 里），
+/// 还有的服务端只在 `response.output_item.done` 的 item（type=function_call）里给完整调用。
+fn chamadas_de(v: &Value, tipo: &str) -> Vec<(String, String, String)> {
+    fn pega(it: &Value, out: &mut Vec<(String, String, String)>) {
+        let nome = texto_de(it, &["name"]);
+        if nome.is_empty() {
+            return;
+        }
+        let call_id = texto_de(it, &["call_id", "id"]);
+        let args = match it.get("arguments") {
+            Some(Value::String(s)) => s.clone(),
+            Some(outro) => outro.to_string(),
+            None => String::new(),
+        };
+        out.push((call_id, nome, args));
+    }
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    if tipo == "response.output_item.done" {
+        if let Some(it) = v.get("item") {
+            if it.get("type").and_then(|x| x.as_str()) == Some("function_call") {
+                pega(it, &mut out);
+            }
+        }
+        return out;
+    }
+    if let Some(items) = v.get("items").and_then(|x| x.as_array()) {
+        for it in items {
+            pega(it, &mut out);
+        }
+    } else if let Some(it) = v.get("item").filter(|i| i.get("name").is_some()) {
+        pega(it, &mut out);
+    } else {
+        pega(v, &mut out);
+    }
+    out
+}
+
 /// trata uma mensagem do servidor; devolve os eventos que precisam ser enviados de volta (resultado de ferramenta
 /// e, no Qwen, o response.create que retoma a resposta)
 pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, estado: &mut crate::EstadoTurno) -> Result<Vec<String>, String> {
@@ -219,16 +258,17 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, estado: &mut crate::E
                 brain.transcricao(&t);
             }
         }
-        "response.function_call_arguments.done" => {
-            let mut chamadas: Vec<(String, String, String)> = Vec::new();
-            if let Some(items) = v.get("items").and_then(|x| x.as_array()) {
-                for it in items {
-                    chamadas.push((texto_de(it, &["call_id"]), texto_de(it, &["name"]), texto_de(it, &["arguments"])));
+        "response.function_call_arguments.done" | "conversation.item.function_call_arguments.done" | "response.output_item.done" => {
+            for (call_id, nome, args) in chamadas_de(&v, tipo) {
+                // 同一个 call_id 不执行两遍（有的服务端两种事件名都会发）
+                let chave = if call_id.is_empty() { format!("{nome}:{args}") } else { call_id.clone() };
+                if estado.chamadas.iter().any(|c| *c == chave) {
+                    continue;
                 }
-            } else if !texto_de(&v, &["name"]).is_empty() {
-                chamadas.push((texto_de(&v, &["call_id"]), texto_de(&v, &["name"]), texto_de(&v, &["arguments"])));
-            }
-            for (call_id, nome, args) in chamadas {
+                if estado.chamadas.len() >= 32 {
+                    estado.chamadas.remove(0);
+                }
+                estado.chamadas.push(chave);
                 let saida = brain.ferramenta(&nome, &args);
                 match cfg.provedor {
                     Provedor::Doubao => {
@@ -357,6 +397,36 @@ mod testes {
         assert_eq!(r2.len(), 1);
         assert!(r2[0].contains("response.create"));
         assert_eq!(p.pendentes, 0);
+    }
+
+    /// OpenAI/豆包风格的事件名也要执行工具，而且同一个 call_id 不能执行两遍（两种事件名会各发一次）
+    #[test]
+    fn ferramenta_estilo_openai_sem_executar_duas_vezes() {
+        let c = cfg(Provedor::Doubao, "1.2.6.1");
+        let mut p = crate::EstadoTurno::default();
+        let a = r#"{"type":"conversation.item.function_call_arguments.done","call_id":"c9","name":"act","arguments":"{\"action\":\"click\"}"}"#;
+        let r = trata(&c, a, &B, &mut p).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(p.pendentes, 1);
+        // 同样的 call_id 以另一种事件名再来一次：不再执行
+        let b = r#"{"type":"response.function_call_arguments.done","items":[{"call_id":"c9","name":"act","arguments":"{\"action\":\"click\"}"}]}"#;
+        let r2 = trata(&c, b, &B, &mut p).unwrap();
+        assert!(r2.is_empty(), "não pode executar a mesma chamada duas vezes");
+        assert_eq!(p.pendentes, 1);
+    }
+
+    /// 只给了 response.output_item.done（item type=function_call）时也要执行
+    #[test]
+    fn ferramenta_de_output_item_done() {
+        let c = cfg(Provedor::Doubao, "1.2.6.1");
+        let mut p = crate::EstadoTurno::default();
+        let m = r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"c7","name":"find","arguments":"{\"text\":\"开始\"}"}}"#;
+        let r = trata(&c, m, &B, &mut p).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(p.pendentes, 1);
+        // um output_item.done de mensagem comum não vira chamada
+        let m2 = r#"{"type":"response.output_item.done","item":{"type":"message","role":"assistant"}}"#;
+        assert!(trata(&c, m2, &B, &mut p).unwrap().is_empty());
     }
 
     #[test]

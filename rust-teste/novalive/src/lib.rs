@@ -303,6 +303,8 @@ pub(crate) struct EstadoTurno {
     pendentes: usize,
     saida_delta: bool,
     entrada_delta: bool,
+    /// 已经执行过的工具调用（call_id）：有的服务端会用两种事件名各发一次同一次调用，避免执行两遍
+    chamadas: Vec<String>,
 }
 
 struct Sessao {

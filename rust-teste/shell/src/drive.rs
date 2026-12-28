@@ -46,10 +46,15 @@ pub fn ligado() -> bool {
 }
 
 /// 用户是否刚接管了鼠标/键盘（点击、按住）。
-/// 注意：不包含 `parado()`（两次 Esc 的停止状态在 `religar` 之前一直是 true，算进来会让实时模式永久锁死）
+/// 注意：不包含 `parado()`（两次 Esc 的停止状态在 `retomar` 之前一直是 true，算进来会让实时模式永久锁死）
 pub fn usuario_assumiu() -> bool {
     let m = motor();
     m.pausado() || nova_drive::hooks::pessoa_segurando()
+}
+
+/// 用户重新开始（新的实时会话、或说“继续”）：清掉两次 Esc 的停止状态
+pub fn retomar() {
+    motor().retomar();
 }
 
 /// o Jarvis recebe as ferramentas drive_*
@@ -229,8 +234,13 @@ pub fn executar(tool: &str, args: &str) -> String {
             )
         }
         "drive_resume" => {
-            m.religar();
-            "resumed".to_string()
+            // 两次 Esc 的停止只有用户能解除（新提问/新会话/说“继续”）；模型自己不能恢复，否则会违背用户的停止
+            if m.parado() {
+                "STILL STOPPED: the user pressed Esc twice and only they can resume (by asking again). Do not act.".to_string()
+            } else {
+                m.religar();
+                "resumed".to_string()
+            }
         }
         "drive_windows" => {
             let filtro = texto(&v, "filter").map(|s| s.to_lowercase()).unwrap_or_default();

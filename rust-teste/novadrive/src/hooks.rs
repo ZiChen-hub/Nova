@@ -38,6 +38,13 @@ pub fn religar() {
     ULTIMO_ESC.store(0, Ordering::SeqCst);
 }
 
+/// a pessoa retomou (novo pedido de voz ou "continue"): limpa tambem o estado de parada do Esc duplo.
+/// Antes `PARADO` nunca era limpo e, depois de duas vezes Esc, o Jarvis ficava sem poder agir ate reiniciar o Shell.
+pub fn retomar() {
+    PARADO.store(false, Ordering::SeqCst);
+    religar();
+}
+
 /// testa o caminho de parada sem depender do teclado de verdade (probe)
 pub fn marcar_parado() {
     PARADO.store(true, Ordering::SeqCst);
