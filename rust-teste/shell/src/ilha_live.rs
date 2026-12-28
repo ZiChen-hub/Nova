@@ -482,6 +482,28 @@ fn ultimo_assistente_txt() -> &'static Mutex<(String, Instant)> {
 pub fn registra_pedido(t: &str) {
     guarda_pedido_utter(t, false);
 }
+
+/// 非实时路径去重（实时路径由 `pede_texto` 自己拦截）：回车+发送按钮、界面重发、语音双通道
+/// 都可能在 1 秒内把同一句话提交两次，这里按“助手 + 原文”在 1.6 秒内只放行一次。
+static ULTIMO_REAL: OnceLock<Mutex<(String, String, Instant)>> = OnceLock::new();
+fn ultimo_real() -> &'static Mutex<(String, String, Instant)> {
+    ULTIMO_REAL.get_or_init(|| Mutex::new((String::new(), String::new(), Instant::now() - Duration::from_secs(10))))
+}
+pub fn aceita_pedido(alvo: &str, t: &str) -> bool {
+    let t = t.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let agora = Instant::now();
+    if let Ok(mut g) = ultimo_real().lock() {
+        if g.0 == alvo && g.1 == t && agora.duration_since(g.2) < Duration::from_millis(1600) {
+            crate::log!("pedido repetido ignorado ({}): {}", alvo, t.chars().take(40).collect::<String>());
+            return false;
+        }
+        *g = (alvo.to_string(), t.to_string(), agora);
+    }
+    true
+}
 fn guarda_pedido_utter(t: &str, acrescentar: bool) {
     if let Ok(mut g) = ultimo_pedido_utter().lock() {
         if acrescentar {
@@ -518,14 +540,18 @@ fn eh_eco(t: &str) -> bool {
 }
 /// 用户是不是在说“打开/查看刚才的截图”（不是要重新截图）：模型误把“截图”二字当动作时用来纠偏
 pub fn quer_abrir_ultima_captura() -> bool {
-    let t = ultimo_pedido_utter().lock().map(|g| g.clone()).unwrap_or_default().to_lowercase();
-    let t = t.trim();
+    let t = ultimo_pedido_utter().lock().map(|g| g.clone()).unwrap_or_default();
+    intencao_abrir_ultima(&t)
+}
+fn intencao_abrir_ultima(pedido: &str) -> bool {
+    let t = pedido.trim().to_lowercase();
     if t.is_empty() {
         return false;
     }
-    let abrir = ["打开", "查看", "看看", "显示", "调出", "翻出", "open", "show", "view"].iter().any(|k| t.contains(k));
-    let anterior = ["刚才", "刚刚", "上次", "上一张", "之前", "前面", "已截", "latest", "previous", "last"].iter().any(|k| t.contains(k));
-    let cap = t.contains("截图") || t.contains("截屏") || t.contains("screenshot") || t.contains("capture");
+    let abrir = ["打开", "查看", "看看", "看一下", "看下", "显示", "调出", "翻出", "给我看", "open", "show", "view"].iter().any(|k| t.contains(k));
+    let anterior = ["刚才", "刚刚", "上次", "上一张", "之前", "前面", "已截", "那张", "latest", "previous", "last"].iter().any(|k| t.contains(k));
+    // “截图/截屏/截的图/那张图”都算在说截图，避免只认“截图”两个字
+    let cap = (t.contains("截") && (t.contains("图") || t.contains("屏"))) || t.contains("screenshot") || t.contains("capture");
     let novo = ["再截", "重新截", "新截", "现在截", "此刻截", "截个图", "截一张", "帮我截", "给我截", "take a screenshot", "take another", "capture the screen"].iter().any(|k| t.contains(k));
     abrir && anterior && cap && !novo
 }
@@ -552,14 +578,22 @@ pub fn colapsa_repeticao(s: &str) -> String {
             return base.iter().collect();
         }
     }
-    // 英文/中英混合短语带空格重复：按词折叠（“open browser open browser”）
+    // 英文/中英混合短语带空格重复：按词折叠（“open browser open browser”“你好 你好”）
     let tokens: Vec<&str> = t.split_whitespace().collect();
-    if tokens.len() >= 4 {
-        for padrao in 2..=tokens.len() / 2 {
-            if tokens.len() % padrao == 0 {
-                let base = &tokens[..padrao];
-                if tokens.chunks(padrao).all(|c| c == base) {
-                    return base.join(" ");
+    if tokens.len() >= 2 {
+        for padrao in 1..=tokens.len() / 2 {
+            if tokens.len() % padrao != 0 {
+                continue;
+            }
+            let base = &tokens[..padrao];
+            // 单字重复只折叠长度足够的词，避免把“a b a b”之类误判
+            if padrao == 1 && base[0].chars().count() < 2 {
+                continue;
+            }
+            if tokens.chunks(padrao).all(|c| c == base) {
+                let frase = base.join(" ");
+                if frase.chars().any(|c| c.is_alphanumeric()) {
+                    return frase;
                 }
             }
         }
@@ -1566,6 +1600,7 @@ pub fn teste(saida: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::colapsa_repeticao;
+    use super::intencao_abrir_ultima;
 
     #[test]
     fn colapsa_repeticao_de_entrada() {
@@ -1573,9 +1608,25 @@ mod tests {
         assert_eq!(colapsa_repeticao("在吗在吗在吗在吗在吗"), "在吗");
         assert_eq!(colapsa_repeticao("帮我打开浏览器帮我打开浏览器"), "帮我打开浏览器");
         assert_eq!(colapsa_repeticao("open browser open browser"), "open browser");
+        assert_eq!(colapsa_repeticao("你好 你好"), "你好");
+        assert_eq!(colapsa_repeticao("帮我看看天气 帮我看看天气"), "帮我看看天气");
+        // 不误伤正常的多词句子
+        assert_eq!(colapsa_repeticao("打开 浏览器"), "打开 浏览器");
         // 正常文本/单字叠词不误伤
         assert_eq!(colapsa_repeticao("帮我打开浏览器"), "帮我打开浏览器");
         assert_eq!(colapsa_repeticao("哈哈哈"), "哈哈哈");
         assert_eq!(colapsa_repeticao("在吗"), "在吗");
+    }
+
+    #[test]
+    fn intencao_de_abrir_a_ultima_captura_nao_e_nova_captura() {
+        assert!(intencao_abrir_ultima("直接打开的刚才的截图"));
+        assert!(intencao_abrir_ultima("帮我打开刚才那张截图"));
+        assert!(intencao_abrir_ultima("看一下刚才截的图"));
+        assert!(intencao_abrir_ultima("open the last screenshot"));
+        assert!(!intencao_abrir_ultima("帮我截个图"));
+        assert!(!intencao_abrir_ultima("现在截图"));
+        assert!(!intencao_abrir_ultima("打开浏览器"));
+        assert!(!intencao_abrir_ultima("再截一张刚才那样的图"));
     }
 }

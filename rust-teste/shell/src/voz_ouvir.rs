@@ -750,7 +750,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             let rms = if a.is_empty() { 0.0 } else { (a.iter().map(|&x| x as f64 * x as f64).sum::<f64>() / a.len() as f64).sqrt() / 32768.0 };
             // o ruído da sala: desce na hora, sobe devagar
             piso = if rms < piso { rms.max(0.0002) } else { piso * 0.995 + rms * 0.005 };
-            let lim = (piso * 2.5).max(0.006); // piso maior: o ruído de sala não dispara mais transcrições (que viravam frases inventadas)
+            let lim = (piso * 2.5).max(0.008); // piso maior: o ruído de sala não dispara mais transcrições (que viravam frases inventadas)
             // a própria voz da Ilha falando não conta
             let fala_da_ilha = falando_agora();
             if !falando {
@@ -779,7 +779,12 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 falando = false;
                 seguidos = 0;
                 let trecho = std::mem::take(&mut fala);
-                if dur < 0.35 || fala_da_ilha {
+                if dur < 0.4 || fala_da_ilha {
+                    continue;
+                }
+                // 先做一个很便宜的“像不像人声”判断：空调/风扇/风扇式白噪声的能量包络几乎是平的，
+                // 真人说话有明显的起伏和峰值。这样就不用把环境噪声送去识别（以前每 2 秒一次，既费时又刷日志）。
+                if !fala_provavel(&trecho, lim) {
                     continue;
                 }
                 // 叫名字不再做声纹拦截：名字本身是很强的信号，短促的“Jarvis”声纹相似度天生偏低，
@@ -797,7 +802,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                                 }
                             }
                             None => {
-                                if !t.trim().is_empty() {
+                                if !t.trim().is_empty() && !eh_enchimento(&t) {
                                     let amostra: String = t.chars().take(80).collect();
                                     log!("voz: escuta ouviu \"{amostra}\" (sem o nome)");
                                 }
@@ -826,6 +831,46 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
 /// a Ilha está falando agora (para a escuta do nome não ouvir a própria voz)
 fn falando_agora() -> bool {
     agora() < FALA_FIM.load(Ordering::SeqCst)
+}
+/// 只是“嗯/啊/呃…”这类语气词：多半是环境噪声或清嗓子，不算称呼，也不刷日志
+fn eh_enchimento(t: &str) -> bool {
+    let l = so_letras(t);
+    if l.is_empty() {
+        return true;
+    }
+    const CURTOS: [&str; 16] = ["嗯", "啊", "哦", "噢", "呃", "额", "唉", "哎", "诶", "呀", "唔", "嗯嗯", "啊啊", "哦哦", "嗯啊", "hmm"];
+    l.chars().count() <= 3 && CURTOS.contains(&l.as_str())
+}
+/// 像人声吗？（便宜的包络判断，放在识别之前，避免把空调声/风扇声送去转写）
+/// 只看超过门限的那些帧：真人说话有强弱起伏，稳态噪声（空调、风扇、水声）几乎是一条直线。
+fn fala_provavel(pcm: &[u8], lim: f64) -> bool {
+    let a = unsafe { std::slice::from_raw_parts(pcm.as_ptr() as *const i16, pcm.len() / 2) };
+    const FRAME: usize = 1600; // 100 ms a 16 kHz
+    if a.len() < FRAME * 2 {
+        return true; // 太短，交给识别去判断
+    }
+    let mut altos: Vec<f64> = Vec::new();
+    for pedaco in a.chunks(FRAME) {
+        if pedaco.is_empty() {
+            continue;
+        }
+        let m = (pedaco.iter().map(|&x| x as f64 * x as f64).sum::<f64>() / pedaco.len() as f64).sqrt() / 32768.0;
+        if m > lim {
+            altos.push(m);
+        }
+    }
+    // 至少要有 2 帧（200 ms）真正超过门限，否则是“咔哒”一声或一声轻响
+    if altos.len() < 2 {
+        return false;
+    }
+    let media = altos.iter().sum::<f64>() / altos.len() as f64;
+    if media <= 1e-6 {
+        return false;
+    }
+    let var = altos.iter().map(|n| (n - media) * (n - media)).sum::<f64>() / altos.len() as f64;
+    let cv = var.sqrt() / media; // 变异系数：稳态噪声 < 0.15，说话通常 > 0.25
+    let pico = altos.iter().cloned().fold(0.0, f64::max);
+    pico > lim * 1.5 && pico > media * 1.2 && cv > 0.18
 }
 /// usar o Whisper para o nome: ele está pronto e a pessoa não escolheu o reconhecimento do Windows
 fn palavra_pelo_whisper() -> bool {
@@ -1016,4 +1061,49 @@ pub fn limpa_temporarios() {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每个数是一个 100 ms 帧的 RMS；生成与之等效的 16 kHz PCM
+    fn pcm(niveis: &[f64]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(niveis.len() * 3200);
+        for r in niveis {
+            let amp = (r * 32768.0) as i32;
+            for i in 0..1600 {
+                let s = if (i / 2) % 2 == 0 { amp } else { -amp } as i16;
+                v.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn ruido_estavel_nao_parece_fala() {
+        // 真实场景：一段安静（采集的前 300 ms）接上一段完全平稳的环境噪声
+        let p = pcm(&[0.004, 0.004, 0.004, 0.03, 0.03, 0.031, 0.029, 0.03, 0.03]);
+        assert!(!fala_provavel(&p, 0.03), "稳态噪声不应送去识别");
+    }
+
+    #[test]
+    fn fala_com_picos_parece_fala() {
+        let p = pcm(&[0.01, 0.02, 0.09, 0.05, 0.012, 0.07]);
+        assert!(fala_provavel(&p, 0.03), "有起伏和峰值应视为人声");
+    }
+
+    #[test]
+    fn clique_curto_nao_parece_fala() {
+        let p = pcm(&[0.004, 0.004, 0.09, 0.004, 0.004]);
+        assert!(!fala_provavel(&p, 0.03), "只有一帧超过门限应视为响声而不是说话");
+    }
+
+    #[test]
+    fn enchimento_curto_e_ignorado() {
+        assert!(eh_enchimento("嗯。"));
+        assert!(eh_enchimento("嗯嗯"));
+        assert!(!eh_enchimento("贾维斯"));
+        assert!(!eh_enchimento("打开浏览器"));
+    }
 }

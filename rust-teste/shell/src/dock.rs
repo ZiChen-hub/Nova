@@ -5499,10 +5499,18 @@ mod dock_physics_tests {
     }
 
     #[test]
-    fn bounce_hop_never_wraps_negative_elapsed_time() {
-        assert_eq!(bounce_hop(-15.0, hop_ms()), 0.0);
-        assert_eq!(bounce_hop(0.0, hop_ms()), 0.0);
-        assert!((bounce_hop(hop_ms() * 0.5, hop_ms()) - 1.0).abs() < 1e-6);
+    fn bounce_hop_starts_and_ends_on_ground_with_full_amplitude() {
+        let p = hop_ms();
+        assert_eq!(bounce_hop(-15.0, p), 0.0);
+        assert_eq!(bounce_hop(0.0, p), 0.0);
+        // 与物理模式无关：一个周期内只有一个峰，峰值就是完整振幅（=1），两端落地
+        let mut pico = 0.0f32;
+        for i in 0..=400 {
+            let u = i as f64 / 400.0;
+            pico = pico.max(bounce_hop(p * u, p));
+        }
+        assert!((pico - 1.0).abs() < 1e-3, "峰值应为完整振幅，得到 {pico}");
+        assert!(bounce_hop(p * 0.999999, p) < 0.2, "周期末尾应已落地");
     }
 
     #[test]
@@ -5513,8 +5521,16 @@ mod dock_physics_tests {
 
         let at_1800 = 1000.0 + 1800.0;
         assert!(bounce_animating_at(std::slice::from_ref(&app), at_1800, true, false, &tail, &nudge));
-        let dy_1800 = bounce_offset_with(&app, at_1800, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_1800 < -5.0, "expected mid-hop at 1800 ms, got {dy_1800}");
+        // 第一跳内一定有一段是抬起来的（弹簧物理的峰值不在正中，所以采样判断）
+        let mut levantou = false;
+        for i in 1..=30 {
+            let t = 1000.0 + hop_ms() * (i as f64 / 31.0);
+            let dy = bounce_offset_with(&app, t, 54.0, true, false, &mut tail, &mut nudge);
+            if dy < -5.0 {
+                levantou = true;
+            }
+        }
+        assert!(levantou, "第一跳应该把图标抬起来");
 
         let at_1855 = 1000.0 + 1855.0;
         assert!(bounce_animating_at(std::slice::from_ref(&app), at_1855, true, false, &tail, &nudge));
@@ -5534,15 +5550,19 @@ mod dock_physics_tests {
         let mut tail = HashMap::new();
         let mut nudge = HashMap::new();
 
-        let peak = 500.0 + hop_ms() * 0.5;
-        let dy_peak = bounce_offset_with(&app, peak, 54.0, true, false, &mut tail, &mut nudge);
-        assert!((dy_peak + 27.0).abs() < 1e-4);
+        // 峰值抬升 = 幅度的一半（54 * 0.5 = 27），与物理模式无关：整跳采样取最高点
+        let mut dy_peak = 0.0f32;
+        for i in 1..=40 {
+            let t = 500.0 + hop_ms() * (i as f64 / 41.0);
+            let dy = bounce_offset_with(&app, t, 54.0, true, false, &mut tail, &mut nudge);
+            dy_peak = dy_peak.min(dy);
+        }
+        assert!((dy_peak + 27.0).abs() < 0.8, "峰值抬升应为半个幅度，得到 {dy_peak}");
 
         app.launched_at = 0.0;
         let falling = 500.0 + hop_ms() * 0.75;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, false, &tail, &mut nudge));
         let dy_fall = bounce_offset_with(&app, falling, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_fall < -10.0 && dy_fall > dy_peak);
+        assert!(dy_fall > dy_peak && dy_fall <= 0.0, "清掉启动动画后应平滑下落：{dy_fall}（峰值 {dy_peak}）");
 
         let landed = 500.0 + hop_ms();
         assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge));

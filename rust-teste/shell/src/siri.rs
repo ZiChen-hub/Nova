@@ -1963,6 +1963,9 @@ pub fn perguntar_com(q: &str, teste: bool) {
     if q.is_empty() || !ready() {
         return;
     }
+    if !crate::ilha_live::aceita_pedido("siri", q) {
+        return;
+    }
     crate::ilha_live::registra_pedido(q);
     // 本地停止/取消词（SayHand 风格）：取消正在执行的旧步骤，不再当成新问题发给模型
     {

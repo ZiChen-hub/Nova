@@ -404,9 +404,7 @@ fn ponteiro() -> &'static Mutex<Option<Ponteiro>> {
 /// 自绘私有指针（SayHand pointer 思路）：不移动/不隐藏系统指针，只在目标位置画醒目的环（样式可设置）
 pub(crate) fn mostrar_ponteiro(x: i32, y: i32) {
     let e = Estilo::de_settings();
-    if let Ok(mut p) = ponteiro().lock() {
-        *p = Some(Ponteiro { x, y, expira_em: agora_ms().saturating_add(e.ponteiro_ms) });
-    }
+    *trava_ponteiro() = Some(Ponteiro { x, y, expira_em: agora_ms().saturating_add(e.ponteiro_ms) });
     crate::shell::na_interface(Box::new(redesenha));
 }
 
@@ -416,7 +414,8 @@ pub(crate) fn rolar_marcas(dx: f32, dy: f32) {
         return;
     }
     let mut mudou = false;
-    if let Ok(mut g) = marcas().lock() {
+    {
+        let mut g = trava_marcas();
         if !g.is_empty() {
             for m in g.iter_mut() {
                 m.x += dx;
@@ -435,6 +434,14 @@ pub(crate) fn rolar_marcas(dx: f32, dy: f32) {
 fn marcas() -> &'static Mutex<Vec<Marca>> {
     static M: OnceLock<Mutex<Vec<Marca>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 锁只在绘制/添加时短暂持有；万一某次绘制 panic 毒化了锁，也必须继续工作（否则标注会永久消失）
+fn trava_marcas() -> std::sync::MutexGuard<'static, Vec<Marca>> {
+    marcas().lock().unwrap_or_else(|e| e.into_inner())
+}
+fn trava_ponteiro() -> std::sync::MutexGuard<'static, Option<Ponteiro>> {
+    ponteiro().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn janela() -> &'static AtomicIsize {
@@ -728,11 +735,10 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
     let n = novos.len();
     // replace=true：先清掉旧标注再画（用于“把字调大一点/换个颜色/换个位置”等临时调整，避免新旧重叠）
     if v.get("replace").or_else(|| v.get("substituir")).and_then(|x| x.as_bool()).unwrap_or(false) {
-        if let Ok(mut g) = marcas().lock() {
-            g.clear();
-        }
+        trava_marcas().clear();
     }
-    if let Ok(mut g) = marcas().lock() {
+    {
+        let mut g = trava_marcas();
         g.extend(novos);
         while g.len() > MAX_MARCAS {
             g.remove(0);
@@ -748,12 +754,8 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
 }
 
 pub(crate) fn ferramenta_clear_marks() -> String {
-    if let Ok(mut g) = marcas().lock() {
-        g.clear();
-    }
-    if let Ok(mut p) = ponteiro().lock() {
-        *p = None;
-    }
+    trava_marcas().clear();
+    *trava_ponteiro() = None;
     crate::shell::na_interface(Box::new(esconde));
     "cleared screen marks".into()
 }
@@ -810,23 +812,18 @@ fn format_texto(familia: &str, tam: f32, wrap: bool) -> Option<IDWriteTextFormat
 fn redesenha_impl() {
     let agora = agora_ms();
     let list: Vec<Marca> = {
-        let mut g = match marcas().lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
+        let mut g = trava_marcas();
         g.retain(|m| m.expira_em == u64::MAX || m.expira_em > agora);
         g.clone()
     };
-    let pon = match ponteiro().lock() {
-        Ok(mut g) => {
-            if let Some(p) = *g {
-                if p.expira_em <= agora {
-                    *g = None;
-                }
+    let pon = {
+        let mut g = trava_ponteiro();
+        if let Some(p) = *g {
+            if p.expira_em <= agora {
+                *g = None;
             }
-            *g
         }
-        Err(_) => None,
+        *g
     };
     if list.is_empty() && pon.is_none() {
         esconde();
@@ -1020,7 +1017,7 @@ fn draw_all(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, list: &[Marca], v
             }
         }
     }
-    if let Some(p) = ponteiro().lock().ok().and_then(|g| *g) {
+    if let Some(p) = *trava_ponteiro() {
         let e = list.first().map(|m| m.estilo.clone()).unwrap_or_default();
         let px = (p.x - vx) as f32;
         let py = (p.y - vy) as f32;

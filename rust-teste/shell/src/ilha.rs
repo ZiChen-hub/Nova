@@ -4289,6 +4289,9 @@ fn ia_executa(f: &IaFim) -> String {
 fn ia_pergunta(q: String) {
     // 入口统一折叠整段重复（“在吗在吗”“帮我打开浏览器帮我打开浏览器”），文本/语音、实时/非实时共用
     let q = crate::ilha_live::colapsa_repeticao(&q);
+    if !crate::ilha_live::aceita_pedido("jarvis", &q) {
+        return;
+    }
     crate::ilha_live::registra_pedido(&q);
     // 本地停止/取消词（SayHand 风格）：立即取消正在执行的非实时工具步骤，不再把它当新问题发给模型
     let limpo: String = q.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
