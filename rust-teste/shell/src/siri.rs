@@ -16,6 +16,7 @@ use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use comum::windows::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -596,6 +597,10 @@ struct S {
     resposta_rect: RectF,
     copiar_rect: RectF,
     copiado_at: f64,
+    /// 最小化按钮（截图时也会自动收起面板，截完立即恢复）
+    min_rect: RectF,
+    minimizado: bool,
+    restaurado_at: f64,
     w: f32,
     wpx: i32,
     hpx: i32,
@@ -608,6 +613,9 @@ struct S {
     pecas_r: i32,
     tf: Option<(IDWriteTextFormat, IDWriteTextFormat)>,
     round: Option<ID2D1StrokeStyle>,
+    /// 中文/日文/韩文输入法组合串（避免 IME 结果被 WM_CHAR 再插入一遍导致“在吗在吗”）
+    comp: crate::composicao::Composicao,
+    ime_at: f64,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -876,7 +884,8 @@ fn paint() {
     let ww = st.w;
     st.resposta_rect = rf(0.0, 0.0, 0.0, 0.0);
     st.copiar_rect = rf(0.0, 0.0, 0.0, 0.0);
-    let mut text_w = ww - PAD * 2.0 - ORB - 14.0;
+    st.min_rect = rf(0.0, 0.0, 0.0, 0.0);
+    let mut text_w = ww - PAD * 2.0 - ORB - 14.0 - if st.entrada { 0.0 } else { 28.0 };
     // com o streaming, o que já chegou aparece enquanto pensa; sem nada ainda, os pontinhos
     let rot_busy = if st.live { "实时响应中".to_string() } else { tr("Pensando") };
     let mut a = if st.busy && st.a.is_empty() {
@@ -1051,7 +1060,15 @@ fn paint() {
                     dc.FillRectangle(&rf(cx + 1.0, cy + 1.0, cx + 3.0, cy + ch - 1.0), &br);
                 }
             } else {
-                dc.PushAxisAlignedClip(&rf(x - 2.0, 8.0, ww - PAD + 2.0, h - 8.0), D2D1_ANTIALIAS_MODE_ALIASED);
+                // 右上角最小化按钮（收起面板，实时会话保持不断；点 Siri 图标/快捷键恢复）
+                let mb = rf(ww - PAD - 22.0, 13.0, ww - PAD, 35.0);
+                st.min_rect = mb;
+                br.SetColor(&if tdark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.07) });
+                dc.FillRoundedRectangle(&rr(mb, 11.0, 11.0), &br);
+                br.SetColor(&if tdark { col(1.0, 1.0, 1.0, 0.72) } else { col(0.0, 0.0, 0.0, 0.6) });
+                let cy = (mb.top + mb.bottom) / 2.0;
+                dc.DrawLine(D2D_POINT_2F { x: mb.left + 7.0, y: cy + 1.0 }, D2D_POINT_2F { x: mb.right - 7.0, y: cy + 1.0 }, &br, 1.8, None);
+                dc.PushAxisAlignedClip(&rf(x - 2.0, 8.0, ww - PAD - 26.0, h - 8.0), D2D1_ANTIALIAS_MODE_ALIASED);
                 let mut y = PAD - st.scroll;
                 let qh = altura_texto(&st.q, &tf_q, text_w);
                 br.SetColor(&if tdark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) });
@@ -1182,11 +1199,67 @@ fn esconde() {
         }
     }
 }
+/// 最小化 Siri 面板（隐藏窗口但保留实时会话与当前内容；再点 Siri 图标或快捷键恢复）
+pub fn minimizar() {
+    let st = s();
+    if !st.open || st.wnd.0.is_null() {
+        return;
+    }
+    st.minimizado = true;
+    ui::frame_clock(st.wnd, WM_SIRI_FRAME, false);
+    unsafe {
+        let _ = ShowWindow(st.wnd, SW_HIDE);
+        if !st.back.0.is_null() {
+            let _ = ShowWindow(st.back, SW_HIDE);
+        }
+    }
+    log!("siri: painel minimizado");
+}
+/// 恢复被最小化/截图时收起的面板
+pub fn restaurar() {
+    let st = s();
+    if !st.open || st.wnd.0.is_null() || !st.minimizado {
+        return;
+    }
+    st.minimizado = false;
+    st.restaurado_at = anim::now();
+    unsafe {
+        if !st.back.0.is_null() {
+            let _ = ShowWindow(st.back, SW_SHOWNOACTIVATE);
+        }
+        let _ = ShowWindow(st.wnd, SW_SHOWNOACTIVATE);
+    }
+    paint();
+    ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
+    log!("siri: painel restaurado");
+}
+/// 截图前收起 Siri 面板：返回 true 表示刚才可见（截完调用 `screenshot_restaura(true)` 立即恢复）
+pub fn screenshot_esconde() -> bool {
+    let st = s();
+    if !st.open || st.wnd.0.is_null() || !unsafe { IsWindowVisible(st.wnd).as_bool() } {
+        return false;
+    }
+    st.minimizado = true;
+    ui::frame_clock(st.wnd, WM_SIRI_FRAME, false);
+    unsafe {
+        let _ = ShowWindow(st.wnd, SW_HIDE);
+        if !st.back.0.is_null() {
+            let _ = ShowWindow(st.back, SW_HIDE);
+        }
+    }
+    true
+}
+pub fn screenshot_restaura(era_visivel: bool) {
+    if era_visivel {
+        restaurar();
+    }
+}
 fn fecha() {
     let st = s();
     if !st.open {
         return;
     }
+    st.minimizado = false;
     // 实时会话属于 Siri 时一起关掉（只关 Siri 的，不影响 Jarvis 的）
     crate::ilha_live::para_de(crate::ilha_live::Alvo::Siri);
     st.live = false;
@@ -1266,6 +1339,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             // o microfone do campo
             let k = sc();
             let (x, y) = (get_x_lparam(l) as f32 / k - M, get_y_lparam(l) as f32 / k - M);
+            if !st.entrada && st.open && st.min_rect.right > st.min_rect.left && in_rect(&st.min_rect, x, y) {
+                minimizar();
+                return LRESULT(0);
+            }
             if st.entrada && in_rect(&st.mic, x, y) {
                 if crate::ilha_live::ligado() {
                     // 实时全双工模式：点麦克风开启/停止 Siri 的实时会话（不播放音频，只显示流式文字）
@@ -1394,6 +1471,67 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             paint();
             LRESULT(0)
         }
+        WM_IME_SETCONTEXT => {
+            return DefWindowProcW(h, m, w_, LPARAM(l.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize)));
+        }
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
+            if !st.open || st.busy {
+                return LRESULT(0);
+            }
+            if m == WM_IME_STARTCOMPOSITION {
+                if !st.entrada {
+                    nova_entrada();
+                } else if st.sel {
+                    st.texto.clear();
+                    st.sel = false;
+                }
+            }
+            let mut mudou = false;
+            let mut t = std::mem::take(&mut st.texto);
+            let tratou = st.comp.trata(h, m, l, &mut t, &mut mudou);
+            st.texto = t.chars().take(2000).collect();
+            if tratou {
+                st.ime_at = anim::now();
+                let k = sc();
+                let top = ((M + PAD) * k) as i32;
+                let bottom = ((M + PAD + 22.0) * k) as i32;
+                crate::composicao::posiciona(h, ((M + PAD + ORB + 14.0) * k) as i32, top, bottom);
+                if mudou {
+                    st.cursor_on = true;
+                    SetTimer(h, T_CURSOR, 530, None);
+                    paint();
+                    ui::frame_clock(h, WM_SIRI_FRAME, true);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_IME_CHAR => {
+            // 某些旧输入法只发 WM_IME_CHAR：组合串刚处理过的 400ms 内忽略；否则补插（不重复）
+            if st.open && !st.busy && anim::now() - st.ime_at > 400.0 {
+                let c = w_.0 as u32;
+                if c >= 32 && c != 127 {
+                    if let Some(ch) = char::from_u32(c) {
+                        if !st.texto.ends_with(ch) {
+                            if !st.entrada {
+                                nova_entrada();
+                            }
+                            if st.sel {
+                                st.texto.clear();
+                                st.sel = false;
+                            }
+                            if st.texto.chars().count() < 2000 {
+                                st.texto.push(ch);
+                            }
+                            st.cursor_on = true;
+                            SetTimer(h, T_CURSOR, 530, None);
+                            paint();
+                            ui::frame_clock(h, WM_SIRI_FRAME, true);
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_CHAR => {
             if !st.open || st.busy {
                 return LRESULT(0);
@@ -1487,7 +1625,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if loword(w_.0) == WA_INACTIVE && st.open && !st.teste {
+            if loword(w_.0) == WA_INACTIVE && st.open && !st.teste && !st.minimizado && anim::now() - st.restaurado_at > 600.0 {
                 log!("siri: perdeu a frente; fecha");
                 fecha();
             }
@@ -1560,11 +1698,16 @@ pub fn pronta() -> bool {
 /// mostra o painel (a mola de abrir); já aberto, fica onde está e só muda o conteúdo
 fn mostra_painel(teste: bool) {
     let st = s();
+    if st.open && st.minimizado && unsafe { !st.wnd.0.is_null() } {
+        restaurar();
+        return;
+    }
     if st.open && unsafe { IsWindowVisible(st.wnd).as_bool() } {
         paint();
         ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
         return;
     }
+    st.minimizado = false;
     // alinhada ao Spotlight: o mesmo monitor (o do ponteiro), o mesmo centro e o topo do painel na altura do campo dele
     st.w = spotlight::largura_campo();
     let sp = spotlight::lugar();
@@ -1615,6 +1758,10 @@ pub fn abrir(teste: bool) {
         return;
     }
     let st = s();
+    if st.open && st.minimizado {
+        restaurar();
+        return;
+    }
     if st.open && st.entrada {
         fecha(); // clicar de novo fecha
         return;
@@ -1747,6 +1894,36 @@ pub fn live_ouvido(t: &str) {
     }
 }
 
+/// 实时输入转写快照（豆包累计整句，可能修订）：替换当前显示的用户句子，避免“在吗在吗”重复
+pub fn live_ouvido_definir(t: &str) {
+    let st = s();
+    if !st.open || !st.live {
+        return;
+    }
+    if !st.live_ouvindo {
+        st.live_ouvindo = true;
+        st.a.clear();
+        st.q.clear();
+        st.busy = true;
+        st.erro = false;
+        st.entrada = false;
+        st.answer_at = 0.0;
+        st.scroll = 0.0;
+        unsafe {
+            let _ = KillTimer(st.wnd, T_CURSOR);
+        }
+    }
+    let mut q = t.trim().to_string();
+    if q.chars().count() > 2000 {
+        q = q.chars().take(2000).collect();
+    }
+    st.q = q;
+    paint();
+    if !st.wnd.0.is_null() {
+        ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
+    }
+}
+
 /// 模型这一轮说完了（会话还开着，可以继续说或打字）
 pub fn live_turno_fim() {
     let st = s();
@@ -1780,9 +1957,13 @@ pub fn perguntar(q: &str) {
     perguntar_com(q, false);
 }
 pub fn perguntar_com(q: &str, teste: bool) {
+    // 入口统一折叠整段重复（“在吗在吗”“帮我打开浏览器帮我打开浏览器”），文本/语音共用
+    let q_limpo = crate::ilha_live::colapsa_repeticao(q);
+    let q = q_limpo.as_str();
     if q.is_empty() || !ready() {
         return;
     }
+    crate::ilha_live::registra_pedido(q);
     // 本地停止/取消词（SayHand 风格）：取消正在执行的旧步骤，不再当成新问题发给模型
     {
         let limpo: String = q.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();

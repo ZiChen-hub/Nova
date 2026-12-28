@@ -362,6 +362,10 @@ pub fn junta_legenda(dest: &mut String, trecho: &str) {
     if t.is_empty() {
         return;
     }
+    // 同一段内容再次到达（重发/回声）：不要把整段再拼一遍
+    if !dest.is_empty() && dest.ends_with(t) {
+        return;
+    }
     let precisa_espaco = dest.chars().last().is_some_and(|c| c.is_ascii_alphanumeric()) && t.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
     if precisa_espaco && !dest.ends_with(' ') {
         dest.push(' ');
@@ -418,10 +422,14 @@ fn nome_do_app_pedido(t: &str) -> Option<String> {
     None
 }
 /// 话说到一半就命中可逆动作时先执行（每次说话里同一个应用只预判一次）
-fn especula_parcial(t: &str) {
+fn especula_parcial(t: &str, acumular: bool) {
     {
         let mut g = parcial_slot().lock().unwrap();
-        junta_legenda(&mut g.0, t);
+        if acumular {
+            junta_legenda(&mut g.0, t);
+        } else {
+            g.0 = t.trim().to_string();
+        }
     }
     let (texto, pedido_anterior) = {
         let g = parcial_slot().lock().unwrap();
@@ -453,11 +461,110 @@ fn especula_parcial(t: &str) {
 static REPETIDA: OnceLock<Mutex<(String, u32)>> = OnceLock::new();
 static ULTIMA_FALA: OnceLock<Mutex<(String, Instant)>> = OnceLock::new();
 static ULTIMO_PEDIDO: OnceLock<Mutex<(String, Instant)>> = OnceLock::new();
+/// 最近一次用户本轮请求（语音快照/增量累积/打字），用于识别“打开刚才的截图”等上下文意图
+static ULTIMO_PEDIDO_UTTER: OnceLock<Mutex<String>> = OnceLock::new();
+/// 最近一次模型回复（用于过滤扬声器回声被麦克风重新转写回来的重复文本）
+static ULTIMO_ASSISTENTE_TXT: OnceLock<Mutex<(String, Instant)>> = OnceLock::new();
+/// 打字注入 TTS 期间（以及等待服务端输入转写回来的短暂窗口）忽略输入转写，避免把用户自己打的字又当成语音追加
+static INJECAO_ATE: AtomicU64 = AtomicU64::new(0);
 fn ultima_fala() -> &'static Mutex<(String, Instant)> {
     ULTIMA_FALA.get_or_init(|| Mutex::new((String::new(), Instant::now() - Duration::from_secs(10))))
 }
 fn ultimo_pedido() -> &'static Mutex<(String, Instant)> {
     ULTIMO_PEDIDO.get_or_init(|| Mutex::new((String::new(), Instant::now() - Duration::from_secs(10))))
+}
+fn ultimo_pedido_utter() -> &'static Mutex<String> {
+    ULTIMO_PEDIDO_UTTER.get_or_init(|| Mutex::new(String::new()))
+}
+fn ultimo_assistente_txt() -> &'static Mutex<(String, Instant)> {
+    ULTIMO_ASSISTENTE_TXT.get_or_init(|| Mutex::new((String::new(), Instant::now() - Duration::from_secs(20))))
+}
+pub fn registra_pedido(t: &str) {
+    guarda_pedido_utter(t, false);
+}
+fn guarda_pedido_utter(t: &str, acrescentar: bool) {
+    if let Ok(mut g) = ultimo_pedido_utter().lock() {
+        if acrescentar {
+            junta_legenda(&mut g, t);
+        } else {
+            *g = t.trim().to_string();
+        }
+        let n = g.chars().count();
+        if n > 400 {
+            *g = g.chars().skip(n - 400).collect();
+        }
+    }
+}
+fn injecao_ativa() -> bool {
+    agora_ms() < INJECAO_ATE.load(Ordering::SeqCst)
+}
+fn normal_fala(t: &str) -> String {
+    t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
+}
+fn eh_eco(t: &str) -> bool {
+    let nt = normal_fala(t);
+    if nt.chars().count() < 4 {
+        return false;
+    }
+    if let Ok(g) = ultimo_assistente_txt().lock() {
+        if g.1.elapsed() < Duration::from_secs(7) {
+            let na = normal_fala(&g.0);
+            if na.len() >= nt.len() && na.contains(&nt) {
+                return true;
+            }
+        }
+    }
+    false
+}
+/// 用户是不是在说“打开/查看刚才的截图”（不是要重新截图）：模型误把“截图”二字当动作时用来纠偏
+pub fn quer_abrir_ultima_captura() -> bool {
+    let t = ultimo_pedido_utter().lock().map(|g| g.clone()).unwrap_or_default().to_lowercase();
+    let t = t.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let abrir = ["打开", "查看", "看看", "显示", "调出", "翻出", "open", "show", "view"].iter().any(|k| t.contains(k));
+    let anterior = ["刚才", "刚刚", "上次", "上一张", "之前", "前面", "已截", "latest", "previous", "last"].iter().any(|k| t.contains(k));
+    let cap = t.contains("截图") || t.contains("截屏") || t.contains("screenshot") || t.contains("capture");
+    let novo = ["再截", "重新截", "新截", "现在截", "此刻截", "截个图", "截一张", "帮我截", "给我截", "take a screenshot", "take another", "capture the screen"].iter().any(|k| t.contains(k));
+    abrir && anterior && cap && !novo
+}
+/// 折叠整段重复（例如“在吗在吗在吗”“帮我打开浏览器帮我打开浏览器”）：只处理整串由同一段重复 N 次的情况，
+/// 不碰“哈哈哈”这类单字叠词。
+pub fn colapsa_repeticao(s: &str) -> String {
+    let t = s.trim();
+    let chars: Vec<char> = t.chars().collect();
+    let n = chars.len();
+    if n < 4 || n > 2000 {
+        return t.to_string();
+    }
+    for unidade in 2..=n / 2 {
+        if n % unidade != 0 {
+            continue;
+        }
+        let base = &chars[..unidade];
+        if !chars.chunks(unidade).all(|c| c == base) {
+            continue;
+        }
+        let tem_conteudo = base.iter().any(|c| c.is_alphanumeric());
+        let unidade_util = unidade >= 3 || base.iter().any(|c| !c.is_ascii());
+        if tem_conteudo && unidade_util {
+            return base.iter().collect();
+        }
+    }
+    // 英文/中英混合短语带空格重复：按词折叠（“open browser open browser”）
+    let tokens: Vec<&str> = t.split_whitespace().collect();
+    if tokens.len() >= 4 {
+        for padrao in 2..=tokens.len() / 2 {
+            if tokens.len() % padrao == 0 {
+                let base = &tokens[..padrao];
+                if tokens.chunks(padrao).all(|c| c == base) {
+                    return base.join(" ");
+                }
+            }
+        }
+    }
+    t.to_string()
 }
 fn repetida_slot() -> &'static Mutex<(String, u32)> {
     REPETIDA.get_or_init(|| Mutex::new((String::new(), 0)))
@@ -489,6 +596,70 @@ impl Cerebro {
     }
 }
 
+impl Cerebro {
+    fn processa_fala(&self, t: &str, full: &str, snapshot: bool) {
+        let quem = if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" };
+        // 语音确认双通道（SayHand）：有风险操作等待确认时，说“确认/好的/允许”或“不要/取消”直接处理
+        {
+            let limpo_c = normal_fala(full);
+            let curto = limpo_c.chars().count() <= 8;
+            let base_c = limpo_c.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
+            let sim = curto
+                && (["确认", "确定", "好的", "好", "可以", "允许", "是的", "是", "yes", "ok", "okay", "allow", "confirm", "goahead"].contains(&base_c)
+                    || limpo_c.starts_with("确认")
+                    || limpo_c.starts_with("允许"));
+            let nao = curto && ["不要", "不用", "取消", "不行", "拒绝", "算了", "不对", "no", "cancel", "deny", "stop"].contains(&base_c);
+            if (sim || nao) && crate::drive::responde_confirmacao(sim) {
+                crate::log!("live[{quem}]: 语音{}风险操作", if sim { "确认" } else { "取消" });
+                return;
+            }
+        }
+        // 本地即时控制词（SayHand 思路）：用户说“停/停下/算了/取消/不对/stop/cancel”时立即停止正在播放的播报
+        let limpo = normal_fala(full);
+        let base = limpo.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
+        let parar = ["停", "停下", "停止", "别动", "算", "算了", "取消", "不用", "不用了", "不要", "不要了", "不对", "stop", "cancel", "nevermind"].contains(&base)
+            || limpo == "算了"
+            || limpo == "不要了";
+        if parar {
+            cancela();
+            if self.alvo == Alvo::Jarvis {
+                cala();
+            }
+            crate::log!("live[{quem}]: 收到本地停止/取消词（{limpo}）：停止播报并取消正在执行的步骤");
+        }
+        // 用户说“继续/接着”时清掉两次 Esc 的停止状态；必须整句就是短指令，避免把回复/长句里的“好了”当指令
+        let curto_retomar = limpo.chars().count() <= 10
+            && (["继续", "接着", "可以了", "好了", "continue", "resume", "goon", "goahead"].contains(&base)
+                || (limpo.starts_with("继续") && limpo.chars().count() <= 8));
+        if curto_retomar && self.alvo == Alvo::Jarvis {
+            crate::drive::retomar();
+            crate::log!("live: 收到“继续”指令，恢复自动操作");
+        }
+        if self.alvo == Alvo::Jarvis {
+            especula_parcial(t, !snapshot);
+        }
+        repetida_reset();
+        let alvo = self.alvo;
+        let ui_t = t.to_string();
+        na_ui(move || match alvo {
+            Alvo::Jarvis => {
+                if snapshot {
+                    crate::ilha::live_ouvido_definir(&ui_t);
+                } else {
+                    crate::ilha::live_ouvido(&ui_t);
+                }
+            }
+            Alvo::Siri => {
+                if snapshot {
+                    crate::siri::live_ouvido_definir(&ui_t);
+                } else {
+                    crate::siri::live_ouvido(&ui_t);
+                }
+            }
+        });
+    }
+}
+
 impl Brain for Cerebro {
     fn texto(&self, t: &str) {
         if !self.atual() {
@@ -497,6 +668,15 @@ impl Brain for Cerebro {
         let t = t.trim().to_string();
         if t.is_empty() {
             return;
+        }
+        // 记录最近模型回复，用来识别扬声器回声被麦克风再次转写回来的整段重复
+        if let Ok(mut g) = ultimo_assistente_txt().lock() {
+            junta_legenda(&mut g.0, &t);
+            let n = g.0.chars().count();
+            if n > 600 {
+                g.0 = g.0.chars().skip(n - 600).collect();
+            }
+            g.1 = Instant::now();
         }
         crate::log!("live[{}]: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(180).collect::<String>());
         let alvo = self.alvo;
@@ -514,55 +694,63 @@ impl Brain for Cerebro {
         if t.is_empty() {
             return;
         }
-        // 去重：同一条转写 1.2 秒内重复到达（服务端重复事件/回声）只处理一次，一个指令只响应一次
+        if injecao_ativa() {
+            crate::log!("live[{}]: 忽略打字注入期间的转写: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(60).collect::<String>());
+            return;
+        }
+        if eh_eco(&t) {
+            crate::log!("live[{}]: 忽略回声转写: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(60).collect::<String>());
+            return;
+        }
+        // 去重：同一条转写 1.2 秒内重复到达（服务端重复事件）只处理一次，一个指令只响应一次
+        let nova_fala;
         {
             let agora = Instant::now();
-            let mut g = ultima_fala().lock().unwrap();
-            if g.0 == t && agora.duration_since(g.1) < Duration::from_millis(1200) {
-                crate::log!("live[{}]: 忽略重复转写: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(60).collect::<String>());
-                return;
+            if let Ok(mut g) = ultima_fala().lock() {
+                if g.0 == t && agora.duration_since(g.1) < Duration::from_millis(1200) {
+                    crate::log!("live[{}]: 忽略重复转写: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(60).collect::<String>());
+                    return;
+                }
+                nova_fala = g.0.is_empty() || agora.duration_since(g.1) > Duration::from_millis(1500);
+                *g = (t.clone(), agora);
+            } else {
+                nova_fala = true;
             }
-            *g = (t.clone(), agora);
         }
         crate::log!("live[{}]: ouviu: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(120).collect::<String>());
-        // 语音确认双通道（SayHand）：有风险操作等待确认时，说“确认/好的/允许”或“不要/取消”直接处理
+        guarda_pedido_utter(&t, !nova_fala);
+        let full = ultimo_pedido_utter().lock().map(|g| g.clone()).unwrap_or_else(|_| t.clone());
+        self.processa_fala(&t, &full, false);
+    }
+
+    fn transcricao_snapshot(&self, t: &str) {
+        if !self.atual() {
+            return;
+        }
+        let t = t.trim().to_string();
+        if t.is_empty() {
+            return;
+        }
+        if injecao_ativa() {
+            crate::log!("live[{}]: 忽略打字注入期间的转写快照: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(60).collect::<String>());
+            return;
+        }
+        if eh_eco(&t) {
+            crate::log!("live[{}]: 忽略回声转写: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(60).collect::<String>());
+            return;
+        }
         {
-            let limpo_c: String = t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-            let base_c = limpo_c.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
-            let sim = ["确认", "确定", "好的", "好", "可以", "允许", "是的", "是", "yes", "ok", "okay", "allow", "confirm", "goahead"].contains(&base_c) || limpo_c.starts_with("确认") || limpo_c.starts_with("允许");
-            let nao = ["不要", "不用", "取消", "不行", "拒绝", "算了", "不对", "no", "cancel", "deny", "stop"].contains(&base_c);
-            if (sim || nao) && crate::drive::responde_confirmacao(sim) {
-                crate::log!("live[{}]: 语音{}风险操作", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, if sim { "确认" } else { "取消" });
-                return;
+            let agora = Instant::now();
+            if let Ok(mut g) = ultima_fala().lock() {
+                if g.0 == t && agora.duration_since(g.1) < Duration::from_millis(450) {
+                    return;
+                }
+                *g = (t.clone(), agora);
             }
         }
-        // 本地即时控制词（SayHand 思路）：用户说“停/停下/算了/取消/不对/stop/cancel”时立即停止正在播放的播报
-        let limpo: String = t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-        let base = limpo.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
-        let parar = ["停", "停下", "停止", "别动", "算", "算了", "取消", "不用", "不用了", "不要", "不要了", "不对", "stop", "cancel", "nevermind"].contains(&base) || limpo == "算了" || limpo == "不要了";
-        if parar {
-            cancela();
-            if self.alvo == Alvo::Jarvis {
-                cala();
-            }
-            crate::log!("live[{}]: 收到本地停止/取消词（{limpo}）：停止播报并取消正在执行的步骤", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" });
-        }
-        // 用户说“继续/接着”时清掉两次 Esc 的停止状态，否则所有动作都会被 motor 拒绝
-        let low = t.to_lowercase();
-        let retomar = ["继续", "接着", "可以了", "好了", "continue", "resume", "go on"].iter().any(|k| t.contains(k) || low.contains(k));
-        if retomar && self.alvo == Alvo::Jarvis {
-            crate::drive::retomar();
-            crate::log!("live: 收到“继续”指令，恢复自动操作");
-        }
-        if self.alvo == Alvo::Jarvis {
-            especula_parcial(&t);
-        }
-        repetida_reset();
-        let alvo = self.alvo;
-        na_ui(move || match alvo {
-            Alvo::Jarvis => crate::ilha::live_ouvido(&t),
-            Alvo::Siri => crate::siri::live_ouvido(&t),
-        });
+        crate::log!("live[{}]: ouviu: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(120).collect::<String>());
+        guarda_pedido_utter(&t, false);
+        self.processa_fala(&t, &t, true);
     }
 
     fn passo_stream(&self, chave: &str, nome: &str, indice: usize, passo: &str) -> bool {
@@ -719,7 +907,22 @@ impl Brain for Cerebro {
             "windows" => crate::drive::executar("drive_windows", args),
             "wait" => crate::drive::executar("drive_wait", args),
             "see" => crate::visao::ferramenta_see(args).texto,
-            "screenshot" | "capture" | "screenshot_save" => crate::visao::ferramenta_screenshot(args),
+            "screenshot" | "capture" | "screenshot_save" => {
+                // 用户说“打开/查看刚才的截图”时，模型若仍误调用 screenshot，立即纠正为查看上一张，绝不重新截图
+                let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+                let pede_nova = v.get("region").is_some()
+                    || v.get("window").is_some()
+                    || v.get("target").is_some()
+                    || v.get("mode").is_some()
+                    || v.get("paragraph").is_some()
+                    || v.get("section").is_some();
+                if quer_abrir_ultima_captura() && !pede_nova {
+                    crate::log!("live: 意图纠偏：用户要打开刚才的截图，不重新截图");
+                    crate::visao::ferramenta_screenshot("{\"action\":\"latest\",\"open\":true}")
+                } else {
+                    crate::visao::ferramenta_screenshot(args)
+                }
+            }
             "zoom" => crate::visao::ferramenta_zoom(args).texto,
             "recall" => crate::visao::ferramenta_recall(args),
             "watch" => crate::visao::ferramenta_watch(args),
@@ -798,9 +1001,17 @@ pub fn sistema() -> String {
          YOU CONTROL THIS PC LIKE A REAL HUMAN (highest priority):\n\
          - You are the user's hands: operate the real Windows GUI with the mouse and keyboard. You have full control with the tools (act, find, read, \
          see, screenshot, zoom, wait, windows, recall, watch, note, task, remember, forget, mark, clear_marks, state, powershell).\n\
-         - When the user asks 截图/截屏/screenshot: ACTUALLY CALL screenshot (saves PNG in Pictures\\Nova截图 and returns the path), then tell the user the path; \
-         never say you cannot screenshot and never try printscreen key shortcuts. To look at the screen for yourself use see or zoom. For mark annotations, \
-         never guess positions: pass target='visible text' or coordinates from a fresh see/zoom/find result.\n\
+         - Screenshots — understand the INTENT, do not react to the word 截图 alone: call screenshot action='take' ONLY when the user wants to TAKE a new \
+         capture now (截图/截屏/截个图/拍屏/take a screenshot). If the user says 打开/查看/看看/显示/找一下 the 刚才的截图/上一张截图/open that screenshot/last \
+         screenshot, call screenshot action='latest' with open=true to view the EXISTING file (never recapture). screenshot saves PNG in Pictures\\Nova截图, \
+         automatically excludes the Siri/Jarvis windows (Siri minimizes; Jarvis folds to the Dynamic Island, then returns), and supports full screen, \
+         window=<title|foreground>, region=[x,y,w,h], target='text', and mode='paragraph'|'section' with target='anchor text' to crop just a paragraph or \
+         region (e.g. part of a web page). Never say you cannot screenshot and never use printscreen key shortcuts. To look at the screen yourself use see or zoom. \
+         For mark annotations, placement is flexible: pass target='visible text', exact see/zoom/find coordinates, or position='center|top|bottom|top_left|...' \
+         (the user may ask for any screen position or let you decide). All mark elements are customizable in Settings and you may override style for THIS call only \
+         (cor, fundo/background, texto_cor, font_size, size/scale, line_width, corner_radius, duration, shape_style, position, opacity): e.g. when the user says \
+         '大一点/换个颜色/放中间/显示久一点', pass those fields in the mark call without changing settings; when modifying an existing mark, also pass \
+         replace=true (or call clear_marks first) so old and new annotations do not overlap.\n\
          - Prefer real on-screen actions: click visible buttons/text, double_click to open apps/files/icons, right_click for context menus, drag to move \
          or select, scroll to find content, hold/release keys for multi-select (e.g. hold ctrl or shift then click several items), keys for shortcuts \
          (ctrl+c, ctrl+v, ctrl+a, alt+tab, win).\n\
@@ -820,8 +1031,9 @@ pub fn sistema() -> String {
          - Use powershell only for tasks that truly need files/scripts/system/batch work; never as a substitute for clicking, typing, launching or closing \
          in the GUI. Risky scripts need the user's confirmation (user_confirmed=true only after they clearly agreed).\n\
          - IMPORTANT coordinate rule: the continuous video preview is a smaller image than the real screen. NEVER estimate or copy x/y coordinates from \
-         the video preview for act/mark/zoom. For coordinates always call see/zoom/find first and copy the screen-pixel numbers they return, or pass a \
-         semantic target='visible text' to mark/act.\n\
+         the video preview for act/zoom. For mark/text elements always prefer see/zoom/find pixel coordinates or a semantic target='visible text'; for \
+         intentionally placing text/annotation at a screen position the user requested (center/top/bottom/corner/any point), position strings or directly \
+         given screen coordinates are allowed and honored.\n\
          - Accuracy: before acting, look (see/zoom/read/find/windows); prefer visible-text targets over blind coordinates; if several controls match, pass \
          index or use a more exact label; for small buttons or small text call zoom and click the tight word box (or its exact coordinates). After every \
          action read the returned screen block and verify; if nothing changed or verify=failed, do NOT repeat the same call — try another target, shortcut \
@@ -849,6 +1061,13 @@ pub fn sistema() -> String {
     t.push_str(&crate::assistente::contexto());
     t.push_str(&notas_tarefa_texto());
     t.push_str(&permissoes_texto());
+    let (sw, sh) = unsafe {
+        (
+            comum::windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(comum::windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN),
+            comum::windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(comum::windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN),
+        )
+    };
+    t.push_str(&format!("\nCurrent screen resolution: {sw}x{sh} physical pixels (origin 0,0). For annotations at a screen position (center/top/bottom/corners or wherever the user says) prefer position='center|top|bottom|top_left|top_right|bottom_left|bottom_right|left|right' instead of guessing pixel numbers; for targets use target='visible text' or exact see/zoom/find coordinates. Temporary per-call style overrides in mark never change saved settings."));
     comum::siri::com_instrucoes(&t)
 }
 
@@ -874,8 +1093,13 @@ pub fn sistema_siri() -> String {
          MULTI-TASK REQUESTS: if the user asks several things in order (\"先…再…\", \"first ... then ...\"), treat it as ONE request with ordered steps: do \
          step 1 with tools until its result is known/visible, then immediately do step 2, then give one short combined answer. Never just promise an action.\n\
          YOU HAVE FULL CONTROL OF THIS PC LIKE A REAL HUMAN (same tools as Jarvis): act, find, read, see, screenshot, zoom, wait, windows, recall, watch, note, task, remember, forget, mark, clear_marks, state, powershell. \
-         When asked 截图/截屏/screenshot, call screenshot and report the saved path; to look yourself call see/zoom. For mark, never guess coordinates: use \
-         target='visible text' or coordinates from see/zoom/find. \
+         Screenshot INTENT matters: use screenshot action='take' ONLY when asked to take a NEW screenshot (截图/截屏/截个图/capture now). If the user says \
+         打开/查看/看看/显示 the 刚才的截图/上一张截图/open the screenshot from before, call screenshot action='latest' with open=true and never recapture. \
+         screenshot excludes Siri/Jarvis windows automatically and supports window, region=[x,y,w,h], target='text', and mode='paragraph'|'section' with \
+         target='anchor text' for cropping a paragraph or region of a web page. To look yourself call see/zoom. For mark, placement is flexible: target='visible text', \
+         exact see/zoom coordinates, or position='center|top|bottom|top_left|...'; style is customizable in Settings and can be temporarily overridden per call \
+         (color, background, text color, font size, scale/size, line width, corner radius, duration, shape_style, position, opacity); pass replace=true \
+         when adjusting an existing annotation so old and new marks do not overlap. \
          Prefer real mouse/keyboard GUI actions: click visible buttons/text, double_click to open apps/files/icons, right_click for context menus, drag, \
          scroll, hold/release keys for multi-select, keys for shortcuts. To close a window/app the user asked to close, click its visible close button \
          (top-right X / 关闭 / 退出) or use window_state close/alt+f4 — never PowerShell for closing, and do not ask the user to confirm closing windows \
@@ -898,6 +1122,13 @@ pub fn sistema_siri() -> String {
     t.push_str(&crate::assistente::contexto());
     t.push_str(&notas_tarefa_texto());
     t.push_str(&permissoes_texto());
+    let (sw, sh) = unsafe {
+        (
+            comum::windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(comum::windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN),
+            comum::windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(comum::windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN),
+        )
+    };
+    t.push_str(&format!("\nCurrent screen resolution: {sw}x{sh} physical pixels (origin 0,0). For annotations at a screen position (center/top/bottom/corners or wherever the user says) prefer position='center|top|bottom|top_left|top_right|bottom_left|bottom_right|left|right' instead of guessing pixel numbers; for targets use target='visible text' or exact see/zoom/find coordinates. Temporary per-call style overrides in mark never change saved settings."));
     comum::siri::com_instrucoes(&t)
 }
 
@@ -1157,6 +1388,13 @@ pub fn para_de(alvo: Alvo) {
         cala();
         tocador_fim();
     }
+    INJECAO_ATE.store(0, Ordering::SeqCst);
+    if let Ok(mut g) = ultimo_pedido_utter().lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = ultimo_assistente_txt().lock() {
+        g.0.clear();
+    }
 }
 
 /// 当前实时服务商是不是豆包（Seed-Realtime 不支持客户端文本事件，打字要走语音注入）
@@ -1170,7 +1408,17 @@ fn injeta_texto_doubao(h: nova_live::Handle, t: String, alvo: Alvo) {
     match crate::voz::sintetiza_pcm16k(&t) {
         Ok(pcm) => {
             // 注入本地 TTS 的整段时长内静音麦克风，避免环境声/回声混进同一条指令
-            silencia_mic_por((pcm.len() as u64 / 32) + 1500);
+            let fala_ms = pcm.len() as u64 / 32;
+            silencia_mic_por(fala_ms + 1500);
+            // 这段音频会被服务端转写成“用户语音”；界面已经显示了用户打的字，这段时间内的输入转写一律忽略，防止重复
+            let ate = agora_ms().saturating_add(fala_ms + 2600);
+            let mut cur = INJECAO_ATE.load(Ordering::SeqCst);
+            while ate > cur {
+                match INJECAO_ATE.compare_exchange(cur, ate, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => break,
+                    Err(v) => cur = v,
+                }
+            }
             let mut todo = vec![0u8; 3200]; // 前导静音 100 ms
             todo.extend_from_slice(&pcm);
             todo.extend_from_slice(&vec![0u8; 6400]); // 尾部静音 200 ms，帮服务端断句
@@ -1189,16 +1437,18 @@ fn injeta_texto_doubao(h: nova_live::Handle, t: String, alvo: Alvo) {
 
 /// manda um texto escrito no meio da sessão do assistente `alvo`; abre a sessão primeiro se ainda não houver
 pub fn pede_texto(alvo: Alvo, t: &str) {
-    let t = t.trim().to_string();
+    // 折叠整段重复（“在吗在吗”“帮我打开浏览器帮我打开浏览器”）：从入口一次性清理，文本与语音共用
+    let t = colapsa_repeticao(t.trim());
     if t.is_empty() {
         return;
     }
-    // 同一条文字 1.5 秒内重复提交（回车+按钮、界面重发等）只发一次，避免重复回答
+    guarda_pedido_utter(&t, false);
+    // 同一条文字 2.5 秒内重复提交（回车+按钮、界面重发等）只发一次，避免重复回答
     {
         let agora = Instant::now();
         let mut g = ultimo_pedido().lock().unwrap();
-        if g.0 == t && agora.duration_since(g.1) < Duration::from_millis(1500) {
-            crate::log!("live: 忽略重复的文字请求（1.5 秒内相同）: {}", t.chars().take(40).collect::<String>());
+        if g.0 == t && agora.duration_since(g.1) < Duration::from_millis(2500) {
+            crate::log!("live: 忽略重复的文字请求（2.5 秒内相同）: {}", t.chars().take(40).collect::<String>());
             return;
         }
         *g = (t.clone(), agora);
@@ -1311,4 +1561,21 @@ pub fn teste(saida: &str) -> i32 {
     };
     let _ = std::fs::write(arquivo, t);
     if ok { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::colapsa_repeticao;
+
+    #[test]
+    fn colapsa_repeticao_de_entrada() {
+        assert_eq!(colapsa_repeticao("在吗在吗"), "在吗");
+        assert_eq!(colapsa_repeticao("在吗在吗在吗在吗在吗"), "在吗");
+        assert_eq!(colapsa_repeticao("帮我打开浏览器帮我打开浏览器"), "帮我打开浏览器");
+        assert_eq!(colapsa_repeticao("open browser open browser"), "open browser");
+        // 正常文本/单字叠词不误伤
+        assert_eq!(colapsa_repeticao("帮我打开浏览器"), "帮我打开浏览器");
+        assert_eq!(colapsa_repeticao("哈哈哈"), "哈哈哈");
+        assert_eq!(colapsa_repeticao("在吗"), "在吗");
+    }
 }

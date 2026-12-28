@@ -61,6 +61,8 @@ const WM_IL_IARESP: u32 = WM_APP + 11;
 const WM_IL_LETRA: u32 = WM_APP + 32;
 const TM_IA: usize = 15;
 const TM_IAFIM: usize = 16;
+/// 截图时临时把 Jarvis 大面板收回灵动岛（保持小岛可见/唤醒），截完立即恢复展开汇报
+static RECOLHE_SCREENSHOT: AtomicBool = AtomicBool::new(false);
 const TM_IAMUSICA: usize = 17;
 const TM_IALEMBRA: usize = 18;
 const TM_PISCA: usize = 19;
@@ -2732,6 +2734,10 @@ fn want() -> Mode {
     if st.overview || crate::isla_bridge::should_yield_notch() {
         return Mode::Hidden;
     }
+    if RECOLHE_SCREENSHOT.load(Ordering::SeqCst) {
+        // 截图时：不显示助手大面板/内容条，只保留顶部紧凑灵动岛（唤醒状态）
+        return if !st.on || st.full { Mode::Hidden } else { Mode::Idle };
+    }
     if (ia().fase != IaFase::Nada || ia().digitando) && !st.full && !(ia().no_painel && st.open_on && st.on) {
         return Mode::Ia; // a IA aparece mesmo com a ilha desligada (só enquanto conversa ou escreve)
     }
@@ -4281,6 +4287,9 @@ fn ia_executa(f: &IaFim) -> String {
     feito
 }
 fn ia_pergunta(q: String) {
+    // 入口统一折叠整段重复（“在吗在吗”“帮我打开浏览器帮我打开浏览器”），文本/语音、实时/非实时共用
+    let q = crate::ilha_live::colapsa_repeticao(&q);
+    crate::ilha_live::registra_pedido(&q);
     // 本地停止/取消词（SayHand 风格）：立即取消正在执行的非实时工具步骤，不再把它当新问题发给模型
     let limpo: String = q.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     let base = limpo.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
@@ -10286,6 +10295,49 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
         }
         WM_SYSCHAR if ia().digitando => return LRESULT(0), // Alt+letra: sem o bipe
+        WM_IME_SETCONTEXT => {
+            return DefWindowProcW(h, m, wp, LPARAM(l.0 & !(comum::windows::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW as isize)));
+        }
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
+            if !ia().digitando {
+                let pode = ia().on && ia().texto_modo && matches!(ia().fase, IaFase::Resposta | IaFase::Pensando) && texto_continuar();
+                if !pode {
+                    return LRESULT(0);
+                }
+            }
+            let mut mudou = false;
+            let mut t = std::mem::take(&mut ia().escrito);
+            let tratou = px().comp.trata(h, m, l, &mut t, &mut mudou);
+            if tratou {
+                px().ime_at = anim::now();
+            }
+            ia().escrito = t.chars().take(500).collect();
+            (px().cur, px().ancora) = (ia().escrito.chars().count(), None);
+            if mudou {
+                ia().escrito_at = anim::now();
+                if !st.running {
+                    paint();
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_IME_CHAR => {
+            // 某些旧输入法只发 WM_IME_CHAR：组合串刚处理过的 400ms 内忽略；否则补插（不重复）
+            if ia().digitando && anim::now() - px().ime_at > 400.0 {
+                let c = wp.0 as u32;
+                if c >= 32 && c != 127 {
+                    if let Some(ch) = char::from_u32(c) {
+                        if !ia().escrito.ends_with(ch) {
+                            px_char(c);
+                            if !st.running {
+                                paint();
+                            }
+                        }
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
         WM_CHAR => {
             // o campo de escrever do painel: o cursor, a seleção e os atalhos ficam no ilha_painel.rs
             if ia().digitando {
@@ -11347,6 +11399,34 @@ pub fn live_ouvido(t: &str) {
     start_frames();
 }
 
+/// 实时输入转写快照（豆包累计整句，可能修订）：直接替换“你：”后面的当前句子，绝不继续拼接避免重复
+pub fn live_ouvido_definir(t: &str) {
+    let a = ia();
+    if !a.live {
+        return;
+    }
+    if !a.live_ouvindo {
+        a.live_ouvindo = true;
+        a.resp.clear();
+        a.resp_h = 0.0;
+        a.feito.clear();
+        a.erro = false;
+        a.fim_marcado = false;
+        a.fase = IaFase::Ouvindo;
+        a.fase_at = anim::now();
+        a.ouvido.clear();
+    }
+    let mut ouv = format!("你：{}", t.trim());
+    if ouv.chars().count() > 100 {
+        ouv = format!("{}…", ouv.chars().take(100).collect::<String>());
+    }
+    a.ouvido = ouv;
+    if !s().running {
+        paint();
+    }
+    start_frames();
+}
+
 /// a pessoa falou por cima no modo ao vivo: a resposta anterior sai e a legenda volta a ouvir
 pub fn live_novo_turno() {
     let a = ia();
@@ -11388,6 +11468,16 @@ pub fn live_turno_fim() {
     }
     update();
     start_frames();
+}
+
+/// 截图前收回灵动岛（仅界面线程调用；截完 `screenshot_restaura` 立即展开）
+pub fn screenshot_recolhe() {
+    RECOLHE_SCREENSHOT.store(true, Ordering::SeqCst);
+    update();
+}
+pub fn screenshot_restaura() {
+    RECOLHE_SCREENSHOT.store(false, Ordering::SeqCst);
+    update();
 }
 
 /// a legenda do que o modelo está dizendo/falando no modo ao vivo

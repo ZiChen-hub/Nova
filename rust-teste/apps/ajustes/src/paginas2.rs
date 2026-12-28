@@ -1582,6 +1582,216 @@ fn reparte_voz(ia: Vec<Row>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
     (saida, entrada, controle)
 }
 
+fn anot_cor_row(label: &'static str, key: &'static str, def_hex: &'static str) -> Row {
+    let atual = setting(key, def_hex);
+    let detalhe = format!("当前：{}（点击选择颜色；留空/默认跟随主题）", if atual.trim().is_empty() { def_hex.to_string() } else { atual.clone() });
+    button(label, "选择…", move || {
+        let aplica = move |c: u32| {
+            set_setting(key, &comum::cursor::format_hex_rgb(c));
+            rebuild();
+        };
+        let cur = comum::cursor::parse_hex_rgb(&setting(key, def_hex)).unwrap_or_else(|| comum::cursor::parse_hex_rgb(def_hex).unwrap_or(0));
+        if !crate::cor_mac::escolher(cur, Box::new(aplica)) {
+            let prefill = setting(key, def_hex);
+            crate::ask_text(
+                label,
+                "输入十六进制颜色（例如 #0A84FF），留空恢复默认。",
+                "保存",
+                false,
+                Rc::new(move |t: String| {
+                    let t = t.trim();
+                    if t.is_empty() {
+                        set_setting(key, "");
+                    } else if let Some(rgb) = comum::cursor::parse_hex_rgb(t) {
+                        set_setting(key, &comum::cursor::format_hex_rgb(rgb));
+                    }
+                    rebuild();
+                }),
+                &prefill,
+            );
+        }
+    }, &detalhe)
+}
+
+fn anotacoes_rows() -> Vec<Row> {
+    const TEMAS: [&str; 6] = ["nova", "siri", "jarvis", "sunset", "emerald", "mono"];
+    const FORMAS: [&str; 5] = ["vidro", "neon", "solido", "contorno", "minimal"];
+    const POS: [&str; 9] = ["center", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right", "left", "right"];
+    let mut r = Vec::new();
+    r.push(popup(
+        "标注主题",
+        &["Nova 蓝（默认玻璃质感）", "Siri 紫粉", "Jarvis 青蓝", "日落橙", "翡翠绿", "黑白极简"],
+        || {
+            let v = setting("anot_tema", "nova");
+            TEMAS.iter().position(|x| *x == v).unwrap_or(0) as i32
+        },
+        |i| {
+            set_setting("anot_tema", TEMAS[(i.max(0) as usize).min(TEMAS.len() - 1)]);
+            rebuild();
+        },
+    ));
+    r.push(popup(
+        "标注样式",
+        &["玻璃胶囊（Nova 毛玻璃）", "霓虹发光", "纯色填充", "仅描边", "极简文字"],
+        || {
+            let v = setting("anot_estilo_forma", "vidro");
+            FORMAS.iter().position(|x| *x == v).unwrap_or(0) as i32
+        },
+        |i| {
+            set_setting("anot_estilo_forma", FORMAS[(i.max(0) as usize).min(FORMAS.len() - 1)]);
+            rebuild();
+        },
+    ));
+    r.push(popup(
+        "默认位置（文字/未指定坐标时）",
+        &["屏幕居中", "顶部居中", "底部居中", "左上角", "右上角", "左下角", "右下角", "左侧居中", "右侧居中"],
+        || {
+            let v = setting("anot_posicao", "center");
+            POS.iter().position(|x| *x == v).unwrap_or(0) as i32
+        },
+        |i| {
+            set_setting("anot_posicao", POS[(i.max(0) as usize).min(POS.len() - 1)]);
+            rebuild();
+        },
+    ));
+    {
+        let fonte_atual = setting("anot_fonte", "");
+        let det = if fonte_atual.trim().is_empty() { "当前：跟随 Nova 默认字体".to_string() } else { format!("当前：{fonte_atual}") };
+        r.push(button("标注字体（字体名称）", "选择…", || {
+            let prefill = setting("anot_fonte", "");
+            crate::ask_text(
+                "标注字体",
+                "输入 Windows 已安装的字体名称（例如 Microsoft YaHei UI、Segoe UI、SimHei）；留空跟随 Nova 默认字体。",
+                "保存",
+                false,
+                Rc::new(move |t: String| {
+                    set_setting("anot_fonte", t.trim());
+                    rebuild();
+                }),
+                &prefill,
+            );
+        }, &det));
+    }
+    r.push(anot_cor_row("标注主色（描边/箭头/高亮）", "anot_cor", "#0A84FF"));
+    r.push(anot_cor_row("标注辅色（霓虹/发光）", "anot_cor2", "#64D2FF"));
+    r.push(anot_cor_row("文字标签背景色", "anot_fundo", "#1C1C1E"));
+    r.push(anot_cor_row("文字颜色", "anot_texto_cor", "#FFFFFF"));
+    r.push(slider(
+        "标注整体大小（%）",
+        40.0,
+        240.0,
+        || num("anot_escala", "100"),
+        |v| set_setting("anot_escala", &format!("{v:.0}")),
+        "40%",
+        "240%",
+    ));
+    r.push(slider(
+        "字体大小（pt）",
+        9.0,
+        96.0,
+        || num("anot_fonte_tamanho", "18"),
+        |v| set_setting("anot_fonte_tamanho", &format!("{v:.0}")),
+        "9",
+        "96",
+    ));
+    r.push(slider(
+        "线条粗细",
+        1.0,
+        14.0,
+        || num("anot_espessura", "3.5"),
+        |v| set_setting("anot_espessura", &format!("{v:.1}")),
+        "细",
+        "粗",
+    ));
+    r.push(slider(
+        "圆角大小",
+        0.0,
+        48.0,
+        || num("anot_raio", "14"),
+        |v| set_setting("anot_raio", &format!("{v:.0}")),
+        "直角",
+        "很圆",
+    ));
+    r.push(slider(
+        "形状填充不透明度（%）",
+        0.0,
+        100.0,
+        || num("anot_preenchimento", "22"),
+        |v| set_setting("anot_preenchimento", &format!("{v:.0}")),
+        "透明",
+        "实心",
+    ));
+    r.push(slider(
+        "整体不透明度（%）",
+        20.0,
+        100.0,
+        || num("anot_opacidade", "100"),
+        |v| set_setting("anot_opacidade", &format!("{v:.0}")),
+        "淡",
+        "实",
+    ));
+    r.push(slider(
+        "文字标签背景不透明度（%）",
+        0.0,
+        100.0,
+        || num("anot_fundo_opacidade", "88"),
+        |v| set_setting("anot_fundo_opacidade", &format!("{v:.0}")),
+        "透明",
+        "不透明",
+    ));
+    r.push(slider(
+        "显示时长（秒，0 = 一直显示到清除）",
+        0.0,
+        120.0,
+        || num("anot_duracao", "25"),
+        |v| set_setting("anot_duracao", &format!("{v:.0}")),
+        "0",
+        "120",
+    ));
+    r.push(slider(
+        "目标框留边（像素）",
+        0.0,
+        60.0,
+        || num("anot_margem", "10"),
+        |v| set_setting("anot_margem", &format!("{v:.0}")),
+        "紧贴",
+        "宽松",
+    ));
+    r.push(toggle("文字标签阴影", is1("anot_sombra", "1"), flag_set("anot_sombra"), "给标签和气泡增加柔和阴影，更接近 Nova 的层次感。"));
+    r.push(anot_cor_row("操作指针光环颜色", "anot_ponteiro_cor", "#64D2FF"));
+    r.push(slider(
+        "操作指针光环大小",
+        8.0,
+        40.0,
+        || num("anot_ponteiro_tamanho", "18"),
+        |v| set_setting("anot_ponteiro_tamanho", &format!("{v:.0}")),
+        "小",
+        "大",
+    ));
+    r.push(slider(
+        "操作指针光环显示时长（秒）",
+        0.5,
+        10.0,
+        || num("anot_ponteiro_duracao", "2.5"),
+        |v| set_setting("anot_ponteiro_duracao", &format!("{v:.1}")),
+        "0.5",
+        "10",
+    ));
+    r.push(button("恢复标注默认样式", "恢复默认", || {
+        for k in [
+            "anot_tema", "anot_estilo_forma", "anot_posicao", "anot_cor", "anot_cor2", "anot_fundo", "anot_texto_cor",
+            "anot_escala", "anot_fonte_tamanho", "anot_espessura", "anot_raio", "anot_preenchimento", "anot_opacidade",
+            "anot_fundo_opacidade", "anot_duracao", "anot_margem", "anot_sombra", "anot_ponteiro_cor", "anot_ponteiro_tamanho",
+            "anot_ponteiro_duracao", "anot_fonte",
+        ] {
+            set_setting(k, "");
+        }
+        rebuild();
+    }, "恢复为 Nova 蓝色玻璃胶囊、18pt 字体、3.5 线宽、14 圆角、显示 25 秒。"));
+    r.push(note("以上是默认样式，修改后立即生效。也可以在对话里临时调整（例如“把字标大一点、换成紫色、放到右上角、显示 8 秒、加个背景”）；Jarvis/Siri 会在本次 mark 调用里传入临时参数，只对本次标注生效，不会改动这里保存的默认值。支持主题、颜色、背景、字体大小、整体缩放、线宽、圆角、填充/背景/整体透明度、显示时长、阴影、默认位置，以及文字/圈选/方框/下划线/箭头/指示线/徽章等类型。"));
+    r
+}
+
 /// a página própria "Siri 与 Jarvis": cérebro/modelo/realtime (comuns) + Jarvis (voz, ASR, wake, agente) + Siri
 pub fn siri_jarvis() -> Page {
     let mut p = Page::default();
@@ -1650,6 +1860,7 @@ pub fn siri_jarvis() -> Page {
         note("书稿总结、生成 PDF / HTML、编写项目等耗时长的请求会自动转入后台队列：Jarvis / Siri 先立即回复“已转到后台”，你可以继续聊天或做别的事；完成后通知你。也可以直接说“帮我……完成后通知我”。"),
     ];
     p.groups.push(g(tarefas, "后台任务（分身任务）", "长任务在后台由 DSH（DeepSeek Harness）、Trae CN 或内置代理执行，产出文件保存在任务文件夹中（位置可修改）。"));
+    p.groups.push(g(anotacoes_rows(), "标注（屏幕圈画 / 文字提示）", "自定义 Jarvis 与 Siri 在屏幕上画圈、方框、箭头、下划线和文字标签的外观；对话中可临时覆盖，只对本次标注生效。"));
     // Siri 专属
     let siri_rows = vec![
         toggle("Siri 与聚焦的声音", is1("siri_sons", "0"), flag_set("siri_sons"), "打开或使用 Siri、聚焦搜索时播放提示音（存在 sons\\siri\\*.wav 时使用）。"),

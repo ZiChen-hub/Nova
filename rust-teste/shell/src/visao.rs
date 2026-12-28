@@ -1378,23 +1378,417 @@ fn png_wic(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     }
 }
 
-/// 工具 screenshot/browser 截图：把当前屏幕（或区域/窗口）真实保存为用户图片文件（PNG）
+/// 截图保存目录（Pictures\Nova截图；没有 Pictures 时放桌面）
+fn pasta_capturas() -> std::path::PathBuf {
+    let base = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let pictures = base.join("Pictures");
+    let dir = if pictures.exists() { pictures.join("Nova截图") } else { base.join("Desktop") };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// 最近保存的截图文件（按文件名中的时间戳倒序）
+fn capturas_recentes() -> Vec<std::path::PathBuf> {
+    let dir = pasta_capturas();
+    let mut v: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x.to_lowercase().as_str(), "png" | "jpg" | "jpeg")))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    v
+}
+
+/// 兼容旧版截图：如果新目录没有，也看桌面上的“截图-*”
+fn ultima_captura() -> Option<std::path::PathBuf> {
+    if let Some(p) = capturas_recentes().into_iter().next() {
+        return Some(p);
+    }
+    let base = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from)?;
+    let mut v: Vec<std::path::PathBuf> = std::fs::read_dir(base.join("Desktop"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name().and_then(|x| x.to_str()).is_some_and(|x| x.starts_with("截图-"))
+                        && p.extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x.to_lowercase().as_str(), "png" | "jpg" | "jpeg"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    v.into_iter().next()
+}
+
+/// 在界面线程同步执行（等待最多 1.8 秒），用于截图前收起/恢复自己的窗口
+fn na_ui_sync<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::shell::na_interface(Box::new(move || {
+        let r = f();
+        let _ = tx.send(r);
+    }));
+    rx.recv_timeout(Duration::from_millis(1800)).ok()
+}
+
+/// 截图时临时收起自己的界面：Siri 面板隐藏、Jarvis 面板收回灵动岛、标注浮层隐藏。Drop 时保证恢复。
+struct PausaUi {
+    siri_visivel: bool,
+    ativa: bool,
+}
+impl PausaUi {
+    fn inicia() -> Self {
+        let siri_visivel = na_ui_sync(|| crate::siri::screenshot_esconde()).unwrap_or(false);
+        let _ = na_ui_sync(|| {
+            crate::ilha::screenshot_recolhe();
+            crate::anotacao::esconder_para_screenshot();
+        });
+        // 等窗口真正隐藏/灵动岛动画收起，避免 BitBlt 还拍到自己的窗口
+        std::thread::sleep(Duration::from_millis(560));
+        PausaUi { siri_visivel, ativa: true }
+    }
+    fn solta(&mut self) {
+        if !self.ativa {
+            return;
+        }
+        self.ativa = false;
+        let siri = self.siri_visivel;
+        let _ = na_ui_sync(move || {
+            crate::anotacao::restaurar_apos_screenshot();
+            crate::ilha::screenshot_restaura();
+            crate::siri::screenshot_restaura(siri);
+        });
+    }
+}
+impl Drop for PausaUi {
+    fn drop(&mut self) {
+        self.solta();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ModoCaptura {
+    Tela,
+    Regiao,
+    Janela,
+    Alvo,
+    Paragrafo,
+    Secao,
+}
+
+/// 把屏幕 OCR 行按锚点文字扩成一段/一个区域（网页段落、卡片、列表块）。返回屏幕像素框与命中的行文本。
+fn regiao_texto_ocr(query: &str, expandir: ModoCaptura, padding: i32) -> Result<((i32, i32, i32, i32), String), String> {
+    let alvo = normal(query);
+    if alvo.is_empty() {
+        return Err("target text is empty".into());
+    }
+    garante_com();
+    let bruta = captura_bruta(None).map_err(|e| format!("could not capture the screen for OCR: {e}"))?;
+    let linhas = ocr_bgra(&bruta.px, bruta.w, bruta.h, bruta.x, bruta.y);
+    if linhas.is_empty() {
+        return Err("no readable text was found on screen; call see or pass explicit region=[x,y,w,h]".into());
+    }
+    // 找最合适的锚点行：完全包含 > 最长公共子串（容忍 OCR 把字拆开/小误差）
+    let mut melhor: Option<(usize, i32, String)> = None;
+    for (i, l) in linhas.iter().enumerate() {
+        let nl = normal(&l.texto);
+        if nl.is_empty() {
+            continue;
+        }
+        let mut score = 0i32;
+        if nl == alvo {
+            score = 100_000 + nl.chars().count() as i32;
+        } else if nl.contains(&alvo) || alvo.contains(&nl) {
+            score = 50_000 + nl.chars().count() as i32;
+        } else {
+            // 最长公共连续片段
+            let qc: Vec<char> = alvo.chars().collect();
+            let lc: Vec<char> = nl.chars().collect();
+            let maxk = qc.len().min(12);
+            let mut best = 0;
+            'outer: for k in (2..=maxk).rev() {
+                if k > lc.len() {
+                    continue;
+                }
+                for i0 in 0..=qc.len() - k {
+                    let pat: String = qc[i0..i0 + k].iter().collect();
+                    if nl.contains(&pat) {
+                        best = k;
+                        break 'outer;
+                    }
+                }
+            }
+            if best >= 2 {
+                score = best as i32 * 100;
+            }
+        }
+        if score > 0 && melhor.as_ref().is_none_or(|(_, s, _)| score > *s) {
+            melhor = Some((i, score, l.texto.clone()));
+        }
+    }
+    let Some((ancora_i, _, ancora_txt)) = melhor else {
+        let exemplo: Vec<String> = linhas
+            .iter()
+            .take(24)
+            .map(|l| format!("[{},{},{}x{}] {}", l.x, l.y, l.w, l.h, l.texto.chars().take(30).collect::<String>()))
+            .collect();
+        return Err(format!("text '{}' was not found on screen. OCR lines include: {}", query.chars().take(40).collect::<String>(), exemplo.join(" | ")));
+    };
+    let anchor = &linhas[ancora_i];
+    if expandir == ModoCaptura::Alvo {
+        let pad = padding.max(0);
+        return Ok(((anchor.x - pad, anchor.y - pad, anchor.w + pad * 2, anchor.h + pad * 2), ancora_txt));
+    }
+    let gap_max = if expandir == ModoCaptura::Paragrafo {
+        ((anchor.h as f32) * 1.15).max(14.0)
+    } else {
+        ((anchor.h as f32) * 2.6).max(34.0)
+    };
+    let max_linhas = if expandir == ModoCaptura::Paragrafo { 12 } else { 32 };
+    let mut ini = ancora_i;
+    let mut fim = ancora_i;
+    let overlap_ok = |a: &OcrLinha, b: &OcrLinha| -> bool {
+        let (al, ar) = (a.x as f32, (a.x + a.w) as f32);
+        let (bl, br) = (b.x as f32, (b.x + b.w) as f32);
+        let ov = ar.min(br) - al.max(bl);
+        let menor = a.w.min(b.w) as f32;
+        if menor <= 0.0 {
+            return false;
+        }
+        if expandir == ModoCaptura::Secao {
+            ov > -30.0 && (al - bl).abs() < 120.0
+        } else {
+            ov >= menor * 0.45
+        }
+    };
+    // 向上扩
+    let mut cur = anchor;
+    let mut subidas = 0usize;
+    while ini > 0 && subidas < max_linhas && ancora_i - ini < max_linhas {
+        let prev = &linhas[ini - 1];
+        let gap = (cur.y - (prev.y + prev.h)) as f32;
+        if gap > gap_max || gap < -((cur.h as f32) * 0.8) {
+            break;
+        }
+        if !overlap_ok(cur, prev) {
+            break;
+        }
+        ini -= 1;
+        subidas += 1;
+        cur = prev;
+    }
+    // 向下扩
+    cur = anchor;
+    let mut descidas = 0usize;
+    while fim + 1 < linhas.len() && descidas < max_linhas && fim - ancora_i < max_linhas {
+        let next = &linhas[fim + 1];
+        let gap = (next.y - (cur.y + cur.h)) as f32;
+        if gap > gap_max || gap < -((next.h as f32) * 0.8) {
+            break;
+        }
+        if !overlap_ok(cur, next) {
+            break;
+        }
+        fim += 1;
+        descidas += 1;
+        cur = next;
+    }
+    let sel = &linhas[ini..=fim];
+    let x0 = sel.iter().map(|l| l.x).min().unwrap_or(anchor.x);
+    let y0 = sel.iter().map(|l| l.y).min().unwrap_or(anchor.y);
+    let x1 = sel.iter().map(|l| l.x + l.w).max().unwrap_or(anchor.x + anchor.w);
+    let y1 = sel.iter().map(|l| l.y + l.h).max().unwrap_or(anchor.y + anchor.h);
+    let pad = padding.max(0);
+    let r = recorta((x0 - pad, y0 - pad, (x1 - x0) + pad * 2, (y1 - y0) + pad * 2));
+    if r.2 < 8 || r.3 < 8 {
+        return Err("resolved text region is too small; pass region=[x,y,w,h]".into());
+    }
+    Ok((r, ancora_txt))
+}
+
+fn abrir_captura(caminho: &std::path::Path) -> bool {
+    if !caminho.exists() {
+        return false;
+    }
+    let _ = crate::shell::abrir(Some("open"), &caminho.to_string_lossy(), "", "", comum::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    true
+}
+
+/// 工具 screenshot/browser 截图：支持整屏、窗口、任意区域、目标文字/网页段落/区域；自动收起自己的面板；
+/// 也支持 action=latest/list/open 查看之前保存的截图（不重新截图）。
 pub(crate) fn ferramenta_screenshot(args: &str) -> String {
     tocar_atividade();
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
-    let regiao = match v.get("region").and_then(|r| r.as_array()).filter(|a| a.len() == 4) {
-        Some(a) => Some((a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32, a[2].as_i64().unwrap_or(0) as i32, a[3].as_i64().unwrap_or(0) as i32)),
-        None => v
-            .get("window")
-            .and_then(|x| x.as_str())
-            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("foreground"))
-            .and_then(|t| rect_da_janela(Some(t)))
-            .or_else(|| v.get("window").and_then(|x| x.as_str()).filter(|t| t.eq_ignore_ascii_case("foreground")).and_then(|_| rect_da_janela(None))),
+    let acao = texto_arg(args, "action");
+    let acao = if acao.is_empty() { texto_arg(args, "acao") } else { acao };
+    let acao = acao.to_lowercase();
+    let abrir_depois = v.get("open").and_then(|x| x.as_bool()).unwrap_or(false)
+        || v.get("abrir").and_then(|x| x.as_bool()).unwrap_or(false);
+    let abrir_anterior = v.get("open_previous").and_then(|x| x.as_bool()).unwrap_or(false)
+        || matches!(acao.as_str(), "latest" | "last" | "recent" | "ultima" | "última" | "open" | "open_latest" | "abrir_ultima");
+    if abrir_anterior || matches!(acao.as_str(), "list" | "listar" | "history" | "historico") {
+        if matches!(acao.as_str(), "list" | "listar" | "history" | "historico") && !v.get("open").and_then(|x| x.as_bool()).unwrap_or(false) {
+            let lista = capturas_recentes();
+            if lista.is_empty() {
+                return "no saved screenshots yet. To take a new screenshot call screenshot with action='take' only if the user asks to capture now.".into();
+            }
+            let mut s = format!("saved screenshots ({}):\n", lista.len());
+            for p in lista.iter().take(12) {
+                let sz = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                s += &format!("- {} ({} bytes)\n", p.to_string_lossy(), sz);
+            }
+            return s;
+        }
+        let Some(p) = ultima_captura() else {
+            return "ERROR: no previous screenshot found in Pictures\\Nova截图. If the user wants to capture now, call screenshot action='take'.".into();
+        };
+        let quer_abrir = abrir_depois || abrir_anterior || matches!(acao.as_str(), "open" | "open_latest");
+        let aberto = quer_abrir && abrir_captura(&p);
+        let sz = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        registra_acao(&format!("drive_screenshot latest {} open={}", p.to_string_lossy(), aberto));
+        return format!(
+            "latest saved screenshot: {}\nsize={} bytes\nopened_in_viewer={}\nThis is an EXISTING screenshot; do NOT take a new screenshot. {}",
+            p.to_string_lossy(),
+            sz,
+            aberto,
+            if aberto { "Tell the user it is open now." } else { "Tell the user the path and that you can open it." }
+        );
+    }
+
+    let regiao_arr = v.get("region").or_else(|| v.get("rect")).and_then(|r| r.as_array()).filter(|a| a.len() == 4);
+    let regiao_explicita = regiao_arr.map(|a| {
+        (
+            a[0].as_i64().unwrap_or(0) as i32,
+            a[1].as_i64().unwrap_or(0) as i32,
+            a[2].as_i64().unwrap_or(0) as i32,
+            a[3].as_i64().unwrap_or(0) as i32,
+        )
+    }).or_else(|| {
+        let x = v.get("x").and_then(|x| x.as_i64());
+        let y = v.get("y").and_then(|x| x.as_i64());
+        let w = v.get("w").or_else(|| v.get("width")).and_then(|x| x.as_i64());
+        let h = v.get("h").or_else(|| v.get("height")).and_then(|x| x.as_i64());
+        match (x, y, w, h) {
+            (Some(x), Some(y), Some(w), Some(h)) => Some((x as i32, y as i32, w as i32, h as i32)),
+            _ => None,
+        }
+    });
+    let janela_arg = {
+        let w = texto_arg(args, "window");
+        if w.is_empty() { texto_arg(args, "janela") } else { w }
+    };
+    let alvo = {
+        let mut t = texto_arg(args, "target");
+        for k in ["query", "text", "texto", "element", "elemento", "description", "descricao"] {
+            if t.is_empty() {
+                t = texto_arg(args, k);
+            }
+        }
+        t
+    };
+    let secao_arg = texto_arg(args, "section");
+    let parag_arg = texto_arg(args, "paragraph");
+    let modo_txt = {
+        let m = texto_arg(args, "mode");
+        if m.is_empty() { texto_arg(args, "type") } else { m }
+    }
+    .to_lowercase();
+    let padding = v.get("padding").and_then(|x| x.as_i64()).map(|x| x.clamp(0, 200) as i32).unwrap_or(10);
+
+    let modo = if regiao_explicita.is_some() {
+        ModoCaptura::Regiao
+    } else if !parag_arg.is_empty() || ["paragraph", "paragrafo", "段", "段落", "line_block"].iter().any(|k| modo_txt.contains(k)) {
+        ModoCaptura::Paragrafo
+    } else if !secao_arg.is_empty() || ["section", "area", "block", "卡片", "区域", "块"].iter().any(|k| modo_txt.contains(k)) {
+        ModoCaptura::Secao
+    } else if !janela_arg.is_empty() || ["window", "janela", "窗口"].iter().any(|k| modo_txt.contains(k)) {
+        ModoCaptura::Janela
+    } else if !alvo.is_empty() || ["target", "element", "alvo", "元素"].iter().any(|k| modo_txt.contains(k)) {
+        ModoCaptura::Alvo
+    } else if ["region", "rect", "regiao", "区域", "area"].iter().any(|k| modo_txt == *k) {
+        ModoCaptura::Regiao
+    } else {
+        ModoCaptura::Tela
+    };
+    let query = if !parag_arg.is_empty() {
+        parag_arg
+    } else if !secao_arg.is_empty() {
+        secao_arg
+    } else {
+        alvo.clone()
+    };
+    if modo == ModoCaptura::Regiao && regiao_explicita.is_none() {
+        return "ERROR: region screenshot needs region=[x,y,w,h] (screen pixels) from see/zoom/find".into();
+    }
+    if matches!(modo, ModoCaptura::Alvo | ModoCaptura::Paragrafo | ModoCaptura::Secao) && query.trim().is_empty() {
+        return "ERROR: target screenshot needs target='visible text' (or paragraph/section with anchor text), or pass region=[x,y,w,h]".into();
+    }
+
+    // 先收起自己的界面，再解析窗口/文字/截屏（这样不会把自己的面板拍进去，也不会把面板文字当目标）
+    let mut pausa = PausaUi::inicia();
+    let resolvido: Result<(Option<(i32, i32, i32, i32)>, String), String> = (|| {
+        match modo {
+            ModoCaptura::Tela => Ok((None, "full screen".into())),
+            ModoCaptura::Regiao => {
+                let r = recorta(regiao_explicita.unwrap_or((0, 0, 0, 0)));
+                if r.2 < 2 || r.3 < 2 {
+                    Err("empty region".into())
+                } else {
+                    Ok((Some(r), format!("region {},{} {}x{}", r.0, r.1, r.2, r.3)))
+                }
+            }
+            ModoCaptura::Janela => {
+                let titulo = if janela_arg.is_empty() { "foreground".to_string() } else { janela_arg.clone() };
+                let alvo_janela = if ["foreground", "current", "active", "ativo", "primeiro_plano", "当前"].iter().any(|k| titulo.eq_ignore_ascii_case(k)) {
+                    None
+                } else {
+                    Some(titulo.as_str())
+                };
+                let Some(r) = rect_da_janela(alvo_janela) else {
+                    return Err(format!("window '{}' was not found or is minimized; use windows tool or pass region", if titulo.is_empty() { "foreground" } else { &titulo }));
+                };
+                let r = recorta((r.0 - padding, r.1 - padding, r.2 + padding * 2, r.3 + padding * 2));
+                Ok((Some(r), format!("window '{}' {},{} {}x{}", titulo, r.0, r.1, r.2, r.3)))
+            }
+            ModoCaptura::Alvo => {
+                // 先尝试 Nova Drive 的精确候选（UIA/OCR 词级）；失败再用 OCR 行框
+                if let Some((bx, by, bw, bh, src)) = crate::drive::caixa_por_texto(&query) {
+                    let r = recorta((bx - padding, by - padding, bw + padding * 2, bh + padding * 2));
+                    if r.2 >= 2 && r.3 >= 2 {
+                        Ok((Some(r), format!("target '{}' via {} {},{} {}x{}", query.chars().take(30).collect::<String>(), src, r.0, r.1, r.2, r.3)))
+                    } else {
+                        Err(format!("target '{}' resolved to an empty box", query))
+                    }
+                } else {
+                    regiao_texto_ocr(&query, ModoCaptura::Alvo, padding)
+                        .map(|(r, hit)| (Some(r), format!("target '{}' (OCR hit '{}') {},{} {}x{}", query.chars().take(30).collect::<String>(), hit.chars().take(40).collect::<String>(), r.0, r.1, r.2, r.3)))
+                }
+            }
+            ModoCaptura::Paragrafo => regiao_texto_ocr(&query, ModoCaptura::Paragrafo, padding)
+                .map(|(r, hit)| (Some(r), format!("paragraph '{}' (anchor '{}') {},{} {}x{}", query.chars().take(30).collect::<String>(), hit.chars().take(40).collect::<String>(), r.0, r.1, r.2, r.3))),
+            ModoCaptura::Secao => regiao_texto_ocr(&query, ModoCaptura::Secao, padding)
+                .map(|(r, hit)| (Some(r), format!("section '{}' (anchor '{}') {},{} {}x{}", query.chars().take(30).collect::<String>(), hit.chars().take(40).collect::<String>(), r.0, r.1, r.2, r.3))),
+        }
+    })();
+    let (regiao, modo_desc) = match resolvido {
+        Ok(x) => x,
+        Err(e) => {
+            pausa.solta();
+            return format!("ERROR: {e}");
+        }
     };
     let bruta = match captura_bruta(regiao) {
         Ok(b) => b,
-        Err(e) => return format!("ERROR: could not capture the screen: {e}"),
+        Err(e) => {
+            pausa.solta();
+            return format!("ERROR: could not capture the screen: {e}");
+        }
     };
+    // 截图已经完成：立即恢复自己的界面，再编码保存
+    pausa.solta();
     // 优先 PNG；编码失败退回 JPEG
     let (bytes, ext) = match {
         let bgr = para_bgr24(&bruta.px, bruta.w, bruta.h);
@@ -1412,10 +1806,7 @@ pub(crate) fn ferramenta_screenshot(args: &str) -> String {
     };
     use comum::windows::Win32::System::SystemInformation::GetLocalTime;
     let t = unsafe { GetLocalTime() };
-    let base = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let pictures = base.join("Pictures");
-    let dir = if pictures.exists() { pictures.join("Nova截图") } else { base.join("Desktop") };
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = pasta_capturas();
     let nome = format!("截图-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}.{ext}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     let caminho = dir.join(nome);
     if let Err(e) = std::fs::write(&caminho, &bytes) {
@@ -1423,9 +1814,10 @@ pub(crate) fn ferramenta_screenshot(args: &str) -> String {
     }
     marca_olhar();
     let (fg, _, _, _) = frente();
-    registra_acao(&format!("drive_screenshot saved {} ({}x{}) fg=\"{}\"", caminho.to_string_lossy(), bruta.w, bruta.h, fg));
+    let aberto = abrir_depois && abrir_captura(&caminho);
+    registra_acao(&format!("drive_screenshot saved {} ({}x{}) mode={} fg=\"{}\"", caminho.to_string_lossy(), bruta.w, bruta.h, modo_desc, fg));
     format!(
-        "screenshot saved: {}\nimage={}x{} region={},{},{}x{} foreground=\"{}\"\nTell the user the file path; do not claim you cannot take screenshots.",
+        "screenshot saved: {}\nimage={}x{} region={},{},{}x{} mode={}\nforeground=\"{}\"\n{}\nTell the user the file path (it excludes the Siri/Jarvis windows); do not claim you cannot take screenshots.",
         caminho.to_string_lossy(),
         bruta.w,
         bruta.h,
@@ -1433,7 +1825,9 @@ pub(crate) fn ferramenta_screenshot(args: &str) -> String {
         bruta.y,
         bruta.w,
         bruta.h,
-        fg
+        modo_desc,
+        fg,
+        if aberto { "opened_in_viewer=true" } else { "opened_in_viewer=false" }
     )
 }
 

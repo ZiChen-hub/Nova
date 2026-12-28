@@ -43,6 +43,11 @@ pub trait Brain: Send + Sync {
     fn texto(&self, t: &str);
     /// transcrição do que a pessoa falou (legenda de entrada), separada do texto do modelo
     fn transcricao(&self, _t: &str) {}
+    /// 实时输入转写的“完整快照”（豆包实时模型的 delta 是累计整句且可能修订）：界面应替换当前这句而不是继续拼接，
+    /// 彻底避免“在吗在吗”这样的重复字幕/输入。默认实现按增量追加，非豆包服务不受影响。
+    fn transcricao_snapshot(&self, t: &str) {
+        self.transcricao(t);
+    }
     /// executa uma ferramenta e devolve o resultado para o modelo
     fn ferramenta(&self, nome: &str, args: &str) -> String;
     /// 流式工具调用：模型边写 steps 数组，每出现一个完整步骤对象就调用一次（立即排队执行，不阻塞）；

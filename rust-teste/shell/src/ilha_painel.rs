@@ -64,6 +64,9 @@ struct Px {
     vol_barra: RectF,
     vol_v: f32,
     vol_at: f64,
+    /// 中文/日文/韩文输入法组合串（避免 IME 结果被 WM_CHAR 再插入一遍导致“在吗在吗”）
+    comp: crate::composicao::Composicao,
+    ime_at: f64,
 }
 static PX: Global<Option<Px>> = Global::new(None);
 fn px() -> &'static mut Px {

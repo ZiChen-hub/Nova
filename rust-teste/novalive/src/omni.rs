@@ -256,23 +256,18 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, estado: &mut crate::E
             let t = texto_de(&v, &["delta", "transcript", "text"]);
             let delta = tipo.ends_with(".delta");
             if cfg.provedor == Provedor::Doubao {
-                // 豆包的 delta 是“到目前为止的整句”：只把新增后缀交给界面，避免字幕重复拼接
+                // 豆包的 delta 是“到目前为止的整句”（可能修订）：把完整快照交给界面替换当前句子，
+                // 绝不再把修订后的整句当新后缀追加（否则会变成“在吗在吗在吗…”）。
                 let item = texto_de(&v, &["item_id"]);
                 if !item.is_empty() && item != estado.entrada_item {
                     estado.entrada_item = item;
                     estado.entrada_texto.clear();
                 }
-                if delta {
-                    if !t.trim().is_empty() {
-                        let novo = if let Some(resto) = t.strip_prefix(estado.entrada_texto.as_str()) { resto.to_string() } else { t.clone() };
-                        estado.entrada_texto = t;
-                        estado.entrada_delta = true;
-                        if !novo.trim().is_empty() {
-                            brain.transcricao(&novo);
-                        }
-                    }
-                } else if estado.entrada_texto.is_empty() && !t.trim().is_empty() {
-                    brain.transcricao(&t);
+                let tt = t.trim();
+                if !tt.is_empty() && tt != estado.entrada_texto.trim() {
+                    estado.entrada_texto = tt.to_string();
+                    estado.entrada_delta = true;
+                    brain.transcricao_snapshot(tt);
                 }
             } else if delta {
                 if !t.trim().is_empty() {
@@ -481,22 +476,17 @@ pub fn trata_fila(
             let t = texto_de(&v, &["delta", "transcript", "text"]);
             let delta = tipo.ends_with(".delta");
             if cfg.provedor == Provedor::Doubao {
+                // 完整快照（累计整句，可能有修订）：交给界面替换当前句，而不是追加成重复内容
                 let item = texto_de(&v, &["item_id"]);
                 if !item.is_empty() && item != estado.entrada_item {
                     estado.entrada_item = item;
                     estado.entrada_texto.clear();
                 }
-                if delta {
-                    if !t.trim().is_empty() {
-                        let novo = if let Some(resto) = t.strip_prefix(estado.entrada_texto.as_str()) { resto.to_string() } else { t.clone() };
-                        estado.entrada_texto = t;
-                        estado.entrada_delta = true;
-                        if !novo.trim().is_empty() {
-                            brain.transcricao(&novo);
-                        }
-                    }
-                } else if estado.entrada_texto.is_empty() && !t.trim().is_empty() {
-                    brain.transcricao(&t);
+                let tt = t.trim();
+                if !tt.is_empty() && tt != estado.entrada_texto.trim() {
+                    estado.entrada_texto = tt.to_string();
+                    estado.entrada_delta = true;
+                    brain.transcricao_snapshot(tt);
                 }
             } else if delta {
                 if !t.trim().is_empty() {
@@ -752,7 +742,7 @@ mod testes {
         }
         let m = json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","text":"贾维斯"}).to_string();
         trata(&cfg_, &m, &c, &mut est).unwrap();
-        assert_eq!(*c.0.lock().unwrap(), vec!["贾".to_string(), "维斯".to_string()]);
+        assert_eq!(*c.0.lock().unwrap(), vec!["贾".to_string(), "贾维斯".to_string()]);
     }
 
     #[test]
