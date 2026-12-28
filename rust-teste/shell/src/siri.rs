@@ -880,8 +880,9 @@ fn paint() {
     // com o streaming, o que já chegou aparece enquanto pensa; sem nada ainda, os pontinhos
     let rot_busy = if st.live { "实时响应中".to_string() } else { tr("Pensando") };
     let mut a = if st.busy && st.a.is_empty() {
-        if st.live && st.entrada {
-            "正在聆听…".to_string()
+        // 实时会话刚开、还没提问：是在听，不是在“响应中”；只有真正问过之后才显示“实时响应中”
+        if st.live && (st.entrada || st.q.is_empty()) {
+            tr("正在聆听…")
         } else {
             format!("{}{}", rot_busy, ".".repeat((st.pontos % 3 + 1) as usize))
         }
@@ -1653,9 +1654,9 @@ pub fn live_estado(estado: &str, msg: &str) {
         }
         "ao_vivo" => {
             st.live = true;
-            // 还没提问就不要一直显示“实时响应中”：会话开着、麦克风在听，等 live_ouvido 再进入思考状态
+            // 会话开着、麦克风在听：还没有提问时显示“正在聆听…”（见 paint），而不是一直“实时响应中”
             if st.a.is_empty() && st.q.is_empty() {
-                st.busy = false;
+                st.busy = true;
             }
         }
         "erro" => {
