@@ -557,7 +557,7 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     if lista.is_empty() {
         return Ok(());
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.55").parse::<f32>().unwrap_or(0.55).clamp(0.25, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.50").parse::<f32>().unwrap_or(0.50).clamp(0.25, 0.99);
     let Some((nome, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
         return Ok(()); // 太短/没有清晰人声：不误杀简短回答
     };
@@ -612,7 +612,7 @@ pub fn whitelist_gate() -> Option<(Vec<Vec<f32>>, f32)> {
     if lista.is_empty() {
         return None;
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.55").parse::<f32>().unwrap_or(0.55).clamp(0.25, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.50").parse::<f32>().unwrap_or(0.50).clamp(0.25, 0.99);
     Some((lista.into_iter().map(|p| p.vetor).collect(), limiar))
 }
 /// multiplica amostras de 16 bits por k (o volume)

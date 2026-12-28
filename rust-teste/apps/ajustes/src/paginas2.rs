@@ -1386,10 +1386,10 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 ia.push(note("Groq 使用云端 Whisper 转写，在 console.groq.com（API Keys）注册即可免费使用。复制 Key 后点击「粘贴 Key」，会加密保存在本机。若所选识别方式失败（没额度、限流或断网），会自动切到下一个免费方式并提示。"));
             }
             // 本地声纹识别与白名单：只有录入的声音能触发 Jarvis/Siri（房间里的其他人、电视、音乐会被过滤）
-            ia.push(toggle("声纹白名单（本地声纹）", is1("ilha_voz_whitelist", "0"), flag_set_rb("ilha_voz_whitelist"), "开启后只有已录入声纹的声音才会被识别：房间里的其他人说话、电视或音乐声会在本机被过滤掉（实时模式与非实时模式都生效）。声纹只保存在本机 %APPDATA%\\Shell\\vozprint.txt，不上传。未录入声纹或关闭开关时不过滤。"));
-            const LIMIARES: [(&str, &str); 3] = [("0.68", "严格（0.68 · 只认本人，误识最少）"), ("0.55", "标准（0.55 · 推荐，本人稳定通过）"), ("0.45", "宽松（0.45 · 感冒/换麦克风/环境嘈杂时更稳）")];
+            ia.push(toggle("声纹白名单（本地声纹）", is1("ilha_voz_whitelist", "0"), flag_set_rb("ilha_voz_whitelist"), "开启后只有已录入声纹的声音才会被识别：房间里的其他人说话、电视或音乐声会在本机被过滤掉（实时模式与非实时模式都生效；不足 1 秒的短指令如“在吗”不做声纹拦截以免误杀；叫名字唤醒本身也不做声纹拦截）。声纹只保存在本机 %APPDATA%\\Shell\\vozprint.txt，不上传。未录入声纹或关闭开关时不过滤。"));
+            const LIMIARES: [(&str, &str); 3] = [("0.62", "严格（0.62 · 只认本人，误识最少）"), ("0.50", "标准（0.50 · 推荐，本人稳定通过）"), ("0.45", "宽松（0.45 · 感冒/换麦克风/环境嘈杂时更稳）")];
             ia.push(popup("声纹相似度阈值", &LIMIARES.iter().map(|x| x.1).collect::<Vec<_>>(), || {
-                let v = setting("ilha_voz_whitelist_limiar", "0.55");
+                let v = setting("ilha_voz_whitelist_limiar", "0.50");
                 LIMIARES.iter().position(|x| x.0 == v).unwrap_or(1) as i32
             }, |i| set_setting("ilha_voz_whitelist_limiar", LIMIARES[(i.max(0) as usize).min(LIMIARES.len() - 1)].0)));
             let nomes = comum::vozprint::nomes();
@@ -1470,7 +1470,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     rebuild();
                 }, ""));
             }
-            ia.push(note("声纹识别完全在本机运行（3D-Speaker CAM++ 预训练神经网络声纹，ONNX Runtime 推理；找不到模型文件时退回本地 MFCC），不会上传录音。它比旧版 MFCC 精准得多，能明显区分本人与其他人；用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式首次说话约增加 1 秒判定延迟；只有明显不像白名单里的声音才会在实时会话中被替换为静音。若之前录入过旧版声纹，请删除后重新录入一次。开启白名单后，Jarvis 朗读时你说的话会与它自己的声音混在一起，可能无法插话——等它说完再说，或关闭白名单以获得随时打断。录入或删除声纹后，已经开着的实时会话需要重新打开才生效（非实时模式立即生效）。"));
+            ia.push(note("声纹识别完全在本机运行（3D-Speaker CAM++ 预训练神经网络声纹，ONNX Runtime 推理；找不到模型文件时退回本地 MFCC），不会上传录音。它比旧版 MFCC 精准得多，能明显区分本人与其他人；用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式首次说话约增加 1 秒判定延迟；不足 1 秒的短指令直接放行；只有明显不像白名单里的声音才会在实时会话中被替换为静音。若之前录入过旧版声纹，请删除后重新录入一次。实时模式下 Jarvis 播报时麦克风会自动静音（半双工防回声），因此它说话时不会重复回答，也不能插话——等它说完再说。录入或删除声纹后，已经开着的实时会话需要重新打开才生效（非实时模式立即生效）。"));
             ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
             ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
             ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求；后台长任务可委托本机的 DSH（DeepSeek Harness）或 Trae CN 智能体执行。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));
@@ -1483,7 +1483,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 let v = setting("ilha_ia_perm", "completo");
                 PERMS.iter().position(|x| x.0 == v).unwrap_or(0) as i32
             }, |i| set_setting("ilha_ia_perm", PERMS[(i.max(0) as usize).min(PERMS.len() - 1)].0)));
-            ia.push(toggle("叫名字唤醒", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "说出助手名字和请求，可以连在一起说（“Jarvis，现在几点？”、“贾维斯，现在几点？”）或分开说。麦克风会持续开启（橙色指示点亮起）；安装 Whisper 后由它在本地自动识别中英文名字。"));
+            ia.push(toggle("叫名字唤醒", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "说出助手名字和请求，可以连在一起说（“Jarvis，现在几点？”、“贾维斯，现在几点？”）或分开说。麦克风会持续开启（橙色指示点亮起）；识别优先使用已配置的 Qwen3-ASR（对中英文名字和口音更准），未配置时用本机 Whisper。名字支持 Jarvis、贾维斯、贾瑞斯等常见音译。"));
             if setting("ilha", "0") != "1" {
                 // 灵动岛开启时，该选项在灵动岛分组里
                 ia.push(toggle("灵动岛宠物", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "住在灵动岛里的小宠物：静止时眨眼、东张西望；配合语音助手会一起聆听、思考和说话。"));

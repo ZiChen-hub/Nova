@@ -255,7 +255,26 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, estado: &mut crate::E
         "conversation.item.input_audio_transcription.delta" | "conversation.item.input_audio_transcription.completed" => {
             let t = texto_de(&v, &["delta", "transcript", "text"]);
             let delta = tipo.ends_with(".delta");
-            if delta {
+            if cfg.provedor == Provedor::Doubao {
+                // 豆包的 delta 是“到目前为止的整句”：只把新增后缀交给界面，避免字幕重复拼接
+                let item = texto_de(&v, &["item_id"]);
+                if !item.is_empty() && item != estado.entrada_item {
+                    estado.entrada_item = item;
+                    estado.entrada_texto.clear();
+                }
+                if delta {
+                    if !t.trim().is_empty() {
+                        let novo = if let Some(resto) = t.strip_prefix(estado.entrada_texto.as_str()) { resto.to_string() } else { t.clone() };
+                        estado.entrada_texto = t;
+                        estado.entrada_delta = true;
+                        if !novo.trim().is_empty() {
+                            brain.transcricao(&novo);
+                        }
+                    }
+                } else if estado.entrada_texto.is_empty() && !t.trim().is_empty() {
+                    brain.transcricao(&t);
+                }
+            } else if delta {
                 if !t.trim().is_empty() {
                     estado.entrada_delta = true;
                     brain.transcricao(&t);
@@ -335,7 +354,7 @@ mod testes {
     }
 
     fn cfg(p: Provedor, modelo: &str) -> Config {
-        Config { provedor: p, chave: "k".into(), modelo: modelo.into(), fps: 1, sistema: "oi".into(), voz: String::new(), workspace: String::new(), gate_voz: None }
+        Config { provedor: p, chave: "k".into(), modelo: modelo.into(), fps: 1, sistema: "oi".into(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None }
     }
 
     #[test]
@@ -362,8 +381,8 @@ mod testes {
         assert_eq!(v2["session"]["model"], "1.3.0.0");
         assert_eq!(v2["session"]["video"]["frame_format"], "JPEG");
         assert_eq!(v2["session"]["video"]["frame_rate"], "2");
-        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "Doubao-Seed-Realtime-1.0".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None }.url().ends_with("/api/v3/realtime"));
-        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "1.2.6.1".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None }.url().ends_with("/api/v3/duplex/realtime/dialogue"));
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "Doubao-Seed-Realtime-1.0".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None }.url().ends_with("/api/v3/realtime"));
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "1.2.6.1".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None }.url().ends_with("/api/v3/duplex/realtime/dialogue"));
     }
 
     #[test]
@@ -433,6 +452,32 @@ mod testes {
         // um output_item.done de mensagem comum não vira chamada
         let m2 = r#"{"type":"response.output_item.done","item":{"type":"message","role":"assistant"}}"#;
         assert!(trata(&c, m2, &B, &mut p).unwrap().is_empty());
+    }
+
+    /// 豆包的输入转写 delta 是累积整句：只应把新增后缀传给界面
+    #[test]
+    fn doubao_transcricao_cumulativa_vira_sufixo() {
+        use std::sync::Mutex;
+        struct C(Mutex<Vec<String>>);
+        impl Brain for C {
+            fn texto(&self, _t: &str) {}
+            fn transcricao(&self, t: &str) {
+                self.0.lock().unwrap().push(t.to_string());
+            }
+            fn ferramenta(&self, _n: &str, _a: &str) -> String {
+                String::new()
+            }
+        }
+        let c = C(Mutex::new(Vec::new()));
+        let mut est = crate::EstadoTurno::default();
+        let cfg_ = cfg(Provedor::Doubao, "Doubao-Seed-Realtime-1.0");
+        for t in ["贾", "贾维斯", "贾维斯"] {
+            let m = json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"i1","delta":t}).to_string();
+            trata(&cfg_, &m, &c, &mut est).unwrap();
+        }
+        let m = json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","text":"贾维斯"}).to_string();
+        trata(&cfg_, &m, &c, &mut est).unwrap();
+        assert_eq!(*c.0.lock().unwrap(), vec!["贾".to_string(), "维斯".to_string()]);
     }
 
     #[test]

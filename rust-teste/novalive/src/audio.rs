@@ -4,10 +4,10 @@
 //! 可选本地声纹门控（白名单）：先在本地缓存 1.0 s 音频做 MFCC 声纹比对（多模板取最高分），
 //! 白名单里的声音原样放行；明显不是白名单里的声音换成等长静音发出去（让豆包/千问一直有音频输入）。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use comum::vozprint::embedding;
 use comum::windows::Win32::Media::Audio::*;
@@ -63,6 +63,12 @@ impl Porta {
     /// 输入片段与所有模板的最高相似度（192 维神经声纹或 36 维 MFCC，自动按档案类型选择）
     fn pontuar(&self, pcm: &[u8]) -> Option<f32> {
         comum::vozprint::similaridade_max(pcm, &self.refs)
+    }
+    /// 静音/打断/新会话时清掉门控状态，避免旧窗口的音频残留影响下一句
+    fn reset(&mut self) {
+        self.estado = Estado::Idle;
+        self.janela.clear();
+        self.silencio_ms = 0;
     }
     /// 一个 20 ms 片段进来，返回要发给模型的片段（0 个或多个）
     fn alimenta(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
@@ -123,12 +129,15 @@ impl Porta {
                 saida.push(c.to_vec());
             }
         };
-        let score = self.pontuar(&janela);
+        // 短句（“在吗”“打开它”等不足 1 秒）声纹特征太少，神经/旧 MFCC 相似度都会明显偏低：
+        // 直接放行，避免实时模式下用户短指令被声纹门控过滤掉（之前 Jarvis 语音没反应的原因之一）
+        let curto = janela.len() < ALVO;
+        let score = if curto { None } else { self.pontuar(&janela) };
         // 神经声纹（192 维）区分度高，只在阈值下方留很小的容差；旧 MFCC 继续用较大的宽松余量
         let neural = self.refs.first().map(|r| r.len() == 192).unwrap_or(false);
         let margem = if neural { 0.06 } else { MARGEM_GRAY };
         let bloquear_abaixo = (self.limiar - margem).max(0.20);
-        let bloquear = matches!(score, Some(s) if s < bloquear_abaixo);
+        let bloquear = !curto && matches!(score, Some(s) if s < bloquear_abaixo);
         if bloquear {
             let sim = score.unwrap_or(-1.0);
             // 每 5 s 最多记一次（排查「为什么它听不见我」时有用，又不刷爆调试日志）
@@ -154,7 +163,11 @@ impl Porta {
     }
 }
 
-pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<f32>>, f32)>) -> Result<(), String> {
+fn agora_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<f32>>, f32)>, mudo_ate: Option<Arc<AtomicU64>>) -> Result<(), String> {
     let (aviso, espera) = std::sync::mpsc::channel::<Result<(), String>>();
     std::thread::spawn(move || unsafe {
         let fmt = WAVEFORMATEX {
@@ -211,7 +224,17 @@ pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<
                 let n = cabecas[i].dwBytesRecorded as usize;
                 if n > 0 {
                     let pedaco = dados[i][..n.min(TAMANHO)].to_vec();
-                    if let Some(p) = porta.as_mut() {
+                    // 半双工：助手正在播报（或注入本地语音）时，把麦克风采集的片段换成等长静音，
+                    // 避免扬声器回声被服务端当成用户说话（自我打断 + 重复回答）
+                    let mudo = mudo_ate.as_ref().is_some_and(|a| agora_ms() < a.load(Ordering::SeqCst));
+                    if mudo {
+                        if let Some(p) = porta.as_mut() {
+                            p.reset();
+                        }
+                        if tx.send(Fluxo::Audio(vec![0u8; pedaco.len()])).is_err() {
+                            break 'fora;
+                        }
+                    } else if let Some(p) = porta.as_mut() {
                         for saida in p.alimenta(&pedaco) {
                             if tx.send(Fluxo::Audio(saida)).is_err() {
                                 break 'fora;
@@ -316,5 +339,29 @@ mod testes {
         assert_eq!(enviado, ALVO);
         assert_eq!(nao_zero, 0, "a fala de outra pessoa não pode chegar ao modelo");
         assert!(matches!(p.estado, Estado::Bloqueado));
+    }
+
+    /// 短句（不足 1 秒的“在吗”）不做声纹判定，直接放行，避免实时模式下被过滤
+    #[test]
+    fn fala_curta_passa_sem_gate() {
+        let curto = tom(TAMANHO * 20, 220.0); // 12800 amostras = 0,8 s (20 pacotes de 0,4 s? bytes: 20 × 640)
+        let total = TAMANHO * 20;
+        let mut outro = vec![0.0f32; 36];
+        outro[0] = 1.0;
+        let mut p = Porta::nova(vec![outro], 0.99);
+        let mut enviado: Vec<u8> = Vec::new();
+        for i in 0..20 {
+            for c in p.alimenta(&curto[i * TAMANHO..(i + 1) * TAMANHO]).iter() {
+                enviado.extend_from_slice(c);
+            }
+        }
+        // 后面的静音触发判定：短窗口应直接放行（非静音）
+        let calado = vec![0u8; TAMANHO];
+        for c in p.alimenta(&calado).iter() {
+            enviado.extend_from_slice(c);
+        }
+        assert_eq!(enviado.len(), total + TAMANHO);
+        assert_eq!(&enviado[..total], &curto[..total]);
+        assert!(matches!(p.estado, Estado::Autorizado));
     }
 }

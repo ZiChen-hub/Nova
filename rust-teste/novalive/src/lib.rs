@@ -12,7 +12,7 @@ pub mod gemini;
 pub mod omni;
 pub mod ws;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -77,6 +77,9 @@ pub struct Config {
     pub workspace: String,
     /// 本地声纹白名单门控：(参考向量列表, 阈值)。None = 不过滤
     pub gate_voz: Option<(Vec<Vec<f32>>, f32)>,
+    /// 半双工麦克风静音截止时间（Unix 毫秒）：助手播报/注入语音期间把麦克风改成等长静音，
+    /// 避免扬声器回声被服务端当成用户新指令（导致自我打断、重复回答）
+    pub mudo_ate: Option<Arc<AtomicU64>>,
 }
 
 impl Config {
@@ -252,7 +255,7 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
     {
         let tx = tx.clone();
         let parar = parar.clone();
-        match audio::iniciar(tx, parar.clone(), cfg.gate_voz.clone()) {
+        match audio::iniciar(tx, parar.clone(), cfg.gate_voz.clone(), cfg.mudo_ate.clone()) {
             Ok(()) => {}
             Err(e) => {
                 let _ = ws.fechar();
@@ -304,6 +307,9 @@ pub(crate) struct EstadoTurno {
     pendentes: usize,
     saida_delta: bool,
     entrada_delta: bool,
+    /// 豆包实时模型的输入转写 delta 是“到目前为止的整句”：记下当前 item 和已收到的整句，只把新增后缀交给界面
+    entrada_item: String,
+    entrada_texto: String,
     /// 已经执行过的工具调用（call_id）：有的服务端会用两种事件名各发一次同一次调用，避免执行两遍
     chamadas: Vec<String>,
 }
@@ -528,7 +534,7 @@ mod testes {
 
     #[test]
     fn sem_chave_nao_abre() {
-        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None };
+        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None };
         struct B;
         impl Brain for B {
             fn texto(&self, _t: &str) {}

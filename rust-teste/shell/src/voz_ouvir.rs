@@ -450,7 +450,8 @@ pub fn whisper_fecha() {
 }
 
 /// 叫名字时的转写：用户在设置里选了 Qwen3-ASR（或自动且有 Qwen Key）时优选用云端 Qwen，
-/// 它对方言/中英文混合的名字准确得多；失败或未配置时用 Whisper（提示词带上名字，自动语言）。
+/// 它对方言/中英文混合的名字准确得多；失败或未配置时用 Whisper（自动语言，不带提示词，
+/// 避免提示词把噪声“脑补”成名字造成误唤醒）。
 fn transcreve_wake(trecho: &[u8]) -> std::result::Result<String, String> {
     let wav = wav_de(trecho);
     let modo = shell::setting("ilha_ia_ouvir", "auto");
@@ -463,9 +464,7 @@ fn transcreve_wake(trecho: &[u8]) -> std::result::Result<String, String> {
             }
         }
     }
-    let nome = shell::setting("ilha_ia_nome", "Jarvis");
-    let dica = if nome.to_lowercase().contains("jarvis") { format!("{nome}, 贾维斯,") } else { format!("{nome},") };
-    whisper_texto(&wav, &dica)
+    whisper_texto(&wav, "")
 }
 
 // ---- chamar pelo nome com o Whisper (02/12/2026: "ele não está entendendo quando eu chamo ele"). O reconhecimento do
@@ -539,24 +538,46 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
     if base.len() < 3 {
         return None;
     }
-    // o Whisper as vezes escreve o nome em chines (Jarvis -> 贾维斯/加伟斯/佳维丝…): aceita qualquer
-    // combinação fonética [贾加佳嘉家杰查甲][维伟威薇唯微为韦][斯丝思司嘶四寺] no texto
+    // o Whisper/Qwen as vezes escreve o nome em chines (Jarvis -> 贾维斯/贾瑞斯/加伟斯/佳维丝…): aceita qualquer
+    // combinação fonética [贾加佳嘉家杰][维伟威薇唯微为韦瑞睿锐蕊][斯丝思司嘶四寺] perto do começo do texto
     let limpa_resto = |resto: &str| -> String {
         let resto = resto.trim_start_matches(|c: char| c == ',' || c == '，' || c == '.' || c == '。' || c == '，' || c == '：' || c == ':' || c == '、' || c == '!' || c == '！' || c == '?' || c == '？' || c.is_whitespace());
         resto.trim().to_string()
     };
     if base == "jarvis" {
-        const ALIASES: [&str; 24] = ["贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "查维斯", "佳维丝", "加伟斯", "贾威斯", "贾为斯", "杰伟斯", "加韦斯", "贾韦斯", "佳伟斯", "贾维司", "贾尔维斯", "贾尔维丝", "贾而维斯", "加而维斯", "杰尔维斯", "查尔维斯"];
+        // 常见音译（含 Qwen ASR 常给出的“贾瑞斯”等）；去掉“查维斯/查韦斯”这类容易在噪声里误命中的写法
+        const ALIASES: [&str; 36] = [
+            "贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "佳维丝", "加伟斯", "贾威斯", "贾为斯", "杰伟斯", "加韦斯", "贾韦斯", "佳伟斯", "贾维司",
+            "贾尔维斯", "贾尔维丝", "贾而维斯", "加而维斯", "杰尔维斯", "贾瑞斯", "贾瑞丝", "贾瑞思", "加瑞斯", "加瑞思", "佳瑞斯", "佳瑞思", "杰瑞斯", "杰瑞丝", "贾锐斯", "贾睿斯", "加睿斯", "杰尔维丝", "贾伟丝",
+        ];
         for al in ALIASES {
             if let Some(pos) = texto.find(al) {
-                return Some(limpa_resto(&texto[pos + al.len()..]));
+                // 名字通常在一句话开头（可带“嘿/嗯/那个”等几个字）；句中偶然出现不算唤醒，减少误唤醒
+                if texto[..pos].chars().filter(|c| c.is_alphanumeric()).count() <= 6 {
+                    let mut resto = limpa_resto(&texto[pos + al.len()..]);
+                    // 用户连着叫了两声“Jarvis，Jarvis”时，把剩下的重复名字也剥掉，避免把名字本身当成指令
+                    for _ in 0..2 {
+                        let achado = ALIASES
+                            .iter()
+                            .find_map(|a2| resto.find(a2).filter(|p| resto[..*p].chars().filter(|c| c.is_alphanumeric()).count() <= 1).map(|p| (p, a2.len())));
+                        match achado {
+                            Some((p2, len2)) => resto = limpa_resto(&resto[p2 + len2..]),
+                            None => break,
+                        }
+                    }
+                    return Some(resto);
+                }
             }
         }
         let chars: Vec<char> = texto.chars().collect();
-        let p1 = "贾加佳嘉家杰查甲";
-        let p2 = "维伟威薇唯微为韦";
+        let p1 = "贾加佳嘉家杰";
+        let p2 = "维伟威薇唯微为韦瑞睿锐蕊";
         let p3 = "斯丝思司嘶四寺";
         for i in 0..chars.len().saturating_sub(2) {
+            // 只认开头附近的名字（允许前面有“嘿”“嗯”“那个”等少量字）
+            if i > 6 {
+                break;
+            }
             if p1.contains(chars[i]) {
                 // 3 字（贾维斯）或中间带“尔/而”的 4 字（贾尔维斯）
                 if p2.contains(chars[i + 1]) && p3.contains(chars[i + 2]) {
@@ -714,9 +735,8 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 if dur < 0.35 || fala_da_ilha {
                     continue;
                 }
-                if !whitelist_confere_wake(&trecho) {
-                    continue;
-                }
+                // 叫名字不再做声纹拦截：名字本身是很强的信号，短促的“Jarvis”声纹相似度天生偏低，
+                // 之前这一步会把本人的唤醒大量误杀（有时能唤醒、有时不能）
                 match transcreve_wake(&trecho) {
                     Ok(t) => {
                         let t = limpa_whisper(&t);

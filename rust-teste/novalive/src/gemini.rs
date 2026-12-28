@@ -175,7 +175,7 @@ mod testes {
     }
 
     fn cfg() -> Config {
-        Config { provedor: crate::Provedor::Gemini, chave: "k".into(), modelo: "gemini-2.0-flash-exp".into(), fps: 1, sistema: "oi".into(), voz: "Puck".into(), workspace: String::new(), gate_voz: None }
+        Config { provedor: crate::Provedor::Gemini, chave: "k".into(), modelo: "gemini-2.0-flash-exp".into(), fps: 1, sistema: "oi".into(), voz: "Puck".into(), workspace: String::new(), gate_voz: None, mudo_ate: None }
     }
 
     #[test]
