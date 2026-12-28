@@ -58,6 +58,28 @@ const HEAD_H: f32 = 28.0;
 const TILE: f32 = 86.0;
 const TILE_GAP: f32 = 10.0;
 const MAX_LIST_H: f32 = 470.0;
+/// space kept between the panel and the edges of the free area (menu bar, Dock)
+const EDGE_GAP: f32 = 12.0;
+/// The tallest list that fits a free area of `free_h` with `head` above the list. Issue #1328: on a small screen the full
+/// height didn't fit between the menu bar and the Dock, and the Apps panel covered the Dock
+fn list_height_that_fits(free_h: f32, head: f32) -> f32 {
+    (free_h - head - 2.0 * EDGE_GAP).clamp(160.0, MAX_LIST_H)
+}
+#[cfg(test)]
+mod list_height_tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_stays_between_the_menu_bar_and_the_dock() {
+        let head = 97.0; // Golden Gate: the field, the line and the gap
+        assert_eq!(list_height_that_fits(900.0, head), MAX_LIST_H);
+        // 1366 x 768 at 125 %: 614 pt high, less the menu bar and the Dock
+        let free = 614.0 - 26.0 - 74.0;
+        let list = list_height_that_fits(free, head);
+        assert!(list < MAX_LIST_H && head + list + 2.0 * EDGE_GAP <= free);
+        assert_eq!(list_height_that_fits(100.0, head), 160.0); // still usable on an absurdly small area
+    }
+}
 const CHIPS_H: f32 = 42.0;
 const GG_BAR_W: f32 = 520.0;
 const LEO_ROW: f32 = 20.0;
@@ -96,6 +118,7 @@ struct BackdropKey {
     fg: [u32; 2],
 }
 
+static QUADRO_ADIADO: AtomicBool = AtomicBool::new(false);
 static COMMIT_PENDENTE: AtomicBool = AtomicBool::new(false);
 static COMMIT_AT: Global<f64> = Global::new(0.0);
 static LAST_GLASS_PAINT: Global<f64> = Global::new(0.0);
@@ -380,6 +403,8 @@ struct S {
     field_h: f32,
     card_h: f32,
     win_h: f32,
+    /// the tallest the list can be on this monitor
+    list_max: f32,
     circ_gap: f32,
     gg_gap: f32,
     h: f32,
@@ -486,6 +511,7 @@ fn s() -> &'static mut S {
         field_h: 60.0,
         card_h: 66.0,
         win_h: 60.0 + 1.0 + MAX_LIST_H,
+        list_max: MAX_LIST_H,
         circ_gap: 12.0,
         gg_gap: 0.0,
         h: 60.0,
@@ -610,11 +636,26 @@ fn metricas() {
         st.field_h = 34.0;
         st.card_h = 20.0;
     }
-    st.win_h = st.field_h + 1.0 + st.gg_gap + MAX_LIST_H;
+    let head = st.field_h + 1.0 + st.gg_gap;
+    st.list_max = if st.foto.is_some() { MAX_LIST_H } else { list_height_that_fits(free_height(), head) };
+    st.win_h = head + st.list_max;
+}
+/// the height, in points, between the menu bar and the Dock on the monitor where the panel opens (the one of the pointer)
+fn free_height() -> f32 {
+    unsafe {
+        let mut c = POINT::default();
+        let _ = GetCursorPos(&mut c);
+        let hm = MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+            return f32::MAX;
+        }
+        (mi.rcWork.bottom - mi.rcWork.top) as f32 / ui::scale_mon(hm)
+    }
 }
 // ---- texto
 /// sem acentos, para "configuracoes" achar "Configurações"
-fn fold(t: &str) -> String {
+pub fn fold(t: &str) -> String {
     smart::fold(t)
 }
 /// 0 = não casa. Começo do nome > começo de uma palavra > CamelCase > acrônimo > múltiplos termos > subcadeia > erro de 1 letra
@@ -661,7 +702,7 @@ fn skip(n: &str, parsing: &str) -> bool {
         return true;
     }
     // desinstalador se reconhece pelo alvo do atalho: pelo nome, "Revo Uninstaller" (o app) sumia da busca
-    (l.contains("uninstall") || l.contains("desinstalar")) && apps::atalho_desinstalador(parsing)
+    apps::atalho_desinstalador(n, parsing)
 }
 // ---- o que o usuário mais usa (spotlight-uso.txt + UserAssist)
 #[derive(Clone, Default)]
@@ -1893,11 +1934,13 @@ fn group_processes(procs: &[Proc], order: &[usize]) -> Vec<KillGroup> {
                 g.path = p.path.clone();
             }
             let cnt = g.pids.len();
-            let first_title = g.detail.split(" · ").next().filter(|t| !t.starts_with("PID ") && !t.contains(" processos") && !t.contains(" processes")).unwrap_or("").to_string();
+            // the word is translated: the count from the previous pass must not be taken for a window title
+            let word = tr_pick("processos", "processes");
+            let first_title = g.detail.split(" · ").next().filter(|t| !t.starts_with("PID ") && !t.contains(" processos") && !t.contains(" processes") && !t.ends_with(&format!(" {word}"))).unwrap_or("").to_string();
             g.detail = if first_title.is_empty() {
-                format!("{cnt} {}", tr_pick("processos", "processes"))
+                format!("{cnt} {word}")
             } else {
-                format!("{first_title} · {cnt} {}", tr_pick("processos", "processes"))
+                format!("{first_title} · {cnt} {word}")
             };
         } else {
             let gi = groups.len();
@@ -2211,7 +2254,7 @@ fn rebuild() {
         take(&files, k, if k == Kind::Image { 14 } else { 4 }, &mut groups);
     }
     if st.mode == 0 {
-        let mut web = vec![res(Kind::Web, &format!("{}{}”", tr("Pesquisar no Google por “"), st.query), &st.query.clone(), "", 0)];
+        let mut web = vec![res(Kind::Web, &format!("{}{}{}", tr("Pesquisar no Google por “"), st.query, tr("”")), &st.query.clone(), "", 0)];
         let fq = fold(&st.query);
         let sf = fold(&st.sugg_for);
         if sf == fq || (!st.sugg_for.is_empty() && fq.starts_with(&sf)) {
@@ -2227,7 +2270,7 @@ fn rebuild() {
             }
         }
         if siri::pronta() {
-            groups.push(("Siri".into(), vec![res(Kind::Ai, &format!("{}{}”", tr("Perguntar à Siri: “"), st.query), &st.query.clone(), "", 0)]));
+            groups.push(("Siri".into(), vec![res(Kind::Ai, &format!("{}{}{}", tr("Perguntar à Siri: “"), st.query, tr("”")), &st.query.clone(), "", 0)]));
         }
         groups.push((tr("Sugestões do Google"), web));
     }
@@ -2359,7 +2402,7 @@ fn panel_h() -> f32 {
         return st.field_h;
     }
     let lt = list_top();
-    lt + (MAX_LIST_H - (lt - st.field_h - 1.0)).min(layout())
+    lt + (st.list_max - (lt - st.field_h - 1.0)).min(layout())
 }
 fn sc() -> f32 {
     if s().foto.is_some() {
@@ -3380,6 +3423,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                 if let Ok(clip) = ui::d2d().CreateRoundedRectangleGeometry(&comum::rr(r, 10.0, 10.0)) {
                     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(clip.cast().unwrap())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
                     dc.PushLayer(&lp, None);
+                    drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask)); // o D2D guarda a própria referência
                     br.SetColor(&p.card);
                     dc.FillRectangle(&r, &br);
                     draw_icon(&rt, &br, &rs, r, &p);
@@ -3512,7 +3556,7 @@ fn place_rect() -> RECT {
         } else {
             // issue #88: a 125 % (1080p) o painel Apps passava da área livre e caía em cima do Dock: sobe o que faltar
             let wk = mi.rcWork;
-            let folga = (12.0 * k).round() as i32;
+            let folga = (EDGE_GAP * k).round() as i32;
             if y + hpx > wk.bottom - folga {
                 y = (wk.top + folga).max(wk.bottom - folga - hpx);
             }
@@ -4362,12 +4406,34 @@ fn apps_menu(h: HWND, l: LPARAM) {
         _ => {}
     }
 }
-fn win_v() {
-    let mut inp = [INPUT::default(); 4];
-    for (i, x) in inp.iter_mut().enumerate() {
-        x.r#type = INPUT_KEYBOARD;
-        x.Anonymous.ki = KEYBDINPUT { wVk: if i == 0 || i == 3 { VK_LWIN } else { VIRTUAL_KEY('V' as u16) }, dwFlags: if i >= 2 { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() };
+/// as teclas do Win+V do Windows, (tecla, solta). O Ctrl que ainda estiver apertado (Ctrl+4 no Spotlight) é solto antes:
+/// com ele, o que chegava era Ctrl+Win+V, o painel de saída de som do Windows (issue #1051)
+fn teclas_win_v(ctrl_esq: bool, ctrl_dir: bool) -> Vec<(VIRTUAL_KEY, bool)> {
+    let v = VIRTUAL_KEY('V' as u16);
+    let mut t = Vec::with_capacity(6);
+    if ctrl_esq {
+        t.push((VK_LCONTROL, true));
     }
+    if ctrl_dir {
+        t.push((VK_RCONTROL, true));
+    }
+    t.extend([(VK_LWIN, false), (v, false), (v, true), (VK_LWIN, true)]);
+    t
+}
+/// a Área de Transferência: o nosso histórico direto; com ele desligado, o Win+V do Windows
+fn win_v() {
+    if crate::copiados::ligado() {
+        crate::copiados::pedir();
+        return;
+    }
+    let apertada = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
+    let inp: Vec<INPUT> = teclas_win_v(apertada(VK_LCONTROL), apertada(VK_RCONTROL))
+        .into_iter()
+        .map(|(vk, solta)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if solta { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+        })
+        .collect();
     unsafe {
         SendInput(&inp, std::mem::size_of::<INPUT>() as i32);
     }
@@ -4474,6 +4540,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         }
         WM_SP_COMMIT => {
             COMMIT_PENDENTE.store(false, Ordering::Release);
+            // o quadro que esperava o vidro sai agora, e não só no próximo tique: na rolagem, esperar o tique seguinte
+            // deixava os quadros com 4, 8 e 12 ms misturados e a lista andava aos trancos
+            if QUADRO_ADIADO.swap(false, Ordering::AcqRel) && st.frame_active {
+                let _ = PostMessageW(h, WM_SP_FRAME, WPARAM(0), LPARAM(0));
+            }
             return LRESULT(0);
         }
         WM_SP_FRAME => {
@@ -4486,6 +4557,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             if st.glass && st.no_vidro && st.open {
                 let now = anim::now();
                 if COMMIT_PENDENTE.load(Ordering::Acquire) && now - *COMMIT_AT.get() < 80.0 {
+                    QUADRO_ADIADO.store(true, Ordering::Release);
                     return LRESULT(0);
                 }
                 if now - *LAST_GLASS_PAINT.get() < mon_period_ms(h) - 1.5 {
@@ -5636,6 +5708,21 @@ mod qol_tests {
         assert!(a == b);
         let c = BackdropKey { h: 340f32.to_bits(), ..a };
         assert!(a != c);
+    }
+}
+
+#[cfg(test)]
+mod testes_win_v {
+    use super::*;
+
+    #[test]
+    fn solta_o_ctrl_apertado_antes_do_win_v() {
+        let v = VIRTUAL_KEY('V' as u16);
+        let base = [(VK_LWIN, false), (v, false), (v, true), (VK_LWIN, true)];
+        assert_eq!(teclas_win_v(false, false), base);
+        let com_ctrl = teclas_win_v(true, true);
+        assert_eq!(com_ctrl[..2], [(VK_LCONTROL, true), (VK_RCONTROL, true)]);
+        assert_eq!(com_ctrl[2..], base);
     }
 }
 

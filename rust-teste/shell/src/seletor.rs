@@ -416,7 +416,7 @@ fn paint_leopard() {
         br.SetColor(&col(1.0, 1.0, 1.0, 0.22));
         dc.DrawRoundedRectangle(&comum::rr(rf(0.5, 0.5, pw - 0.5, ph - 0.5), r - 0.5, r - 0.5), &br, 1.0, None);
         // "Animações líquidas": o quadrado cinza do escolhido anda e estica na mola BLOB do rust-glass (sem o vidro)
-        let liq = comum::liquido::ligado() && !anim::reduce_motion() && st.sel < st.list.len();
+        let liq = comum::liquido::ligado() && shell::setting("alttab_liquido", "0") == "1" && !anim::reduce_motion() && st.sel < st.list.len();
         if liq {
             let (t, _) = sel_liquida(st.sel, m.pitch, m.tile, m.pad_top);
             br.SetColor(&col(1.0, 1.0, 1.0, 0.20));
@@ -536,7 +536,7 @@ fn paint() {
         // "Animações líquidas": o escolhido anda como a bolha da TabBar do rust-glass (pula para a lente na troca, estica
         // na viagem e assenta sem tremer); a lente BLOB vem depois dos ícones, dobrando-os
         // (o movimento em todos os temas; o vidro da lente só no Tahoe/Golden Gate)
-        let liq = comum::liquido::ligado() && !anim::reduce_motion();
+        let liq = comum::liquido::ligado() && shell::setting("alttab_liquido", "0") == "1" && !anim::reduce_motion();
         let bolha = if liq && st.sel < st.list.len() { Some(sel_liquida(st.sel, m.pitch, m.tile, m.pad_top)) } else { None };
         if let Some((r_, _)) = bolha {
             if tahoe {
@@ -627,6 +627,14 @@ fn show_now() {
     }
 }
 static CURSOR_REF: Global<POINT> = Global::new(POINT { x: 0, y: 0 });
+static CURSOR_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const CURSOR_DEADZONE_PX: i32 = 8;
+
+fn cursor_moved_past_deadzone(origin: POINT, now: POINT, deadzone: i32) -> bool {
+    let dx = (now.x - origin.x).abs();
+    let dy = (now.y - origin.y).abs();
+    dx > deadzone || dy > deadzone
+}
 /// a tela onde o seletor abre: a do ponteiro, ou a principal quando travado nos ajustes
 fn selector_monitor() -> HMONITOR {
     unsafe {
@@ -652,6 +660,7 @@ fn show() {
         let mut c = POINT::default();
         let _ = GetCursorPos(&mut c);
         *CURSOR_REF.get() = c; // issue #324: só mexer o mouse muda a seleção
+        CURSOR_ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
         let tela = selector_monitor();
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(tela, &mut mi);
@@ -907,12 +916,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
-            // issue #324: o Windows manda WM_MOUSEMOVE para a janela que aparece debaixo de um cursor parado (jogo que
-            // prende o mouse no centro): sem mexer o mouse, a seleção do teclado não é trocada pelo ícone embaixo dele
+            // issue #324 / #1297: ignore synthetic WM_MOUSEMOVE and tiny jitter until the cursor actually moves past the deadzone.
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let r = CURSOR_REF.get();
-            if p.x == r.x && p.y == r.y {
+            if !CURSOR_ARMED.load(std::sync::atomic::Ordering::Relaxed) {
+                if !cursor_moved_past_deadzone(*r, p, CURSOR_DEADZONE_PX) {
+                    return LRESULT(0);
+                }
+                CURSOR_ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else if p.x == r.x && p.y == r.y {
                 return LRESULT(0);
             }
             *r = p;
@@ -1095,8 +1108,8 @@ pub fn key(vk: u32) {
             }
             st.sel = st.sel.min(st.list.len() - 1);
             fechar_janelas();
-            st.visible = false; // o painel encolhe: mostra de novo, recentrado
-            show();
+            // o painel encolhe e fica no meio. O show() aqui punha o vidro por cima dos ícones, com a janela já na tela
+            reposition();
         }
         x if x == 'H' as u32 => {
             if let Some(a) = selected_id().and_then(|i| apps::find_by_id(&i)) {
@@ -1139,6 +1152,15 @@ mod focus_tests {
         ordem_recente(&mut ws, &rec);
         // c foi a última usada, depois a; b (sem histórico) fica na ordem antiga
         assert_eq!(ws.iter().map(|w| w.title.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+    }
+    #[test]
+    fn cursor_deadzone_ignores_tiny_jitter_until_moved() {
+        let origin = POINT { x: 500, y: 400 };
+        assert!(!cursor_moved_past_deadzone(origin, POINT { x: 500, y: 400 }, CURSOR_DEADZONE_PX));
+        assert!(!cursor_moved_past_deadzone(origin, POINT { x: 504, y: 403 }, CURSOR_DEADZONE_PX));
+        assert!(!cursor_moved_past_deadzone(origin, POINT { x: 508, y: 408 }, CURSOR_DEADZONE_PX));
+        assert!(cursor_moved_past_deadzone(origin, POINT { x: 509, y: 400 }, CURSOR_DEADZONE_PX));
+        assert!(cursor_moved_past_deadzone(origin, POINT { x: 500, y: 391 }, CURSOR_DEADZONE_PX));
     }
 }
 /// modo foto: o seletor no meio da tela com os apps fixos do Dock (o 2º escolhido, como num Alt+Tab)

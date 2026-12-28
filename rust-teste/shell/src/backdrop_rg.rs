@@ -25,7 +25,7 @@ pub mod rg {
     use comum::windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use comum::windows::Win32::UI::WindowsAndMessaging::*;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, Weak};
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
 
     const WM_RG_FRAME: u32 = WM_APP + 140;
     const T_RG: usize = 1;
@@ -179,6 +179,8 @@ pub mod rg {
         preto: AtomicI32,
         /// intervalo mínimo entre quadros pedido à captura, ms
         ritmo: AtomicI32,
+        /// já há um pedido de ritmo cheio na fila da thread do ritmo
+        ritmo_na_fila: AtomicBool,
         /// último quadro que mudou atrás de alguma peça
         toque_at: AtomicU64,
         /// GitHub #9/#140 (o Shell travava e era reiniciado ao trocar de área de trabalho): o FrameArrived roda dentro do
@@ -197,10 +199,26 @@ pub mod rg {
         }
         /// volta ao ritmo cheio já (sem esperar o próximo quadro, que no ritmo de "fora das peças" demora até 250 ms):
         /// a janela vai aparecer atrás do vidro agora (veio para a frente, ou o seletor do Alt+Tab vai abrir em cima)
-        fn ritmo_cheio(&self) {
+        ///
+        /// Issue #1397: the interface thread never makes the capture call itself. SetMinUpdateInterval holds a lock of
+        /// the session while it waits for the capture service, and that COM wait delivers window events on the calling
+        /// thread. A foreground change arriving then (on_win_change) asked for the full rate again, from inside the first
+        /// call, and waited for that same lock forever. ritmo_thread has no windows or event hooks, so nothing re-enters
+        fn ritmo_cheio(self: &Arc<Self>) {
             self.toque_at.store(tick64(), Ordering::Relaxed);
             self.relevant.store(true, Ordering::Relaxed);
-            let ms = if crate::leve::economia() && !SEM_RITMO.load(Ordering::Relaxed) { 33 } else { 0 };
+            if self.ritmo.load(Ordering::Relaxed) == ritmo_cheio_ms() || self.ritmo_na_fila.swap(true, Ordering::AcqRel) {
+                return; // already at the full rate, or already asked for
+            }
+            if !ritmo_thread().is_some_and(|tx| tx.send(Arc::downgrade(self)).is_ok()) {
+                self.ritmo_na_fila.store(false, Ordering::Release);
+            }
+        }
+        /// the capture call of ritmo_cheio, only on ritmo_thread
+        fn aplica_ritmo_cheio(&self) {
+            // cleared before reading the state: a request made from here on is queued again instead of being lost
+            self.ritmo_na_fila.store(false, Ordering::Release);
+            let ms = ritmo_cheio_ms();
             if self.ritmo.load(Ordering::Relaxed) == ms {
                 return;
             }
@@ -234,6 +252,34 @@ pub mod rg {
                 }
             });
         }
+    }
+
+    /// the shortest interval between frames: none, or 33 ms when saving power
+    fn ritmo_cheio_ms() -> i32 {
+        if crate::leve::economia() && !SEM_RITMO.load(Ordering::Relaxed) {
+            33
+        } else {
+            0
+        }
+    }
+    /// the thread that asks the captures for the full rate (see WinCap::ritmo_cheio); it starts with the first request
+    fn ritmo_thread() -> Option<&'static std::sync::mpsc::Sender<Weak<WinCap>>> {
+        static TX: OnceLock<Option<std::sync::mpsc::Sender<Weak<WinCap>>>> = OnceLock::new();
+        TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Weak<WinCap>>();
+            let run = move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                for c in rx {
+                    if let Some(c) = c.upgrade() {
+                        c.aplica_ritmo_cheio();
+                    }
+                }
+            };
+            std::thread::Builder::new().name("vidro-ritmo".into()).spawn(run).ok().map(|_| tx)
+        })
+        .as_ref()
     }
 
     // ---- o estado da thread da interface
@@ -729,6 +775,7 @@ pub mod rg {
                 mesa,
                 preto: AtomicI32::new(-1),
                 ritmo: AtomicI32::new(0),
+                ritmo_na_fila: AtomicBool::new(false),
                 toque_at: AtomicU64::new(tick64()),
                 uso: Arc::new(Mutex::new(())),
             });
@@ -1658,6 +1705,13 @@ pub mod rg {
                 c.ritmo_cheio();
             }
         }
+        // uma janela que está no fundo montado sumiu (escondida para a animação de fechar, fechada): ela não manda
+        // quadro novo, e a montagem só refazia o fundo com um quadro novo de alguém. O último quadro dela ficava no
+        // vidro (o reflexo da janela fechada nos widgets da mesa) até outra coisa mexer. Agora o fundo é refeito já
+        if (ev == EVENT_OBJECT_HIDE || ev == EVENT_OBJECT_DESTROY) && rg().caps.iter().any(|c| c.h == h.0 as isize) {
+            CAP_DIRTY.store(true, Ordering::SeqCst);
+            ALL_DIRTY.store(true, Ordering::SeqCst);
+        }
         post_frame(0);
     }
 
@@ -2393,9 +2447,10 @@ pub mod rg {
     static LIQ_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static LIQ_AVISOU: AtomicBool = AtomicBool::new(false);
     static LIQ_AVISOU_FALHA: AtomicBool = AtomicBool::new(false);
-    unsafe fn draw_camadas(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32) -> bool {
+    /// `win`: o tamanho da janela em px (a sombra do vidro só até onde cabe nela: `Vidro::sombra_que_cabe`)
+    unsafe fn draw_camadas(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32, win: (f32, f32)) -> bool {
         let t0 = std::time::Instant::now();
-        let ok = draw_camadas_cru(dc, p, ox, oy, wx, wy, px);
+        let ok = draw_camadas_cru(dc, p, ox, oy, wx, wy, px, win);
         if ok {
             LIQ_N.fetch_add(1, Ordering::Relaxed);
             LIQ_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -2414,7 +2469,7 @@ pub mod rg {
         }
         ok
     }
-    unsafe fn draw_camadas_cru(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32) -> bool {
+    unsafe fn draw_camadas_cru(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32, win: (f32, f32)) -> bool {
         use comum::liquido_gpu::{desenhar, Fundo};
         let Some(tela) = rg().tex.clone() else { return false };
         let mut old = comum::windows::Foundation::Numerics::Matrix3x2::default();
@@ -2424,6 +2479,8 @@ pub mod rg {
         for (i, c) in p.camadas.iter().enumerate() {
             match c {
                 Camada::Vidro(v, chave) => {
+                    let area = rf(0.0, 0.0, win.0 / px.max(0.01), win.1 / px.max(0.01));
+                    let v = &v.sombra_que_cabe(area);
                     let feito = desenhar(dc, v, Fundo::Textura { tex: &tela, desvio: (wx - ox, wy - oy) }, *chave);
                     if !feito && i == 0 {
                         ok = false;
@@ -2607,7 +2664,7 @@ pub mod rg {
                 // "Animações líquidas": todo vidro do Shell (painéis da barra, alertas, Quick Look, Prateleira...) vira o
                 // vidro do rust-glass; se o shader não der, o de sempre
                 let auto = vidro_automatico(rf(0.0, 0.0, e.w, e.h), e.radius, px);
-                if !(auto.is_some() && draw_camadas(&dc, auto.as_ref().unwrap(), ox, oy, wx, wy, px)) {
+                if !(auto.is_some() && draw_camadas(&dc, auto.as_ref().unwrap(), ox, oy, wx, wy, px, (e.w, e.h))) {
                     draw_piece_and_lentes(&dc, e, ox, oy, wx, wy, px, cromatico);
                 } else if !e.lentes.is_empty() {
                     draw_lentes(&dc, e, ox, oy, wx, wy, px, cromatico);
@@ -2616,7 +2673,7 @@ pub mod rg {
                 let liquido = comum::liquido::ligado();
                 for p0 in &e.pieces {
                     // "Animações líquidas": a peça pelo shader do rust-glass (vidro, trilho e lente); se não der, a de sempre
-                    if liquido && !p0.camadas.is_empty() && draw_camadas(&dc, p0, ox, oy, wx, wy, px) {
+                    if liquido && !p0.camadas.is_empty() && draw_camadas(&dc, p0, ox, oy, wx, wy, px, (e.w, e.h)) {
                         continue;
                     }
                     // a de sempre no lugar do vidro dela (não na janela inteira: a do Dock tem a margem da sombra em volta)
@@ -2631,7 +2688,7 @@ pub mod rg {
                     };
                     if p.camadas.is_empty() && !p.goo {
                         if let Some(a) = vidro_automatico(p.r, p.radius, px) {
-                            if draw_camadas(&dc, &a, ox, oy, wx, wy, px) {
+                            if draw_camadas(&dc, &a, ox, oy, wx, wy, px, (e.w, e.h)) {
                                 continue;
                             }
                         }
@@ -2673,7 +2730,7 @@ pub mod rg {
 
     /// liga o vidro real numa peça (ou volta ao fosco): a superfície do tamanho da janela vira o fundo
     /// o centro da janela está no monitor da montagem? (o vidro real só monta o fundo do monitor principal)
-    fn no_monitor(h: HWND) -> bool {
+    pub(super) fn no_monitor(h: HWND) -> bool {
         let w = win_rect(h);
         let m = rg().mon;
         let (cx, cy) = ((w.left + w.right) / 2, (w.top + w.bottom) / 2);

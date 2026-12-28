@@ -67,6 +67,21 @@ pub fn ler_do_arquivo() -> Estado {
     reler(&mut c);
     c.st
 }
+static VIGIADO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 主题设置在后台线程读取，避免每个 GPU 帧在界面线程 stat ajustes.txt 卡住灵动岛
+pub fn vigiar_fora_da_interface() {
+    if VIGIADO.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let mut c = Cache { st: Estado::default(), ultimo_check: 0, escrita: None };
+    reler(&mut c);
+    definir_externo(c.st);
+    let _ = std::thread::Builder::new().name("tema-ajustes".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        reler(&mut c);
+        definir_externo(c.st);
+    });
+}
 /// Modo foto (--foto --tema=...): o tema fica fixo na memória, sem olhar o ajustes.txt da pessoa
 pub fn forcar(e: Estado) {
     *FORCADO.get() = Some(e);
@@ -77,6 +92,11 @@ pub fn ler(force: bool) -> Estado {
         return e;
     }
     let b = EXTERNO.load(std::sync::atomic::Ordering::SeqCst);
+    if b & 1 != 0 && force && VIGIADO.load(std::sync::atomic::Ordering::SeqCst) {
+        let e = ler_do_arquivo();
+        definir_externo(e);
+        return e;
+    }
     if b & 1 != 0 {
         return Estado { grafite: b & 2 != 0, aqua: b & 4 != 0, liquid: b & 8 != 0, leopard: b & 16 != 0, system1: b & 32 != 0 };
     }

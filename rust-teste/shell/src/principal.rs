@@ -3632,6 +3632,9 @@ pub fn rodar(args: &[String]) -> i32 {
         mesa::run_startup_apps();
         preload_apps();
         sentinela::start(g_msg);
+        if !shell::foto() {
+            comum::semaforo::vigiar_fora_da_interface();
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             mesa::pulse(); // o vigia vê o pulso também com a fila sempre cheia

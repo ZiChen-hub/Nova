@@ -14,8 +14,28 @@ pub mod ws;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+static LOGADOR: OnceLock<Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>> = OnceLock::new();
+
+/// 注册日志回调（Shell 把声纹门控等诊断写进自己的 shell.log）
+pub fn registra_log(f: Arc<dyn Fn(&str) + Send + Sync>) {
+    let m = LOGADOR.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = m.lock() {
+        *g = Some(f);
+    }
+}
+
+pub(crate) fn aviso(msg: &str) {
+    if let Some(a) = LOGADOR.get() {
+        if let Ok(g) = a.lock() {
+            if let Some(f) = g.as_ref() {
+                f(msg);
+            }
+        }
+    }
+}
 
 /// quem recebe o que o modelo diz e executa o que ele pede (o Shell liga no nova-drive)
 pub trait Brain: Send + Sync {

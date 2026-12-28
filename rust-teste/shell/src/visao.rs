@@ -19,12 +19,23 @@ use comum::windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use comum::windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
 
 #[derive(Clone)]
+pub(crate) struct OcrPalavra {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub texto: String,
+}
+
+#[derive(Clone)]
 pub(crate) struct OcrLinha {
     pub x: i32,
     pub y: i32,
     pub w: i32,
     pub h: i32,
     pub texto: String,
+    /// 词级边框：同一行有多个按钮/词时，点击目标词而不是整行中心（小按钮/对话框按钮更容易点准）
+    pub palavras: Vec<OcrPalavra>,
 }
 
 pub(crate) struct Ver {
@@ -225,6 +236,7 @@ fn ocr_bgra(px: &[u8], w: u32, h: u32, ox: i32, oy: i32) -> Vec<OcrLinha> {
             continue;
         }
         let mut cx = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut palavras: Vec<OcrPalavra> = Vec::new();
         if let Ok(ws) = l.Words() {
             for j in 0..ws.Size().unwrap_or(0) {
                 if let Ok(wd) = ws.GetAt(j) {
@@ -233,6 +245,16 @@ fn ocr_bgra(px: &[u8], w: u32, h: u32, ox: i32, oy: i32) -> Vec<OcrLinha> {
                         cx.1 = cx.1.min(r.Y);
                         cx.2 = cx.2.max(r.X + r.Width);
                         cx.3 = cx.3.max(r.Y + r.Height);
+                        let wt = wd.Text().map(|t| t.to_string()).unwrap_or_default().trim().to_string();
+                        if !wt.is_empty() && r.Width > 0.0 && r.Height > 0.0 {
+                            palavras.push(OcrPalavra {
+                                x: ox + r.X.round() as i32,
+                                y: oy + r.Y.round() as i32,
+                                w: r.Width.round() as i32,
+                                h: r.Height.round() as i32,
+                                texto: wt,
+                            });
+                        }
                     }
                 }
             }
@@ -242,7 +264,7 @@ fn ocr_bgra(px: &[u8], w: u32, h: u32, ox: i32, oy: i32) -> Vec<OcrLinha> {
         } else {
             (ox, oy, 0, 0)
         };
-        out.push(OcrLinha { x, y, w: ww, h: hh, texto: texto.trim().to_string() });
+        out.push(OcrLinha { x, y, w: ww, h: hh, texto: texto.trim().to_string(), palavras });
     }
     out
 }
@@ -542,6 +564,76 @@ pub(crate) fn achar_ocr(alvo: &str) -> (Vec<OcrLinha>, String) {
     (achadas, fonte.to_string())
 }
 
+/// 点击前的精确查找：缓存太旧（>500ms）或前景窗口变了就重新抓屏 OCR，并坚持用词级边框
+pub(crate) fn achar_ocr_clique(alvo: &str) -> (Vec<OcrLinha>, String) {
+    let a = normal(alvo);
+    if a.is_empty() {
+        return (Vec::new(), "cache".into());
+    }
+    let (fg, _, _, _) = frente();
+    if let Some(m) = mapa_slot().lock().unwrap().as_ref() {
+        if m.fg == fg && agora_ms().saturating_sub(m.ts) < 500 {
+            let r = casar(m, &a);
+            if !r.is_empty() {
+                return (r, "cache".into());
+            }
+        }
+    }
+    if let Some(m) = mapa_atual(true) {
+        let r = casar(&m, &a);
+        return (r, "tela".into());
+    }
+    (Vec::new(), "cache".into())
+}
+
+/// 一行里匹配文字的精确词级框（多个词组成的目标取并集）；没有词框时退回整行框
+fn caixa_precisa(l: &OcrLinha, a: &str) -> Option<(i32, i32, i32, i32)> {
+    if l.palavras.is_empty() || a.is_empty() {
+        return None;
+    }
+    let mut texto = String::new();
+    let mut mapa: Vec<(usize, usize, &OcrPalavra)> = Vec::new();
+    for w in &l.palavras {
+        let nw = normal(&w.texto);
+        if nw.is_empty() {
+            continue;
+        }
+        let ini = texto.chars().count();
+        texto.push_str(&nw);
+        let fim = texto.chars().count();
+        mapa.push((ini, fim, w));
+    }
+    let alvo: Vec<char> = a.chars().collect();
+    let chars: Vec<char> = texto.chars().collect();
+    if alvo.is_empty() || alvo.len() > chars.len() {
+        return None;
+    }
+    let mut melhor: Option<(i64, (i32, i32, i32, i32))> = None;
+    for i in 0..=(chars.len() - alvo.len()) {
+        if chars[i..i + alvo.len()] != alvo[..] {
+            continue;
+        }
+        let (s, e) = (i, i + alvo.len());
+        let mut bx = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for (ini, fim, w) in &mapa {
+            if *ini < e && *fim > s {
+                bx.0 = bx.0.min(w.x);
+                bx.1 = bx.1.min(w.y);
+                bx.2 = bx.2.max(w.x + w.w);
+                bx.3 = bx.3.max(w.y + w.h);
+            }
+        }
+        if bx.2 > bx.0 && bx.3 > bx.1 {
+            let r = (bx.0, bx.1, bx.2 - bx.0, bx.3 - bx.1);
+            let area = r.2 as i64 * r.3 as i64;
+            if melhor.as_ref().map_or(true, |m| area < m.0) {
+                melhor = Some((area, r));
+            }
+        }
+    }
+    melhor.map(|m| m.1)
+}
+
 fn casar(m: &Mapa, a: &str) -> Vec<OcrLinha> {
     let norm: Vec<String> = m.linhas.iter().map(|l| normal(&l.texto)).collect();
     let mut out: Vec<OcrLinha> = Vec::new();
@@ -551,16 +643,30 @@ fn casar(m: &Mapa, a: &str) -> Vec<OcrLinha> {
             continue;
         }
         if n.contains(a) {
-            out.push(l.clone());
+            // 优先使用目标词的精确框，避免一行多个按钮时点到整行中间/别的按钮
+            if let Some((x, y, w, h)) = caixa_precisa(l, a) {
+                out.push(OcrLinha { x, y, w, h, texto: l.texto.clone(), palavras: Vec::new() });
+            } else {
+                out.push(l.clone());
+            }
             continue;
         }
         // a frase partida em duas linhas ("Enviar" + "mensagem")
         if let Some(prox) = norm.get(i + 1) {
             if format!("{n}{prox}").contains(a) {
-                out.push(l.clone());
+                if let Some((x, y, w, h)) = caixa_precisa(l, a) {
+                    out.push(OcrLinha { x, y, w, h, texto: l.texto.clone(), palavras: Vec::new() });
+                } else {
+                    out.push(l.clone());
+                }
             }
         }
     }
+    // 完全匹配且框更小的目标排前面（模型默认点第 0 个时更准）
+    out.sort_by_key(|l| {
+        let exato = normal(&l.texto) == a;
+        (if exato { 0i64 } else { 1i64 }, l.w as i64 * l.h as i64, l.y as i64, l.x as i64)
+    });
     out
 }
 
@@ -1190,6 +1296,229 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
     Ver { texto: t, imagem }
 }
 
+fn ampliar(px: &[u8], w: u32, h: u32, k: u32) -> Vec<u8> {
+    let (uw, uh) = (w * k, h * k);
+    let mut out = vec![0u8; (uw as usize) * (uh as usize) * 4];
+    for y in 0..uh {
+        let sy = (y / k).min(h.saturating_sub(1)) as usize;
+        for x in 0..uw {
+            let sx = (x / k).min(w.saturating_sub(1)) as usize;
+            let i = (sy * w as usize + sx) * 4;
+            let o = (y as usize * uw as usize + x as usize) * 4;
+            out[o..o + 4].copy_from_slice(&px[i..i + 4]);
+        }
+    }
+    out
+}
+
+// ---- 任务笔记（SayHand 的 task/take_note 思路）：跨轮/跨会话保留正在做的事，支持“继续刚才那个”
+fn notas_arquivo() -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("tarefa_notas.txt");
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    p
+}
+
+fn agora_txt() -> String {
+    use comum::windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
+}
+
+fn texto_arg(args: &str, chave: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    v.get(chave).and_then(|x| x.as_str()).unwrap_or("").trim().to_string()
+}
+
+/// 工具 task：给当前任务起名（写入任务笔记文件，界面/日志可见）
+pub(crate) fn ferramenta_task(args: &str) -> String {
+    let nome = texto_arg(args, "name");
+    let acao = texto_arg(args, "action");
+    if nome.is_empty() && acao == "done" {
+        let _ = append_nota(&format!("[{}] 任务结束", agora_txt()));
+        return "task marked done".into();
+    }
+    if nome.is_empty() {
+        return "ERROR: task needs name".into();
+    }
+    let _ = append_nota(&format!("[{}] 新任务：{nome}", agora_txt()));
+    crate::log!("live: 任务开始：{nome}");
+    format!("task set: {nome}")
+}
+
+/// 工具 note：记一笔关键结果/进度（SayHand take_note 思路）
+pub(crate) fn ferramenta_note(args: &str) -> String {
+    let t = texto_arg(args, "text");
+    if t.is_empty() {
+        return "ERROR: note needs text".into();
+    }
+    let linha = format!("[{}] {t}", agora_txt());
+    match append_nota(&linha) {
+        Ok(()) => format!("note saved ({})", t.chars().take(60).collect::<String>()),
+        Err(e) => format!("ERROR: {e}"),
+    }
+}
+
+fn append_nota(linha: &str) -> Result<(), String> {
+    let p = notas_arquivo();
+    let antigo = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut linhas: Vec<&str> = antigo.lines().collect();
+    linhas.push(linha);
+    if linhas.len() > 200 {
+        let corte = linhas.len() - 200;
+        linhas.drain(0..corte);
+    }
+    let novo = format!("{}\n", linhas.join("\n"));
+    std::fs::write(&p, novo.as_bytes()).map_err(|e| format!("cannot write task notes: {e}"))
+}
+
+/// 读取最近的任务笔记（放进实时会话/文字代理的系统提示，支持“继续刚才那个”）
+pub(crate) fn notas_recentes(max: usize) -> String {
+    let txt = std::fs::read_to_string(notas_arquivo()).unwrap_or_default();
+    let linhas: Vec<&str> = txt.lines().filter(|l| !l.trim().is_empty()).collect();
+    if linhas.is_empty() {
+        return String::new();
+    }
+    let ini = linhas.len().saturating_sub(max);
+    linhas[ini..].join("\n")
+}
+
+/// 工具 watch：回看最近若干秒屏幕变化（SayHand replay 思路，基于后台观察者的时间线/OCR）
+pub(crate) fn ferramenta_watch(args: &str) -> String {
+    tocar_atividade();
+    let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    let segs = v.get("seconds").and_then(|x| x.as_i64()).unwrap_or(20).clamp(3, 120) as u64;
+    let filtro = v.get("query").and_then(|x| x.as_str()).map(normal).unwrap_or_default();
+    let agora = agora_ms();
+    let q = obs_q().lock().unwrap();
+    let mut s = format!("watch last {segs}s (screen changes / foreground / OCR timeline):\n");
+    let mut n = 0;
+    for o in q.iter().rev() {
+        let dt = agora.saturating_sub(o.ts);
+        if dt > segs * 1000 {
+            continue;
+        }
+        if !filtro.is_empty() && !normal(&o.ocr).contains(&filtro) && !normal(&o.fg).contains(&filtro) {
+            continue;
+        }
+        let resumo: String = o.ocr.chars().take(180).collect();
+        s.push_str(&format!(
+            "- [{:.1}s ago] window=\"{}\" ({}) changed={} region={:?}\n  screen text: {}\n",
+            dt as f64 / 1000.0,
+            o.fg,
+            o.proc_,
+            o.mudou,
+            o.regiao,
+            if resumo.trim().is_empty() { "(no OCR text)" } else { resumo.trim() }
+        ));
+        n += 1;
+        if n >= 10 {
+            break;
+        }
+    }
+    if n == 0 {
+        s.push_str("(no recent observations in that window; call see to look now)\n");
+    }
+    let acoes = acoes_q().lock().unwrap();
+    let recentes: Vec<String> = acoes
+        .iter()
+        .rev()
+        .filter(|(ts, _)| agora.saturating_sub(*ts) <= segs * 1000)
+        .take(8)
+        .map(|(ts, d)| format!("- [{:.1}s ago] {d}", agora.saturating_sub(*ts) as f64 / 1000.0))
+        .collect();
+    if !recentes.is_empty() {
+        s.push_str("recent actions:\n");
+        s.push_str(&recentes.join("\n"));
+        s.push('\n');
+    }
+    s
+}
+
+/// 放大查看某个区域（小按钮/小字）：裁剪 → 2–4 倍放大 → OCR（框换算回屏幕坐标）+ JPEG 图像
+pub(crate) fn ferramenta_zoom(args: &str) -> Ver {
+    tocar_atividade();
+    let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    let regiao = match v.get("region").and_then(|r| r.as_array()).filter(|a| a.len() == 4) {
+        Some(a) => Some((a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32, a[2].as_i64().unwrap_or(0) as i32, a[3].as_i64().unwrap_or(0) as i32)),
+        None => v
+            .get("window")
+            .and_then(|x| x.as_str())
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("foreground"))
+            .and_then(|t| rect_da_janela(Some(t)))
+            .or_else(|| v.get("window").and_then(|x| x.as_str()).filter(|t| t.eq_ignore_ascii_case("foreground")).and_then(|_| rect_da_janela(None))),
+    };
+    let Some(regiao) = regiao else {
+        return Ver { texto: "ERROR: zoom needs region=[x,y,w,h] or window=<title>".into(), imagem: None };
+    };
+    let bruta = match captura_bruta(Some(regiao)) {
+        Ok(b) => b,
+        Err(e) => return Ver { texto: format!("ERROR: could not capture the region: {e}"), imagem: None },
+    };
+    let (bw, bh) = (bruta.w, bruta.h);
+    let mut k = 2u32;
+    while bw * k < 1200 && k < 4 {
+        k += 1;
+    }
+    while (bw * k > 2400 || bh * k > 2400) && k > 1 {
+        k -= 1;
+    }
+    let up = if k > 1 { ampliar(&bruta.px, bw, bh, k) } else { bruta.px.clone() };
+    let (uw, uh) = (bw * k, bh * k);
+    let mut linhas = ocr_bgra(&up, uw, uh, 0, 0);
+    for l in linhas.iter_mut() {
+        l.x = bruta.x + l.x / k as i32;
+        l.y = bruta.y + l.y / k as i32;
+        l.w = (l.w / k as i32).max(1);
+        l.h = (l.h / k as i32).max(1);
+        for p in l.palavras.iter_mut() {
+            p.x = bruta.x + p.x / k as i32;
+            p.y = bruta.y + p.y / k as i32;
+            p.w = (p.w / k as i32).max(1);
+            p.h = (p.h / k as i32).max(1);
+        }
+    }
+    let (red, lw, lh) = reduzir(&up, uw, uh, 1280);
+    let bgr = para_bgr24(&red, lw, lh);
+    let jpeg = match jpeg_wic(&bgr, lw, lh) {
+        Ok(j) => j,
+        Err(e) => return Ver { texto: format!("ERROR: could not encode the zoomed screenshot: {e}"), imagem: None },
+    };
+    let caminho = pasta_visao().join("zoom.jpg");
+    let _ = std::fs::write(&caminho, &jpeg);
+    let (fg, proc_, mx, my) = frente();
+    let mut t = format!(
+        "zoom region={},{},{}x{} ({}x enlarged) screenshot={} image={}x{} foreground=\"{}\" ({}) cursor={},{}\n",
+        bruta.x,
+        bruta.y,
+        bw,
+        bh,
+        k,
+        caminho.to_string_lossy(),
+        lw,
+        lh,
+        fg,
+        proc_,
+        mx,
+        my
+    );
+    if linhas.is_empty() {
+        t.push_str("OCR: no text recognized in this region (use the zoomed image if you have vision, or see/read)\n");
+    } else {
+        t.push_str("OCR lines (screen pixels x,y,w,h; click center = x+w/2, y+h/2; word boxes are more precise for small buttons):\n");
+        for l in linhas.iter().take(120) {
+            t.push_str(&format!("[{},{}, {},{}] {}\n", l.x, l.y, l.w, l.h, espera(&l.texto)));
+            if linhas.len() <= 12 && l.palavras.len() > 1 {
+                let ws: Vec<String> = l.palavras.iter().map(|p| format!("\"{}\" {},{} {}x{}", p.texto, p.x, p.y, p.w, p.h)).collect();
+                t.push_str(&format!("  words: {}\n", ws.join(" | ")));
+            }
+        }
+    }
+    registra_acao(&format!("drive_zoom {},{},{}x{} lines={}", bruta.x, bruta.y, bw, bh, linhas.len()));
+    Ver { texto: t, imagem: Some((base64(&jpeg), lw, lh)) }
+}
+
 /// ferramenta drive_recall: o que passou na tela e o que o assistente fez (com index, devolve o OCR inteiro de uma
 /// observação; com query, procura uma palavra no histórico de observações e ações)
 pub(crate) fn ferramenta_recall(args: &str) -> String {
@@ -1370,10 +1699,10 @@ mod testes {
     #[test]
     fn funde_linhas_troca_so_o_que_esta_dentro_da_regiao() {
         let antigas = vec![
-            OcrLinha { x: 10, y: 10, w: 50, h: 14, texto: "fora".into() },
-            OcrLinha { x: 300, y: 300, w: 50, h: 14, texto: "velho".into() },
+            OcrLinha { x: 10, y: 10, w: 50, h: 14, texto: "fora".into(), palavras: Vec::new() },
+            OcrLinha { x: 300, y: 300, w: 50, h: 14, texto: "velho".into(), palavras: Vec::new() },
         ];
-        let novas = vec![OcrLinha { x: 305, y: 302, w: 60, h: 14, texto: "novo".into() }];
+        let novas = vec![OcrLinha { x: 305, y: 302, w: 60, h: 14, texto: "novo".into(), palavras: Vec::new() }];
         let r = funde_linhas(&antigas, &novas, (260, 260, 200, 100));
         assert_eq!(r.len(), 2);
         assert!(r.iter().any(|l| l.texto == "fora"));
@@ -1410,9 +1739,9 @@ mod testes {
             fg: String::new(),
             tela: (0, 0, 100, 100),
             linhas: vec![
-                OcrLinha { x: 10, y: 20, w: 30, h: 12, texto: "文 件 编 辑".into() },
-                OcrLinha { x: 50, y: 60, w: 40, h: 12, texto: "Enviar".into() },
-                OcrLinha { x: 50, y: 74, w: 40, h: 12, texto: "mensagem".into() },
+                OcrLinha { x: 10, y: 20, w: 30, h: 12, texto: "文 件 编 辑".into(), palavras: Vec::new() },
+                OcrLinha { x: 50, y: 60, w: 40, h: 12, texto: "Enviar".into(), palavras: Vec::new() },
+                OcrLinha { x: 50, y: 74, w: 40, h: 12, texto: "mensagem".into(), palavras: Vec::new() },
             ],
         };
         let r = casar(&m, &normal("文件"));
@@ -1422,5 +1751,32 @@ mod testes {
         assert_eq!(r2.len(), 1);
         assert_eq!(r2[0].y, 60);
         assert!(casar(&m, &normal("nada disso")).is_empty());
+    }
+
+    /// 一行有多个按钮时，用词级精确框而不是整行中心
+    #[test]
+    fn casar_usa_caixa_da_palavra_em_linha_com_varios_botoes() {
+        let m = Mapa {
+            ts: 0,
+            fg: String::new(),
+            tela: (0, 0, 400, 200),
+            linhas: vec![OcrLinha {
+                x: 50,
+                y: 100,
+                w: 300,
+                h: 24,
+                texto: "是否保存 是(Y) 否(N)".into(),
+                palavras: vec![
+                    OcrPalavra { x: 50, y: 100, w: 80, h: 24, texto: "是否保存".into() },
+                    OcrPalavra { x: 250, y: 100, w: 50, h: 24, texto: "是(Y)".into() },
+                    OcrPalavra { x: 310, y: 100, w: 50, h: 24, texto: "否(N)".into() },
+                ],
+            }],
+        };
+        let r = casar(&m, &normal("是(Y)"));
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].x, r[0].y, r[0].w, r[0].h), (250, 100, 50, 24));
+        let r2 = casar(&m, &normal("否(N)"));
+        assert_eq!((r2[0].x, r2[0].y), (310, 100));
     }
 }

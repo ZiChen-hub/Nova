@@ -18,8 +18,10 @@ use crate::Fluxo;
 const TAMANHO: usize = 640;
 const QUANTOS: usize = 16;
 
-const JANELA: usize = 50; // 1.0 s (50 × 20 ms) 判定一次：比 600 ms 更稳，且与录入模板同长度
+const JANELA: usize = 50; // 1.0 s (50 × 20 ms) 首次判定：与录入模板同长度
 const ALVO: usize = JANELA * TAMANHO;
+/// 1.0 s 相似度偏低时延长到 2.0 s 复核，避免把本人偶发偏低的短窗口整句误杀
+const ALVO_MAX: usize = JANELA * 2 * TAMANHO;
 const LIMITE_VOZ: f32 = 0.005; // RMS 门限：低于视为静音/环境噪声（接近 marca 的音量门限，避免弱音被当成静音丢掉）
 const FIM_FALA: u32 = 1500; // 授权后连续静音 1.5 s 回到待判定
 const FIM_BLOQUEIO: u32 = 500; // 拒绝后静音 0.5 s 回到待判定
@@ -54,11 +56,13 @@ struct Porta {
     janela: Vec<u8>,
     silencio_ms: u32,
     ultimo_aviso: Option<Instant>,
+    /// 当前判定阈值：通常 1.0 s，可疑时延长到 2.0 s 复核
+    limite: usize,
 }
 
 impl Porta {
     fn nova(refs: Vec<Vec<f32>>, limiar: f32) -> Self {
-        Porta { refs, limiar, estado: Estado::Idle, janela: Vec::with_capacity(ALVO + TAMANHO), silencio_ms: 0, ultimo_aviso: None }
+        Porta { refs, limiar, estado: Estado::Idle, janela: Vec::with_capacity(ALVO_MAX + TAMANHO), silencio_ms: 0, ultimo_aviso: None, limite: ALVO }
     }
     /// 输入片段与所有模板的最高相似度（192 维神经声纹或 36 维 MFCC，自动按档案类型选择）
     fn pontuar(&self, pcm: &[u8]) -> Option<f32> {
@@ -69,6 +73,7 @@ impl Porta {
         self.estado = Estado::Idle;
         self.janela.clear();
         self.silencio_ms = 0;
+        self.limite = ALVO;
     }
     /// 一个 20 ms 片段进来，返回要发给模型的片段（0 个或多个）
     fn alimenta(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
@@ -82,14 +87,14 @@ impl Porta {
                         saida.push(vec![0u8; chunk.len()]);
                     } else {
                         // 说完后停顿：对已缓存的声音做判定
-                        self.decide(&mut saida);
+                        self.decide(&mut saida, true);
                         saida.push(vec![0u8; chunk.len()]);
                     }
                     return saida;
                 }
                 self.janela.extend_from_slice(chunk);
-                if self.janela.len() >= ALVO {
-                    self.decide(&mut saida);
+                if self.janela.len() >= self.limite {
+                    self.decide(&mut saida, false);
                 }
             }
             Estado::Autorizado => {
@@ -99,6 +104,7 @@ impl Porta {
                     if self.silencio_ms >= FIM_FALA {
                         self.estado = Estado::Idle;
                         self.janela.clear();
+                        self.limite = ALVO;
                     }
                 } else {
                     self.silencio_ms = 0;
@@ -111,6 +117,7 @@ impl Porta {
                     if self.silencio_ms >= FIM_BLOQUEIO {
                         self.estado = Estado::Idle;
                         self.janela.clear();
+                        self.limite = ALVO;
                     }
                 } else {
                     self.silencio_ms = 0;
@@ -119,7 +126,7 @@ impl Porta {
         }
         saida
     }
-    fn decide(&mut self, saida: &mut Vec<Vec<u8>>) {
+    fn decide(&mut self, saida: &mut Vec<Vec<u8>>, fim: bool) {
         let janela = std::mem::take(&mut self.janela);
         if janela.is_empty() {
             return;
@@ -133,25 +140,41 @@ impl Porta {
         // 直接放行，避免实时模式下用户短指令被声纹门控过滤掉（之前 Jarvis 语音没反应的原因之一）
         let curto = janela.len() < ALVO;
         let score = if curto { None } else { self.pontuar(&janela) };
-        // 神经声纹（192 维）区分度高，只在阈值下方留很小的容差；旧 MFCC 继续用较大的宽松余量
+        // 神经声纹（192 维）区分度高，只在阈值下方留较大的容差；旧 MFCC 继续用宽松余量
         let neural = self.refs.first().map(|r| r.len() == 192).unwrap_or(false);
-        let margem = if neural { 0.06 } else { MARGEM_GRAY };
-        let bloquear_abaixo = (self.limiar - margem).max(0.20);
-        let bloquear = !curto && matches!(score, Some(s) if s < bloquear_abaixo);
-        if bloquear {
+        let margem = if neural { 0.12 } else { MARGEM_GRAY };
+        let base = (self.limiar - margem).max(if neural { 0.36 } else { 0.20 });
+        // 片段偏短且已到停顿：把拦截线再放低一些，宁可放行也不误杀本人
+        let bloquear_abaixo = if neural && fim && janela.len() < ALVO_MAX { (base - 0.06).max(0.30) } else { base };
+        let baixo = !curto && matches!(score, Some(s) if s < bloquear_abaixo);
+        // 两段式复核：1 秒相似度偏低且人还在说（未停顿）→ 不急着拦截，延长到 2 秒再判；
+        // 本人偶发偏低的窗口通常能在更长的片段里通过，也不拖慢正常通过的语音。
+        if baixo && neural && !fim && janela.len() < ALVO_MAX {
+            let sim = score.unwrap_or(-1.0);
+            crate::aviso(&format!("voz-gate: 相似度 {sim:.2} 偏低（阈值 {bloquear_abaixo:.2}），延长到 2 秒复核…"));
+            self.janela = janela;
+            self.limite = ALVO_MAX;
+            return;
+        }
+        if baixo {
             let sim = score.unwrap_or(-1.0);
             // 每 5 s 最多记一次（排查「为什么它听不见我」时有用，又不刷爆调试日志）
             let avisar = self.ultimo_aviso.map_or(true, |t| t.elapsed() >= Duration::from_secs(5));
             if avisar {
                 self.ultimo_aviso = Some(Instant::now());
+                crate::aviso(&format!("voz-gate: 声纹明显不符 (sim {sim:.2} < {bloquear_abaixo:.2})，已静音（{} ms）", janela.len() * 1000 / 32000));
                 crate::debug(&format!("porta: voz claramente fora do whitelist (sim {sim:.2} < {bloquear_abaixo:.2}); trocando por silencio"));
             }
             let zeros = vec![0u8; janela.len()];
             partes(&zeros, saida);
             self.estado = Estado::Bloqueado;
             self.silencio_ms = 0;
+            self.limite = ALVO;
         } else {
             if let Some(s) = score {
+                if s < self.limiar || janela.len() >= ALVO_MAX {
+                    crate::aviso(&format!("voz-gate: 放行 (sim {s:.2}, limiar {:.2}, {} ms)", self.limiar, janela.len() / 32));
+                }
                 if s < self.limiar {
                     crate::debug(&format!("porta: similaridade {s:.2} na faixa cinza (limiar {:.2}); deixando passar", self.limiar));
                 }
@@ -159,6 +182,7 @@ impl Porta {
             partes(&janela, saida);
             self.estado = Estado::Autorizado;
             self.silencio_ms = 0;
+            self.limite = ALVO;
         }
     }
 }
@@ -363,5 +387,32 @@ mod testes {
         assert_eq!(enviado.len(), total + TAMANHO);
         assert_eq!(&enviado[..total], &curto[..total]);
         assert!(matches!(p.estado, Estado::Autorizado));
+    }
+
+    /// 神经声纹 1 秒窗口分数偏低时不立刻拦截，而是延长到 2 秒复核
+    #[test]
+    fn voz_suspeita_estende_ate_2s_antes_d_de_bloquear() {
+        let longo = tom(TAMANHO * 50, 220.0); // 2.0 s (100 pacotes de 640 bytes)
+        let mut refs = vec![0.0f32; 192];
+        refs[0] = 1.0; // 与波形完全不同的占位模板，确保分数很低
+        let mut p = Porta::nova(vec![refs], 0.99);
+        let mut enviado = 0usize;
+        for i in 0..50 {
+            for c in p.alimenta(&longo[i * TAMANHO..(i + 1) * TAMANHO]).iter() {
+                enviado += c.len();
+            }
+        }
+        assert_eq!(enviado, 0, "1s suspeito deve esperar o segundo olhar");
+        assert_eq!(p.limite, ALVO_MAX);
+        assert!(matches!(p.estado, Estado::Idle));
+        let mut restante = Vec::new();
+        for i in 50..100 {
+            for c in p.alimenta(&longo[i * TAMANHO..(i + 1) * TAMANHO]).iter() {
+                restante.extend_from_slice(c);
+            }
+        }
+        assert_eq!(restante.len(), ALVO_MAX, "2s depois decide e envia o bloco inteiro (zerado se bloquear)");
+        assert!(restante.iter().all(|b| *b == 0), "continuou parecendo outra voz: deve bloquear");
+        assert!(matches!(p.estado, Estado::Bloqueado));
     }
 }

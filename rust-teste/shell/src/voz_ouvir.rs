@@ -452,19 +452,46 @@ pub fn whisper_fecha() {
 /// 叫名字时的转写：用户在设置里选了 Qwen3-ASR（或自动且有 Qwen Key）时优选用云端 Qwen，
 /// 它对方言/中英文混合的名字准确得多；失败或未配置时用 Whisper（自动语言，不带提示词，
 /// 避免提示词把噪声“脑补”成名字造成误唤醒）。
-fn transcreve_wake(trecho: &[u8]) -> std::result::Result<String, String> {
+fn transcreve_wake(trecho: &[u8], nome: &str) -> std::result::Result<String, String> {
     let wav = wav_de(trecho);
     let modo = shell::setting("ilha_ia_ouvir", "auto");
     let tem_qwen = !siri::le_chave_live_de("qwen").trim().is_empty();
+    let mut qwen_txt: Option<String> = None;
     if (modo == "qwen" || modo == "auto") && tem_qwen {
         if let Ok(t) = transcreve_qwen(&wav) {
             let t = limpa_whisper(&t);
-            if !t.trim().is_empty() {
+            if acha_nome(&t, nome).is_some() {
                 return Ok(t);
+            }
+            if !t.trim().is_empty() {
+                qwen_txt = Some(t);
             }
         }
     }
-    whisper_texto(&wav, "")
+    // 第二引擎复核：Qwen 没认出名字（或返回空/很短的非语气词）时再用 Whisper 自动语言听一遍；
+    // Qwen 偶尔把 Jarvis 听成别的词，Whisper 往往能补上，提高唤醒成功率；短语气词跳过以免无谓开销。
+    let vale_whisper = match qwen_txt.as_deref() {
+        None => true,
+        Some(t) => {
+            let limpo = so_letras(t);
+            limpo.is_empty() || (limpo.chars().count() <= 4 && !["嗯", "啊", "哦", "噢", "是", "对", "好", "谢谢", "不", "行", "ok"].contains(&limpo.as_str()))
+        }
+    };
+    if vale_whisper {
+        if let Ok(w) = whisper_texto(&wav, "") {
+            let w = limpa_whisper(&w);
+            if acha_nome(&w, nome).is_some() {
+                return Ok(w);
+            }
+            if qwen_txt.as_ref().map_or(true, |q| q.trim().is_empty()) && !w.trim().is_empty() {
+                return Ok(w);
+            }
+        }
+    }
+    if let Some(t) = qwen_txt {
+        return Ok(t);
+    }
+    Err("sem transcrição".into())
 }
 
 // ---- chamar pelo nome com o Whisper (02/12/2026: "ele não está entendendo quando eu chamo ele"). O reconhecimento do
@@ -563,19 +590,20 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
         resto.trim().to_string()
     };
     if base == "jarvis" {
-        // 常见音译（含 Qwen ASR 常给出的“贾瑞斯”等）；去掉“查维斯/查韦斯”这类容易在噪声里误命中的写法
-        const ALIASES: [&str; 36] = [
+        // 常见音译（含 Qwen ASR 常给出的“贾瑞斯”“查尔斯”等）；去掉“查韦斯”这类容易在噪声里误命中的写法
+        let aliases: &[&str] = &[
             "贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "佳维丝", "加伟斯", "贾威斯", "贾为斯", "杰伟斯", "加韦斯", "贾韦斯", "佳伟斯", "贾维司",
             "贾尔维斯", "贾尔维丝", "贾而维斯", "加而维斯", "杰尔维斯", "贾瑞斯", "贾瑞丝", "贾瑞思", "加瑞斯", "加瑞思", "佳瑞斯", "佳瑞思", "杰瑞斯", "杰瑞丝", "贾锐斯", "贾睿斯", "加睿斯", "杰尔维丝", "贾伟丝",
+            "查尔斯", "查尔思", "查尔丝", "查理斯", "加维思", "佳维思", "杰维思", "贾维诗", "加维诗", "贾唯斯", "佳唯斯", "贾薇斯",
         ];
-        for al in ALIASES {
+        for al in aliases {
             if let Some(pos) = texto.find(al) {
                 // 名字通常在一句话开头（可带“嘿/嗯/那个”等呼语）；句中偶然出现不算唤醒，减少误唤醒
                 if prefixo_chamada(&texto[..pos]) {
                     let mut resto = limpa_resto(&texto[pos + al.len()..]);
                     // 用户连着叫了两声“Jarvis，Jarvis”时，把剩下的重复名字也剥掉，避免把名字本身当成指令
                     for _ in 0..2 {
-                        let achado = ALIASES
+                        let achado = aliases
                             .iter()
                             .find_map(|a2| resto.find(a2).filter(|p| resto[..*p].chars().filter(|c| c.is_alphanumeric()).count() <= 1).map(|p| (p, a2.len())));
                         match achado {
@@ -756,12 +784,12 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 }
                 // 叫名字不再做声纹拦截：名字本身是很强的信号，短促的“Jarvis”声纹相似度天生偏低，
                 // 之前这一步会把本人的唤醒大量误杀（有时能唤醒、有时不能）
-                match transcreve_wake(&trecho) {
+                match transcreve_wake(&trecho, nome) {
                     Ok(t) => {
                         let t = limpa_whisper(&t);
                         match acha_nome(&t, nome) {
                             Some(resto) => {
-                                log!("voz: nome ouvido pelo Whisper (\"{t}\")");
+                                log!("voz: nome ouvido (\"{t}\")");
                                 WSERV_USO.store(agora(), Ordering::SeqCst); // chamar pelo nome é uso de verdade
                                 if gen == PAL_GEN.load(Ordering::SeqCst) {
                                     let pergunta = if resto.chars().count() >= 3 { Box::into_raw(Box::new(resto)) as isize } else { 0 };

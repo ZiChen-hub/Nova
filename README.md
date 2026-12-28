@@ -16,7 +16,7 @@
 
 ## 什么是 Nova
 
-Nova 是基于 WacOS 源码的个人自用、非商业修改版，把 Windows 11 的桌面交互替换成 macOS 风格：菜单栏、Dock、Finder、Spotlight、控制中心、通知中心、Mission Control、Launchpad、灵动岛、窗口标题栏，以及一整套内置应用。它运行在 Windows 之上，原有程序、游戏和驱动不受影响。
+Nova 是基于原项目源码的个人自用、非商业修改版，把 Windows 11 的桌面交互替换成 macOS 风格：菜单栏、Dock、Finder、Spotlight、控制中心、通知中心、Mission Control、Launchpad、灵动岛、窗口标题栏，以及一整套内置应用。它运行在 Windows 之上，原有程序、游戏和驱动不受影响。
 
 - **主题**：macOS 27 Golden Gate、macOS Tahoe（Liquid Glass）、macOS Sequoia、Mac OS X Leopard、System 1。
 - **原生 Rust**：Win32 + Direct2D + DirectComposition，不用 Electron，不依赖 WebView 外壳，空闲时 CPU 占用约 1%。
@@ -87,6 +87,6 @@ Nova 是基于 WacOS 源码的个人自用、非商业修改版，把 Windows 11
 
 ## 许可与声明
 
-Nova 是基于 WacOS 的个人自用、非商业修改版。原项目采用 source-available 许可（非开源），版权归原作者 © 2026 renzyxx 所有；完整条款见 [LICENSE](LICENSE)（原文保留并附 Nova 说明）。请勿公开再分发、镜像、重打包或用于商业用途。第三方组件与素材的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+Nova 是基于原项目的个人自用、非商业修改版。原项目采用 source-available 许可（非开源），版权归原作者 © 2026 renzyxx 所有；完整条款见 [LICENSE](LICENSE)（原文保留并附 Nova 说明）。请勿公开再分发、镜像、重打包或用于商业用途。第三方组件与素材的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 Apple、macOS、Finder 及相关名称与图标归 Apple Inc. 所有；本项目与 Apple 无关。随包附带的图标、字体和声音仅供个人使用。

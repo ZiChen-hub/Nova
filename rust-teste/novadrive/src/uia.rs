@@ -332,11 +332,24 @@ fn casa(no: &No, alvo: &str) -> bool {
         || no.valor.as_ref().map(|v| v.to_lowercase().contains(alvo)).unwrap_or(false)
 }
 
-/// todos os elementos que casam, na ordem da arvore (o modelo escolhe pelo indice quando ha varios)
+/// 候选元素排序：优先完整匹配、可见且可用、可点击、面积小（按钮优先于整行容器），避免点到隐藏/无关控件
+fn chave_candidato(n: &No, alvo: &str) -> (u8, u8, u8, u8, u8, i64, i32) {
+    let nome = n.nome.to_lowercase();
+    let exato = if nome == alvo { 0 } else if nome.starts_with(alvo) { 1 } else { 2 };
+    let fora = if n.fora_da_tela || n.largura <= 0 || n.altura <= 0 { 1 } else { 0 };
+    let desab = if n.habilitado { 0 } else { 1 };
+    let clic = if n.clicavel { 0 } else { 1 };
+    let vazio = if nome.is_empty() && n.a_id.is_empty() { 1 } else { 0 };
+    let area = (n.largura.max(1) as i64) * (n.altura.max(1) as i64);
+    (fora, desab, exato, clic, vazio, area, n.y)
+}
+
+/// todos os elementos que casam, ordenados por qualidade (o modelo escolhe pelo indice quando ha varios)
 pub fn achar_todos(h: HWND, texto: &str) -> Result<Vec<No>, String> {
     let alvo = texto.to_lowercase();
-    let nos = arvore(h, 10, 1200)?;
-    Ok(nos.into_iter().filter(|n| casa(n, &alvo)).collect())
+    let mut nos: Vec<No> = arvore(h, 10, 1200)?.into_iter().filter(|n| casa(n, &alvo)).collect();
+    nos.sort_by_key(|n| chave_candidato(n, &alvo));
+    Ok(nos)
 }
 
 /// primeiro elemento cujo nome/valor/id/classe contenha o texto (sem diferenciar maiusculas)
@@ -372,56 +385,15 @@ pub fn ativar(h: HWND, texto: &str, indice: usize, vezes: u32) -> Result<String,
         let alvo = texto.to_lowercase();
         let mut pilha = vec![raiz];
         let mut vistos = 0;
-        let mut casados = 0usize;
+        let mut candidatos: Vec<(No, IUIAutomationElement)> = Vec::new();
         while let Some(e) = pilha.pop() {
             vistos += 1;
             if vistos > 2000 {
                 break;
             }
             if let Some(no) = dados(&e) {
-                if !casa(&no, &alvo) {
-                    // continua descendo
-                } else {
-                    if casados < indice {
-                        casados += 1;
-                        // nao e o pedido: segue procurando
-                    } else {
-                        if !no.habilitado {
-                            return Err(format!("REFUSED: \"{}\" exists but is disabled", if no.nome.is_empty() { &no.a_id } else { &no.nome }));
-                        }
-                        if no.senha {
-                            return Err("REFUSED: that is a password field".into());
-                        }
-                        if let Ok(inv) = e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
-                            inv.Invoke().map_err(|err| format!("Invoke failed ({err})"))?;
-                            return Ok(format!("invoked \"{}\" ({})", no.nome, no.papel));
-                        }
-                        if let Ok(t) = e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
-                            t.Toggle().map_err(|err| format!("Toggle failed ({err})"))?;
-                            return Ok(format!("toggled \"{}\" ({})", no.nome, no.papel));
-                        }
-                        if let Ok(sel) = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
-                            sel.Select().map_err(|err| format!("Select failed ({err})"))?;
-                            return Ok(format!("selected \"{}\" ({})", no.nome, no.papel));
-                        }
-                        // lista/arvore/menu: abre o no antes de clicar
-                        if let Ok(ec) = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
-                            if ec.Expand().is_ok() {
-                                std::thread::sleep(std::time::Duration::from_millis(120));
-                            }
-                        }
-                        // rola ate ele quando esta fora da area visivel
-                        if let Ok(si) = e.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId) {
-                            let _ = si.ScrollIntoView();
-                            std::thread::sleep(std::time::Duration::from_millis(80));
-                        }
-                        let no2 = dados(&e).unwrap_or(no.clone());
-                        let _ = e.SetFocus();
-                        let cx = no2.x + no2.largura / 2;
-                        let cy = no2.y + no2.altura / 2;
-                        input::click(cx, cy, input::Botao::Esquerdo, vezes)?;
-                        return Ok(format!("clicked \"{}\" ({}) at {cx},{cy}", no2.nome, no2.papel));
-                    }
+                if casa(&no, &alvo) {
+                    candidatos.push((no, e.clone()));
                 }
             }
             if let Ok(mut f) = walker.GetFirstChildElement(&e) {
@@ -434,8 +406,47 @@ pub fn ativar(h: HWND, texto: &str, indice: usize, vezes: u32) -> Result<String,
                 }
             }
         }
+        // 先排序再选：可见、可用、完整匹配、可点击、面积小的优先，避免隐藏/无关或大容器的误点
+        candidatos.sort_by_key(|(n, _)| chave_candidato(n, &alvo));
+        let Some((no, e)) = candidatos.into_iter().nth(indice) else {
+            return Err(format!("nothing named {texto} on screen"));
+        };
+        if !no.habilitado {
+            return Err(format!("REFUSED: \"{}\" exists but is disabled", if no.nome.is_empty() { &no.a_id } else { &no.nome }));
+        }
+        if no.senha {
+            return Err("REFUSED: that is a password field".into());
+        }
+        if let Ok(inv) = e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+            inv.Invoke().map_err(|err| format!("Invoke failed ({err})"))?;
+            return Ok(format!("invoked \"{}\" ({})", no.nome, no.papel));
+        }
+        if let Ok(t) = e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+            t.Toggle().map_err(|err| format!("Toggle failed ({err})"))?;
+            return Ok(format!("toggled \"{}\" ({})", no.nome, no.papel));
+        }
+        if let Ok(sel) = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+            sel.Select().map_err(|err| format!("Select failed ({err})"))?;
+            return Ok(format!("selected \"{}\" ({})", no.nome, no.papel));
+        }
+        // lista/arvore/menu: abre o no antes de clicar
+        if let Ok(ec) = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+            if ec.Expand().is_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        }
+        // rola ate ele quando esta fora da area visivel
+        if let Ok(si) = e.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId) {
+            let _ = si.ScrollIntoView();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        let no2 = dados(&e).unwrap_or(no.clone());
+        let _ = e.SetFocus();
+        let cx = no2.x + no2.largura / 2;
+        let cy = no2.y + no2.altura / 2;
+        input::click(cx, cy, input::Botao::Esquerdo, vezes)?;
+        Ok(format!("clicked \"{}\" ({}) at {cx},{cy}", no2.nome, no2.papel))
     }
-    Err(format!("nothing named {texto} on screen"))
 }
 
 /// ativa o elemento pelo nome: InvokePattern (sem mexer no ponteiro) ou clique no centro

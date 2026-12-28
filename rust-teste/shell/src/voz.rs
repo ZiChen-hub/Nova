@@ -561,9 +561,9 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     let Some((nome, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
         return Ok(()); // 太短/没有清晰人声：不误杀简短回答
     };
-    // 与实时门控一致：神经声纹余量 0.06，旧 MFCC 余量 0.15
+    // 与实时门控一致：神经声纹更宽松（余量 0.10，底线 0.36），避免本人偶发低分被整句过滤；旧 MFCC 保持原余量
     let neural = lista.first().map(|p| p.vetor.len() == 192).unwrap_or(false);
-    let bloqueio = (limiar - if neural { 0.06 } else { 0.15 }).max(0.20);
+    let bloqueio = if neural { (limiar - 0.10).max(0.36) } else { (limiar - 0.15).max(0.20) };
     if sim >= limiar {
         log!("voz: 声纹匹配「{nome}」({sim:.2})");
         Ok(())

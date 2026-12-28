@@ -54,6 +54,10 @@ pub enum Acao {
     EsperarJanela { titulo: String, aparecer: bool, segundos: u64 },
     /// pausa curta (deixar a interface assentar)
     Pausa { ms: u64 },
+    /// segura teclas (ex.: "ctrl", "shift", "alt") ate `Soltar` — para selecionar varios itens, etc.
+    Segurar(String),
+    /// solta teclas seguradas por `Segurar`
+    Soltar(String),
 }
 
 /// um no da arvore de acessibilidade
@@ -204,7 +208,7 @@ impl Motor {
             Acao::Click { .. } | Acao::DuploClick { .. } | Acao::BotaoDireito { .. } | Acao::MeioClick { .. } | Acao::Hover { .. } | Acao::RolarEm { .. } | Acao::Arrastar { .. } => {
                 self.garantir_janela(hwnd)?
             }
-            Acao::Digitar(_) | Acao::Colar(_) | Acao::Teclas(_) => {
+            Acao::Digitar(_) | Acao::Colar(_) | Acao::Teclas(_) | Acao::Segurar(_) | Acao::Soltar(_) => {
                 if hwnd != 0 {
                     self.garantir_janela(hwnd)?
                 }
@@ -220,6 +224,8 @@ impl Motor {
             Acao::Digitar(t) => input::digitar(&t),
             Acao::Colar(t) => input::colar(&t),
             Acao::Teclas(t) => input::teclas(&t),
+            Acao::Segurar(t) => input::segurar(&t),
+            Acao::Soltar(t) => input::soltar(&t),
             Acao::Rolar { para_cima, passos } => input::rolar(para_cima, passos),
             Acao::RolarEm { x, y, para_cima, passos } => input::rolar_em(x, y, para_cima, passos),
             Acao::RolarH { para_direita, passos } => input::rolar_h(para_direita, passos),

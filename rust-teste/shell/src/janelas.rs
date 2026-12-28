@@ -101,20 +101,33 @@ pub fn fora_de_tudo(h: HWND) -> bool {
         if pid == 0 {
             return false;
         }
-        // sem crate::apps: este arquivo também entra no NovaTitleBars
-        use comum::windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
-        let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let mut buf = [0u16; 260];
+        nome_do_exe(pid).is_some_and(|nome| FORA_DE_TUDO.contains(&nome.as_str()))
+    }
+}
+/// O nome do .exe de um processo, em minúsculas e sem a pasta (sem crate::apps: este arquivo também entra no
+/// NovaTitleBars). PROCESS_NAME_NATIVE lê o caminho que o kernel já guarda; o PROCESS_NAME_WIN32 ainda procura a letra da
+/// unidade, e no login essa chamada, feita aqui para cada janela na thread da interface, a deixou parada por 5 s.
+fn nome_do_exe(pid: u32) -> Option<String> {
+    unsafe {
+        let ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
         let mut n = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_NATIVE, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(ph);
         if !ok {
-            return false;
+            return None;
         }
         let exe = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
-        let nome = exe.rsplit('\\').next().unwrap_or("");
-        FORA_DE_TUDO.contains(&nome)
+        exe.rsplit('\\').next().map(str::to_string)
     }
+}
+#[cfg(test)]
+#[test]
+fn nome_do_exe_e_o_mesmo_do_caminho_completo() {
+    let exe = std::env::current_exe().unwrap();
+    let nome = exe.file_name().unwrap().to_string_lossy().to_lowercase();
+    assert_eq!(nome_do_exe(std::process::id()), Some(nome));
+    assert_eq!(nome_do_exe(0), None);
 }
 const EXCLUDED_EXE: &[&str] = &[
     // apps Qt e de jogo cuja janela a DLL quebra (PRs #224 e #225, 28/11/2026): Premiere Pro (issue #219: atalhos e o
@@ -233,6 +246,95 @@ fn ja_tem(tid: u32) -> bool {
     st.nasc.remove(&tid);
     false
 }
+fn terminou32(tid: u32, nasc: u64) -> bool {
+    unsafe {
+        let th = match OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SYNCHRONIZE, false, tid) {
+            Ok(th) => th,
+            // Acesso negado não prova que a thread morreu.
+            Err(e) => return e.code() == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0),
+        };
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        let fim = WaitForSingleObject(th, 0) == WAIT_OBJECT_0
+            || (nasc != 0 && GetThreadTimes(th, &mut c, &mut e, &mut k, &mut u).is_ok() && ft(&c) != nasc);
+        let _ = CloseHandle(th);
+        fim
+    }
+}
+
+impl S {
+    fn recolher32(&mut self) {
+        // O host é dono dos ganchos. Aqui só retiramos os registros de 32 bits.
+        self.hooks32.retain(|&tid| {
+            if terminou32(tid, self.nasc.get(&tid).copied().unwrap_or_default()) {
+                self.nasc.remove(&tid);
+                false
+            } else {
+                true
+            }
+        });
+        if self.hooks32.capacity() > 4 * self.hooks32.len().max(32) {
+            self.hooks32.shrink_to_fit();
+        }
+        if self.nasc.capacity() > 4 * self.nasc.len().max(32) {
+            self.nasc.shrink_to_fit();
+        }
+    }
+}
+
+/// Verifica só os registros confirmados, tanto no caminho direto quanto com fila.
+pub fn recolher32() {
+    let st = s();
+    if !st.hooks32.is_empty() {
+        st.recolher32();
+    }
+}
+
+#[cfg(test)]
+mod registros32_tests {
+    use super::*;
+
+    #[test]
+    fn remove_threads_encerradas_e_preserva_os_outros_registros() {
+        let mut st = S::default();
+        let atual = unsafe { GetCurrentThreadId() };
+        let inicio = nasc_thread(atual);
+        assert_ne!(inicio, 0);
+        st.nasc.insert(atual, inicio);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sair, fim) = std::sync::mpsc::channel();
+        let alvo = std::thread::spawn(move || {
+            tx.send(unsafe { GetCurrentThreadId() }).unwrap();
+            let _ = fim.recv();
+        });
+        let tid = rx.recv().unwrap();
+        let nasc = nasc_thread(tid);
+        assert_ne!(nasc, 0);
+        st.hooks32.insert(tid);
+        st.nasc.insert(tid, nasc);
+        st.recolher32();
+        assert_eq!(st.hooks32.len(), 1);
+        assert_eq!(st.nasc[&tid], nasc);
+        sair.send(()).unwrap();
+        alvo.join().unwrap();
+        st.recolher32();
+        assert!(st.hooks32.is_empty());
+        assert_eq!(st.nasc.len(), 1);
+        assert_eq!(st.nasc[&atual], inicio);
+    }
+
+    #[test]
+    fn distingue_tid_reutilizado() {
+        let mut st = S::default();
+        let tid = unsafe { GetCurrentThreadId() };
+        let inicio = nasc_thread(tid);
+        assert_ne!(inicio, 0);
+        st.hooks32.insert(tid);
+        st.nasc.insert(tid, inicio + 1);
+        st.recolher32();
+        assert!(st.hooks32.is_empty() && st.nasc.is_empty());
+    }
+}
+
 fn load_list(f: &str, criar: bool) {
     match std::fs::read_to_string(f) {
         Ok(t) => {
@@ -320,27 +422,34 @@ fn class_of(h: HWND) -> String {
     String::from_utf16_lossy(&c[..n.max(0) as usize])
 }
 
-// Uma lista de PIDs evita abrir cada processo na thread da interface. Um buffer
-// cheio pode estar truncado. Nesse caso nunca descarte decisões com base nele.
-fn limpar_permissoes(cache: &mut HashMap<u32, Permissao>) {
+/// Os PIDs de todos os processos, em ordem crescente, sem abrir nenhum (bem mais barato que um retrato do toolhelp).
+/// Um buffer cheio pode estar truncado: nesse caso, e numa falha, None.
+pub(crate) fn pids_abertos() -> Option<Vec<u32>> {
     use comum::windows::Win32::System::ProcessStatus::EnumProcesses;
     let mut pids = vec![0u32; 1024];
     loop {
         let mut usados = 0;
         let bytes = std::mem::size_of_val(pids.as_slice()) as u32;
         if unsafe { EnumProcesses(pids.as_mut_ptr(), bytes, &mut usados) }.is_err() || usados == 0 {
-            return;
+            return None;
         }
         if usados < bytes {
             pids.truncate(usados as usize / std::mem::size_of::<u32>());
             break;
         }
         if pids.len() >= 65536 {
-            return;
+            return None;
         }
         pids.resize(pids.len() * 2, 0);
     }
     pids.sort_unstable();
+    Some(pids)
+}
+
+// Uma lista de PIDs evita abrir cada processo na thread da interface. Sem a lista
+// inteira nunca descarte decisões com base nela.
+fn limpar_permissoes(cache: &mut HashMap<u32, Permissao>) {
+    let Some(pids) = pids_abertos() else { return };
     // Se o Windows reusou um PID, allowed ainda confere a hora de criação.
     cache.retain(|pid, _| pids.binary_search(pid).is_ok());
     if cache.capacity() > 4 * cache.len().max(32) {
@@ -399,10 +508,13 @@ fn allowed(h: HWND, pid: u32, is32: &mut bool) -> Permissao {
             }
             return p.clone();
         }
-        let mut path = [0u16; 260];
+        let mut path = [0u16; 1024];
         let mut n = path.len() as u32;
-        let _ = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n);
-        let path = String::from_utf16_lossy(&path[..n as usize]);
+        let path = if QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n).is_ok() {
+            String::from_utf16_lossy(&path[..n as usize])
+        } else {
+            String::new()
+        };
         // apps da Loja: só os de confiança total; os em contêiner (UWP) não carregam a DLL
         let (mut container, mut admin) = (false, false);
         let mut tok = HANDLE::default();
@@ -486,7 +598,7 @@ fn candidate(h: HWND) -> i32 {
         }
         let st = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
-        if st.contains(WS_CHILD) || ex.contains(WS_EX_TOOLWINDOW) {
+        if st.contains(WS_CHILD) || ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) || ex.contains(WS_EX_TRANSPARENT) {
             return 0;
         }
         let mut wr = RECT::default();
@@ -1013,6 +1125,7 @@ fn soltar() {
         }
     }
     st.hooks32.clear();
+    st.nasc.clear();
     st.proc_ok.clear();
     st.ultima_limpeza_proc = None;
     if let Some(host) = host32() {
@@ -1057,7 +1170,6 @@ pub fn stop() {
         let _ = EnumWindows(Some(undo_send_cb), LPARAM(undo as isize));
     }
     soltar();
-    st.nasc.clear();
 }
 
 // ---- Integração opcional do Zen Browser (userChrome.css + user.js): esconde os botões do Windows no topo direito

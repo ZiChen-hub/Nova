@@ -104,11 +104,13 @@ pub fn posicao() -> (i32, i32) {
     (p.x, p.y)
 }
 
-/// clica (vezes = 1 ou 2) com o ponteiro indo primeiro para x,y
+/// clica (vezes = 1 ou 2) com o ponteiro indo primeiro para x,y; depois devolve o ponteiro para onde a pessoa
+/// estava (se ela não tiver mexido no meio tempo), para não “roubar” o mouse
 pub fn click(x: i32, y: i32, botao: Botao, vezes: u32) -> Result<String, String> {
     if pessoa_presiona() {
         return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
     }
+    let casa = posicao();
     mover(x, y)?;
     std::thread::sleep(Duration::from_millis(40));
     let (baixo, cima) = botao.flags();
@@ -119,6 +121,13 @@ pub fn click(x: i32, y: i32, botao: Botao, vezes: u32) -> Result<String, String>
         envia(&[mouse(baixo, 0, 0, 0)])?;
         std::thread::sleep(Duration::from_millis(25));
         envia(&[mouse(cima, 0, 0, 0)])?;
+    }
+    // 点击后把系统指针轻轻放回原处（右键菜单/中键不还原，避免菜单悬停项乱跳）
+    if botao == Botao::Esquerdo && casa != (x, y) {
+        std::thread::sleep(Duration::from_millis(28));
+        if posicao() == (x, y) {
+            let _ = mover(casa.0, casa.1);
+        }
     }
     Ok(format!("clicked {x},{y}"))
 }
@@ -181,6 +190,59 @@ pub fn teclas(combo: &str) -> Result<String, String> {
         }
     }
     Ok(format!("pressed {combo}"))
+}
+
+/// 把 "ctrl+shift+a" 或 "ctrl" 解析成虚拟键列表（用于 hold/release）
+fn vks_de_combo(combo: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
+    let partes: Vec<String> = combo.split('+').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
+    if partes.is_empty() {
+        return Err("empty key combination".into());
+    }
+    let mut out = Vec::new();
+    for p in &partes {
+        let vk = match p.as_str() {
+            "ctrl" | "control" => VK_CONTROL,
+            "shift" => VK_SHIFT,
+            "alt" | "menu" => VK_MENU,
+            "win" | "meta" | "cmd" => VK_LWIN,
+            outro => vk_de(outro)?,
+        };
+        out.push(vk);
+    }
+    Ok(out)
+}
+
+/// 按住组合键不放（直到 soltar），例如按住 Ctrl 再逐个点击多选
+pub fn segurar(combo: &str) -> Result<String, String> {
+    if pessoa_presiona() {
+        return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
+    }
+    let vks = vks_de_combo(combo)?;
+    let entradas: Vec<INPUT> = vks.iter().map(|v| tecla(*v, false, MARCA)).collect();
+    envia(&entradas)?;
+    if let Ok(mut p) = PRESAS.lock() {
+        for v in &vks {
+            if !p.contains(&v.0) {
+                p.push(v.0);
+            }
+        }
+    }
+    Ok(format!("holding {combo}"))
+}
+
+/// 松开 hold 按住的键
+pub fn soltar(combo: &str) -> Result<String, String> {
+    let vks = vks_de_combo(combo)?;
+    let entradas: Vec<INPUT> = vks.iter().rev().map(|v| tecla(*v, true, MARCA)).collect();
+    envia(&entradas)?;
+    if let Ok(mut p) = PRESAS.lock() {
+        for v in &vks {
+            if let Some(i) = p.iter().position(|x| *x == v.0) {
+                p.remove(i);
+            }
+        }
+    }
+    Ok(format!("released {combo}"))
 }
 
 fn vk_de(nome: &str) -> Result<VIRTUAL_KEY, String> {
@@ -256,9 +318,17 @@ pub fn hover(x: i32, y: i32) -> Result<String, String> {
 
 /// rola com o ponteiro em x,y: listas, paineis e paginas so rolam sob o cursor
 pub fn rolar_em(x: i32, y: i32, para_cima: bool, passos: u32) -> Result<String, String> {
+    let casa = posicao();
     mover(x, y)?;
     std::thread::sleep(Duration::from_millis(60));
-    rolar(para_cima, passos)?;
+    let r = rolar(para_cima, passos);
+    if casa != (x, y) {
+        std::thread::sleep(Duration::from_millis(30));
+        if posicao() == (x, y) {
+            let _ = mover(casa.0, casa.1);
+        }
+    }
+    r?;
     Ok(format!("scrolled {} {passos} at {x},{y}", if para_cima { "up" } else { "down" }))
 }
 
@@ -368,6 +438,7 @@ pub fn arrastar(de: (i32, i32), ate: (i32, i32)) -> Result<String, String> {
     if pessoa_presiona() {
         return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
     }
+    let casa = posicao();
     mover(de.0, de.1)?;
     std::thread::sleep(Duration::from_millis(60));
     envia(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
@@ -384,6 +455,12 @@ pub fn arrastar(de: (i32, i32), ate: (i32, i32)) -> Result<String, String> {
     envia(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
     if let Ok(mut b) = BOTOES.lock() {
         b.retain(|x| *x != Botao::Esquerdo);
+    }
+    if casa != ate {
+        std::thread::sleep(Duration::from_millis(40));
+        if posicao() == ate {
+            let _ = mover(casa.0, casa.1);
+        }
     }
     Ok(format!("dragged {},{ } to {},{}", de.0, de.1, ate.0, ate.1))
 }

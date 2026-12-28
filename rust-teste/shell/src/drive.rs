@@ -13,9 +13,32 @@ struct ConfirmacaoNova;
 
 impl Consent for ConfirmacaoNova {
     fn pedir(&self, risco: Risco, detalhe: &str) -> bool {
-        use comum::windows::Win32::UI::WindowsAndMessaging::*;
         let _ = risco;
-        let texto = format!("Jarvis quer: {detalhe}\n\nPermitir esta acao?");
+        // 使用 Nova/macOS 风格的系统告警（alertas::perguntar），代替老气的 Windows MessageBox
+        let p = crate::alertas::Pergunta {
+            titulo: "Jarvis 操作确认".into(),
+            info: format!("Jarvis 想要执行一个不可撤销的操作：\n\n{detalhe}\n\n允许这次操作吗？"),
+            botoes: vec![("取消".into(), 0), ("允许".into(), 0)],
+            padrao: 1,
+            cancelar: Some(0),
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+        let mostrado = crate::alertas::perguntar(
+            p,
+            comum::windows::Win32::Foundation::HWND::default(),
+            None,
+            Box::new(move |i, _| {
+                let _ = tx.send(i == 1);
+            }),
+            None,
+        );
+        if mostrado {
+            return rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or(false);
+        }
+        // 极少数无法显示 Nova 告警时退回系统确认框，避免静默执行危险操作
+        use comum::windows::Win32::UI::WindowsAndMessaging::*;
+        let texto = format!("Jarvis 想要执行：{detalhe}\n\n允许这次操作吗？");
         let corpo = comum::wz(&texto);
         let titulo = comum::wz("Nova");
         unsafe {
@@ -124,7 +147,9 @@ fn indice(v: &serde_json::Value) -> usize {
 fn centro_de(h: isize, alvo: &str, idx: usize) -> Result<(i32, i32, String), String> {
     let m = motor();
     if let Some(n) = m.achar(h, alvo)? {
-        return Ok((n.x + n.largura / 2, n.y + n.altura / 2, n.nome));
+        if !n.fora_da_tela && n.habilitado && n.largura > 0 && n.altura > 0 {
+            return Ok((n.x + n.largura / 2, n.y + n.altura / 2, n.nome));
+        }
     }
     match centro_ocr(alvo, idx) {
         Some((x, y, t)) => Ok((x, y, t)),
@@ -134,7 +159,8 @@ fn centro_de(h: isize, alvo: &str, idx: usize) -> Result<(i32, i32, String), Str
 
 /// o centro da linha do OCR que casa com o texto (índice = qual das que casam)
 fn centro_ocr(alvo: &str, idx: usize) -> Option<(i32, i32, String)> {
-    let (linhas, _) = crate::visao::achar_ocr(alvo);
+    // 点击前用新鲜的整屏 OCR + 词级精确边框定位，避免点到整行中间或旧画面上的旧位置
+    let (linhas, _) = crate::visao::achar_ocr_clique(alvo);
     linhas.get(idx).map(|l| (l.x + l.w / 2, l.y + l.h / 2, l.texto.clone()))
 }
 
@@ -145,7 +171,11 @@ fn sem_quebra(t: &str) -> String {
 
 /// a UI Automation desta janela tem esse texto? (senão o OCR da tela decide)
 fn uia_tem(h: isize, alvo: &str) -> bool {
-    motor().achar_todos(h, alvo).map(|v| !v.is_empty()).unwrap_or(false)
+    // 只有“可见且可用”的无障碍元素才算命中；隐藏/离屏/禁用的元素交给 OCR 兜底
+    motor()
+        .achar_todos(h, alvo)
+        .map(|v| v.iter().any(|n| !n.fora_da_tela && n.habilitado && n.largura > 0 && n.altura > 0))
+        .unwrap_or(false)
 }
 
 /// o texto clicado por OCR é de risco (enviar, pagar, apagar)? A trava da UI Automation não o vê: pergunta aqui,
@@ -435,6 +465,14 @@ pub fn executar(tool: &str, args: &str) -> String {
                 "keys" => match texto(&v, "keys") {
                     Some(t) => Acao::Teclas(t),
                     None => return "ERROR: keys needs keys (e.g. ctrl+s)".into(),
+                },
+                "hold" | "key_down" => match texto(&v, "keys").or_else(|| texto(&v, "key")) {
+                    Some(t) => Acao::Segurar(t),
+                    None => return "ERROR: hold needs keys (e.g. ctrl, shift)".into(),
+                },
+                "release" | "key_up" => match texto(&v, "keys").or_else(|| texto(&v, "key")) {
+                    Some(t) => Acao::Soltar(t),
+                    None => return "ERROR: release needs keys (e.g. ctrl, shift)".into(),
                 },
                 "scroll" => {
                     let dir = texto(&v, "direction").unwrap_or_else(|| "up".into());

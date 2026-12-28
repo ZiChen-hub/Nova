@@ -40,17 +40,15 @@ pub fn risco_da(acao: &Acao) -> Risco {
         Acao::ClickNoTexto { texto } => risco_do_texto(texto),
         Acao::ClickNoTextoIndice { texto, .. } => risco_do_texto(texto),
         Acao::DuploClickNoTexto { texto, .. } => risco_do_texto(texto),
-        // teclas que costumam fechar/confirmar algo irreversivel
+        // teclas que costumam apagar/confirmar algo irreversivel (fechar janela e' reversivel: nao pede confirmacao)
         Acao::Teclas(t) => {
             let t = t.to_lowercase().replace(' ', "");
-            if t == "alt+f4" || t == "ctrl+shift+delete" || t == "shift+delete" || t == "alt+prtsc" {
+            if t == "ctrl+shift+delete" || t == "shift+delete" || t == "alt+prtsc" {
                 Risco::Grave
             } else {
                 Risco::Nenhum
             }
         }
-        // fechar uma janela pode perder trabalho nao salvo
-        Acao::EstadoJanela { estado, .. } if estado == "close" || estado == "fechar" => Risco::Grave,
         _ => Risco::Nenhum,
     }
 }
@@ -78,6 +76,8 @@ pub fn descrever(acao: &Acao) -> String {
         Acao::EsperarElemento { texto, aparecer, segundos } => format!("wait up to {segundos}s for \"{texto}\" to {}", if *aparecer { "appear" } else { "disappear" }),
         Acao::EsperarJanela { titulo, aparecer, segundos } => format!("wait up to {segundos}s for window \"{titulo}\" to {}", if *aparecer { "appear" } else { "close" }),
         Acao::Pausa { ms } => format!("pause {ms} ms"),
+        Acao::Segurar(t) => format!("hold {t}"),
+        Acao::Soltar(t) => format!("release {t}"),
     }
 }
 
@@ -90,7 +90,8 @@ mod tests {
         assert_eq!(risco_da(&Acao::ClickNoTexto { texto: "Send".into() }), Risco::Grave);
         assert_eq!(risco_da(&Acao::ClickNoTexto { texto: "立即支付".into() }), Risco::Grave);
         assert_eq!(risco_da(&Acao::ClickNoTexto { texto: "取消".into() }), Risco::Nenhum);
-        assert_eq!(risco_da(&Acao::Teclas("alt+f4".into())), Risco::Grave);
+        assert_eq!(risco_da(&Acao::Teclas("alt+f4".into())), Risco::Nenhum);
+        assert_eq!(risco_da(&Acao::EstadoJanela { titulo: "Chrome".into(), estado: "close".into() }), Risco::Nenhum);
         assert_eq!(risco_da(&Acao::Teclas("shift+delete".into())), Risco::Grave);
         assert_eq!(risco_da(&Acao::Teclas("ctrl+s".into())), Risco::Nenhum);
         assert_eq!(risco_do_texto("永久删除"), Risco::Grave);

@@ -39,6 +39,24 @@ fn guarda<R>(padrao: R, f: impl FnOnce() -> R) -> R {
 fn guarda_com<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(E_UNEXPECTED.into()))
 }
+// The windows crate maps both S_OK and S_FALSE to Ok(()) for OnFileOk.
+fn finish_file_ok(st: &RefCell<Estado>, result: HRESULT, retry: impl FnOnce() -> Result<()>) -> Result<()> {
+    if result == S_OK {
+        return Ok(());
+    }
+    {
+        let mut st = st.borrow_mut();
+        st.chosen = false;
+        st.results.clear();
+    }
+    if result == S_FALSE {
+        // Advise also registered the application's events on the native dialog.
+        // The native dialog can stay open and honor further rejections.
+        return retry();
+    }
+    result.ok()
+}
+
 static SELF: AtomicIsize = AtomicIsize::new(0);
 const CLSID_OPEN: GUID = GUID::from_u128(0xDC1C5A9C_E88A_4DDE_A5A1_60F82A20AEF7);
 const CLSID_SAVE: GUID = GUID::from_u128(0xC0B4E2F3_BA21_4773_8DBA_335EC946EB8B);
@@ -66,10 +84,27 @@ fn real_factory(clsid: &GUID) -> Result<IClassFactory> {
         Ok(IClassFactory::from_raw(out))
     }
 }
+/// o Shell do Nova está aberto? (a janela de mensagens dele, ou a barra de menus)
+fn shell_rodando() -> bool {
+    unsafe {
+        use comum::windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, HWND_MESSAGE};
+        FindWindowExW(HWND_MESSAGE, None, w!("ShellMensagens"), PCWSTR::null()).map(|h| !h.0.is_null()).unwrap_or(false)
+            || FindWindowW(w!("ShellBarraDeMenus"), PCWSTR::null()).map(|h| !h.0.is_null()).unwrap_or(false)
+    }
+}
 /// programa na lista? (%APPDATA%\Shell\dialogo.txt, um .exe por linha; "*" = todos)
 fn allowed() -> bool {
     let exe = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();
     if exe == "arquivos.exe" || exe == "novafinder.exe" {
+        return false;
+    }
+    // o Nova fechado: a janela de Abrir/Salvar volta a ser a do Windows (o registro da troca continua até a
+    // desinstalação, mas sem o Shell rodando ela não entra)
+    if !shell_rodando() {
+        return false;
+    }
+    // issue #1083: com "Abrir pastas no Finder" desligado, o diálogo original volta nos apps também
+    if comum::ajustes::setting("finder_padrao", "1") == "0" {
         return false;
     }
     // Adobe Illustrator (issue #486): o Salvar Como abria as duas janelas, a do Windows e o Finder; fica a original
@@ -115,6 +150,16 @@ fn nomes_do_campo(results: &[String]) -> String {
         _ => results.iter().map(|r| format!("\"{}\"", file_name(r))).collect::<Vec<_>>().join(" "),
     }
 }
+/// "Texto|*.txt||Todos|*.*": os tipos como o Finder lê em --tipos. Um '|' no nome ou um padrão vazio se misturava com o
+/// separador: o padrão lido não servia para nenhum arquivo e a janela só mostrava pastas (issue #615)
+fn tipos_do_cmd(tipos: &[(String, String)]) -> String {
+    let um = |(nome, padrao): &(String, String)| {
+        let padrao = padrao.replace('|', ";");
+        let padrao = if padrao.trim_matches([' ', ';']).is_empty() { "*.*" } else { padrao.as_str() };
+        format!("{}|{padrao}", nome.replace('|', " "))
+    };
+    tipos.iter().map(um).collect::<Vec<_>>().join("||")
+}
 /// aspas do jeito que o CommandLineToArgvW do Finder entende: barras antes de aspa dobram e aspas internas são escapadas
 /// (só pôr aspas em volta quebrava tudo com uma pasta "D:\": issue #19)
 fn q(s: &str) -> String {
@@ -154,8 +199,8 @@ impl Drop for Vez {
         ATIVO.store(0, Ordering::SeqCst);
     }
 }
-/// a janela visível do Finder que já atende este processo vem para a frente
-fn traz_o_finder(pid: u32) {
+/// a janela visível do Finder que já atende este processo
+fn janela_do_finder(pid: u32) -> Option<HWND> {
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
         let mut p = 0u32;
         GetWindowThreadProcessId(h, Some(&mut p));
@@ -171,13 +216,42 @@ fn traz_o_finder(pid: u32) {
         TRUE
     }
     if pid == 0 || pid == EM_PREPARO {
-        return;
+        return None;
     }
     let mut alvo = (pid, HWND::default());
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut alvo as *mut _ as isize));
-        if !alvo.1 .0.is_null() {
-            let _ = SetForegroundWindow(alvo.1);
+    }
+    (!alvo.1 .0.is_null()).then_some(alvo.1)
+}
+/// ... vem para a frente
+fn traz_o_finder(pid: u32) {
+    if let Some(h) = janela_do_finder(pid) {
+        unsafe {
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+/// Waits for the picker while the program's messages keep running. False when the program is quitting or the wait
+/// fails: WM_QUIT goes back to the queue for the program's own loop instead of being lost here.
+unsafe fn espera_o_finder(processo: HANDLE) -> bool {
+    loop {
+        let w_ = MsgWaitForMultipleObjects(Some(&[processo]), false, INFINITE, QS_ALLINPUT);
+        if w_ == WAIT_OBJECT_0 {
+            return true;
+        }
+        if w_ == WAIT_FAILED {
+            log("  falha ao esperar o Finder");
+            return false;
+        }
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            if m.message == WM_QUIT {
+                PostQuitMessage(m.wParam.0 as i32);
+                return false;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
         }
     }
 }
@@ -218,7 +292,7 @@ struct Estado {
     file_name: String,
     ok_label: String,
     def_ext: String,
-    events: Option<IFileDialogEvents>,
+    events: Vec<(u32, IFileDialogEvents)>,
     // o que foi escolhido no Finder
     chosen: bool,
     results: Vec<String>,
@@ -308,7 +382,7 @@ impl IModalWindow_Impl for $t {
                     cmd += " --sem-confirmar";
                 }
                 if !st.types.is_empty() {
-                    let t = st.types.iter().map(|(d, sp)| format!("{d}|{sp}")).collect::<Vec<_>>().join("||");
+                    let t = tipos_do_cmd(&st.types);
                     cmd += &format!(" --tipos {} --tipo {}", q(&t), st.type_index.max(1) - 1);
                 }
                 if !st.file_name.is_empty() {
@@ -327,9 +401,9 @@ impl IModalWindow_Impl for $t {
                 }
                 log(&format!("Show: {cmd}"));
                 drop(st);
-                if !root.0.is_null() {
-                    let _ = EnableWindow(root, false); // modal, como o original (antes de o Finder aparecer: sem 2º clique)
-                }
+                // modal, como o original (antes de o Finder aparecer: sem 2º clique); EnableWindow devolve se já estava
+                // desabilitada, e então continua assim na volta
+                let reabilita = !root.0.is_null() && !EnableWindow(root, false).as_bool();
                 let processo = match pela_reserva(&cmd) {
                     Some((hp, pid)) => {
                         // a reserva só responde depois de a janela estar na tela: este é o tempo até o 1º quadro
@@ -343,7 +417,7 @@ impl IModalWindow_Impl for $t {
                         let mut pi = PROCESS_INFORMATION::default();
                         if let Err(e) = CreateProcessW(None, PWSTR(c.as_mut_ptr()), None, None, false, PROCESS_CREATION_FLAGS(0), None, None, &si, &mut pi) {
                             log(&format!("  não abriu o Finder ({}): diálogo original", e.code().0 as u32));
-                            if !root.0.is_null() {
+                            if reabilita {
                                 let _ = EnableWindow(root, true);
                             }
                             return self.inner.Show(owner);
@@ -355,23 +429,17 @@ impl IModalWindow_Impl for $t {
                         pi.hProcess
                     }
                 };
-                loop {
-                    // espera o Finder fechar sem travar o programa (mensagens continuam)
-                    let w_ = MsgWaitForMultipleObjects(Some(&[processo]), false, INFINITE, QS_ALLINPUT);
-                    if w_ == WAIT_OBJECT_0 {
-                        break;
-                    }
-                    let mut m = MSG::default();
-                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                        let _ = TranslateMessage(&m);
-                        DispatchMessageW(&m);
-                    }
-                }
                 let mut code = 1u32;
-                let _ = GetExitCodeProcess(processo, &mut code);
+                if espera_o_finder(processo) {
+                    let _ = GetExitCodeProcess(processo, &mut code);
+                } else if let Some(h) = janela_do_finder(ATIVO.load(Ordering::SeqCst)) {
+                    let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
                 let _ = CloseHandle(processo);
-                if !root.0.is_null() {
+                if reabilita {
                     let _ = EnableWindow(root, true);
+                }
+                if !root.0.is_null() {
                     let _ = SetForegroundWindow(root);
                 }
                 let mut st = self.st.borrow_mut();
@@ -415,19 +483,27 @@ impl IModalWindow_Impl for $t {
                     }
                 }
                 let _ = self.inner.SetFileName(pc(&wz(&nomes_do_campo(&st.results))));
-                let ev = st.events.clone();
+                let evs: Vec<IFileDialogEvents> = st.events.iter().map(|(_, e)| e.clone()).collect();
                 let tipo_mudou = !st.types.is_empty() && st.type_index != tipo_antes;
+                let tipo_novo = st.type_index;
                 drop(st);
-                if let Some(ev) = ev {
+                if !evs.is_empty() {
                     if let Ok(me) = self.cast::<IFileDialog>() {
                         // Discord (build-66): o Photoshop/Illustrator e outros só trocam o formato no OnTypeChange, como no
                         // diálogo do Windows. Sem ele, "Salvar uma cópia" em PDF continuava PSD (pedia para substituir o
                         // .psd) e o "Salvar como" com outro tipo voltava para a extensão antiga
                         if tipo_mudou {
-                            log(&format!("  OnTypeChange: tipo {tipo_antes} -> {}", self.st.borrow().type_index));
-                            let _ = ev.OnTypeChange(&me);
+                            log(&format!("  OnTypeChange: tipo {tipo_antes} -> {tipo_novo}"));
+                            for ev in &evs {
+                                let _ = ev.OnTypeChange(&me);
+                            }
                         }
-                        let _ = ev.OnFileOk(&me);
+                        for ev in &evs {
+                            let result = (Interface::vtable(ev).OnFileOk)(Interface::as_raw(ev), Interface::as_raw(&me));
+                            if result != S_OK {
+                                return finish_file_ok(&self.st, result, || self.inner.Show(owner));
+                            }
+                        }
                     }
                 }
                 Ok(())
@@ -438,15 +514,18 @@ impl IModalWindow_Impl for $t {
 impl IFileDialog_Impl for $t {
     fn SetFileTypes(&self, n: u32, s: *const COMDLG_FILTERSPEC) -> Result<()> {
         crate::guarda_com(|| {
+            if n > 0 && s.is_null() {
+                return Err(Error::from(E_POINTER));
+            }
+            let specs = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(s, n as usize) } };
             let mut st = self.st.borrow_mut();
             st.types.clear();
-            for i in 0..n as usize {
-                let f = unsafe { &*s.add(i) };
+            for f in specs {
                 let name = if f.pszName.is_null() { String::new() } else { unsafe { f.pszName.to_string().unwrap_or_default() } };
                 let spec = if f.pszSpec.is_null() { "*.*".to_string() } else { unsafe { f.pszSpec.to_string().unwrap_or_default() } };
                 st.types.push((name, spec));
             }
-            unsafe { self.inner.SetFileTypes(std::slice::from_raw_parts(s, n as usize)) }
+            unsafe { self.inner.SetFileTypes(specs) }
         })
     }
     fn SetFileTypeIndex(&self, i: u32) -> Result<()> {
@@ -466,16 +545,18 @@ impl IFileDialog_Impl for $t {
     }
     fn Advise(&self, e: Option<&IFileDialogEvents>) -> Result<u32> {
         crate::guarda_com(|| {
+            let cookie = unsafe { self.inner.Advise(e)? };
             if let Some(e) = e {
-                self.st.borrow_mut().events = Some(e.clone());
+                self.st.borrow_mut().events.push((cookie, e.clone()));
             }
-            unsafe { self.inner.Advise(e) }
+            Ok(cookie)
         })
     }
     fn Unadvise(&self, c: u32) -> Result<()> {
         crate::guarda_com(|| {
-            self.st.borrow_mut().events = None;
-            unsafe { self.inner.Unadvise(c) }
+            let r = unsafe { self.inner.Unadvise(c) };
+            self.st.borrow_mut().events.retain(|(k, _)| *k != c);
+            r
         })
     }
     fn SetOptions(&self, o: FILEOPENDIALOGOPTIONS) -> Result<()> {
@@ -980,6 +1061,9 @@ impl IClassFactory_Impl for Factory_Impl {
 #[no_mangle]
 pub unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, o: *mut *mut core::ffi::c_void) -> HRESULT {
     crate::guarda(E_UNEXPECTED, || {
+        if clsid.is_null() || iid.is_null() || o.is_null() {
+            return E_POINTER;
+        }
         let clsid = *clsid;
         if clsid != CLSID_OPEN && clsid != CLSID_SAVE {
             return CLASS_E_CLASSNOTAVAILABLE;
@@ -1019,12 +1103,75 @@ fn _usa(x: &[u16]) -> String {
     from_w(x)
 }
 
+#[test]
+fn honors_a_file_ok_veto_without_returning_the_rejected_selection() {
+    let state = |chosen| RefCell::new(Estado { chosen, results: vec!["draft.txt".into()], ..Default::default() });
+    let rejected = state(true);
+    let retried = std::cell::Cell::new(false);
+    finish_file_ok(&rejected, S_FALSE, || {
+        retried.set(true);
+        assert!(!rejected.borrow().chosen);
+        assert!(rejected.borrow().results.is_empty());
+        Ok(())
+    }).unwrap();
+    assert!(retried.get());
+
+    let accepted = state(true);
+    finish_file_ok(&accepted, S_OK, || panic!("accepted selection reopened")).unwrap();
+    assert!(accepted.borrow().chosen);
+    assert!(finish_file_ok(&accepted, E_FAIL, || panic!("failed callback reopened")).is_err());
+    assert!(accepted.borrow().results.is_empty());
+}
+
+#[cfg(test)]
+mod espera_testes {
+    use super::*;
+
+    #[test]
+    fn waiting_returns_on_failure_and_keeps_the_quit_message() {
+        unsafe {
+            // a null handle makes the wait fail
+            assert!(!espera_o_finder(HANDLE::default()));
+            let busy = comum::windows::Win32::System::Threading::CreateEventW(None, true, false, None).unwrap();
+            PostQuitMessage(42);
+            assert!(!espera_o_finder(busy));
+            let mut m = MSG::default();
+            assert!(PeekMessageW(&mut m, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool());
+            assert_eq!(m.wParam.0, 42);
+            let _ = CloseHandle(busy);
+        }
+    }
+}
+
 #[cfg(test)]
 mod testes {
-    use super::nomes_do_campo;
+    use super::{nomes_do_campo, tipos_do_cmd};
+    /// a mesma leitura do --tipos no Finder (apps/finder/src/main.rs)
+    fn le(cmd: &str) -> Vec<(&str, &str)> {
+        cmd.split("||").filter_map(|um| um.split_once('|')).collect()
+    }
+    #[test]
+    fn tipos_com_barra_ou_sem_padrao_chegam_inteiros() {
+        let t = |n: &str, p: &str| (n.to_string(), p.to_string());
+        assert_eq!(le(&tipos_do_cmd(&[t("Texto", "*.txt;*.md"), t("Todos", "*.*")])), [("Texto", "*.txt;*.md"), ("Todos", "*.*")]);
+        assert_eq!(le(&tipos_do_cmd(&[t("Anexos", ""), t("Todos", "*.*")])), [("Anexos", "*.*"), ("Todos", "*.*")]);
+        assert_eq!(le(&tipos_do_cmd(&[t("", ""), t("Fotos|Vídeos", "*.png|*.mp4")])), [("", "*.*"), ("Fotos Vídeos", "*.png;*.mp4")]);
+    }
     #[test]
     fn um_nome_ou_varios_entre_aspas() {
         assert_eq!(nomes_do_campo(&[r"C:\a\x.png".into()]), "x.png");
         assert_eq!(nomes_do_campo(&[r"C:\a\x.png".into(), r"C:\a\y z.jpg".into()]), r#""x.png" "y z.jpg""#);
+    }
+    #[test]
+    fn dll_get_class_object_rejects_null_pointers() {
+        use comum::windows::core::GUID;
+        use comum::windows::Win32::Foundation::E_POINTER;
+        unsafe {
+            let mut out: *mut core::ffi::c_void = std::ptr::null_mut();
+            let g = GUID::zeroed();
+            assert_eq!(crate::DllGetClassObject(std::ptr::null(), &g, &mut out), E_POINTER);
+            assert_eq!(crate::DllGetClassObject(&g, std::ptr::null(), &mut out), E_POINTER);
+            assert_eq!(crate::DllGetClassObject(&g, &g, std::ptr::null_mut()), E_POINTER);
+        }
     }
 }

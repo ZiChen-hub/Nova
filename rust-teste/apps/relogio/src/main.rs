@@ -1420,12 +1420,25 @@ fn add_city(scr: POINT) {
         }
     }
 }
+/// "7:30", "0730", "19h30", "7 pm": the time in 24 hours
 fn parse_time(s: &str) -> Option<(i32, i32)> {
-    let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-    if d.is_empty() {
+    let s = s.trim().to_lowercase();
+    let parts: Vec<&str> = s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).collect();
+    let (mut hh, mm): (i32, i32) = match parts[..] {
+        [d] if d.len() <= 2 => (d.parse().ok()?, 0),
+        [d] => (d[..d.len() - 2].parse().ok()?, d[d.len() - 2..].parse().ok()?),
+        [h, m, ..] => (h.parse().ok()?, m.parse().ok()?),
+        [] => return None,
+    };
+    let has = |marks: &[&str]| marks.iter().any(|m| s.contains(m));
+    let (am, pm) = (has(&["am", "a.m", "上午", "午前"]), has(&["pm", "p.m", "下午", "午後"]));
+    if pm && (1..12).contains(&hh) {
+        hh += 12;
+    } else if am && hh == 12 {
+        hh = 0;
+    } else if (am && hh > 12) || (pm && hh == 0) {
         return None;
     }
-    let (hh, mm) = if d.len() <= 2 { (d.parse().ok()?, 0) } else { (d[..d.len() - 2].parse().ok()?, d[d.len() - 2..].parse().ok()?) };
     ((0..24).contains(&hh) && (0..60).contains(&mm)).then_some((hh, mm))
 }
 fn edit_alarm_time(k: i32) {
