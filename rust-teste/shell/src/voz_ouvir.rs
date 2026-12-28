@@ -524,6 +524,24 @@ fn som_de(p: &str) -> String {
     }
     o
 }
+/// 名字前面只能是呼语/停顿词（“嘿、嗯、你好、那个、Hey、OK”等）；句中偶然提到名字不算唤醒，减少误唤醒
+fn prefixo_chamada(pre: &str) -> bool {
+    let p = so_letras(pre);
+    if p.is_empty() {
+        return true;
+    }
+    if p.chars().count() <= 2 {
+        return true;
+    }
+    const OK: &str = "嘿喂嗯啊哦噢哎诶唉你好那个请麻烦嗨";
+    p.chars().all(|c| OK.contains(c))
+}
+fn prefixo_palavras(pre: &[&str]) -> bool {
+    pre.iter().all(|w| {
+        let s = so_letras(w);
+        s.is_empty() || ["hey", "hi", "hello", "ok", "okay", "yo", "ei", "oi"].contains(&s.as_str())
+    })
+}
 /// o nome está no texto? Some(o resto depois dele). 02/12/2026: compara pelo som (b/v, ch/j, s/z/x, sem "r" antes de
 /// v/b e sem letras dobradas), em até as 6 primeiras palavras, com 1 letra de folga; quando não acha, o log diz a
 /// palavra mais parecida (só ela, não a frase), para ajustar
@@ -552,8 +570,8 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
         ];
         for al in ALIASES {
             if let Some(pos) = texto.find(al) {
-                // 名字通常在一句话开头（可带“嘿/嗯/那个”等几个字）；句中偶然出现不算唤醒，减少误唤醒
-                if texto[..pos].chars().filter(|c| c.is_alphanumeric()).count() <= 6 {
+                // 名字通常在一句话开头（可带“嘿/嗯/那个”等呼语）；句中偶然出现不算唤醒，减少误唤醒
+                if prefixo_chamada(&texto[..pos]) {
                     let mut resto = limpa_resto(&texto[pos + al.len()..]);
                     // 用户连着叫了两声“Jarvis，Jarvis”时，把剩下的重复名字也剥掉，避免把名字本身当成指令
                     for _ in 0..2 {
@@ -574,8 +592,9 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
         let p2 = "维伟威薇唯微为韦瑞睿锐蕊";
         let p3 = "斯丝思司嘶四寺";
         for i in 0..chars.len().saturating_sub(2) {
-            // 只认开头附近的名字（允许前面有“嘿”“嗯”“那个”等少量字）
-            if i > 6 {
+            // 只认开头附近的名字（前面只能有“嘿/嗯/你好/那个”等呼语）
+            let pre: String = chars[..i].iter().collect();
+            if !prefixo_chamada(&pre) {
                 break;
             }
             if p1.contains(chars[i]) {
@@ -616,7 +635,7 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
             }
             // pelo som só a palavra solta ("já vi" juntado daria "javi", que soa como o nome)
             let d = if junta == 1 { distancia(&cand, &base).min(distancia(&som_de(&cand), &base_som)) } else { distancia(&cand, &base) };
-            if d <= tol {
+            if d <= tol && prefixo_palavras(&palavras[..i]) {
                 let resto = palavras[i + junta..].join(" ");
                 return Some(resto.trim_matches(|c: char| c == ',' || c == '.' || c == '!' || c == '?' || c.is_whitespace()).to_string());
             }
