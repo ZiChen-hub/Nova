@@ -549,6 +549,10 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     if shell::setting("ilha_voz_whitelist", "0") != "1" {
         return Ok(());
     }
+    if comum::vozprint::versao_legada() {
+        log!("voz: 声纹档案是旧版格式（与新版比对不兼容），请到 设置 > Siri 与 Jarvis > 语音输入 重新录入；期间不过滤声音");
+        return Ok(());
+    }
     let lista = comum::vozprint::perfis();
     if lista.is_empty() {
         return Ok(());
@@ -576,6 +580,9 @@ pub fn whitelist_confere_wake(pcm: &[u8]) -> bool {
     if shell::setting("ilha_voz_whitelist", "0") != "1" {
         return true;
     }
+    if comum::vozprint::versao_legada() {
+        return true;
+    }
     let lista = comum::vozprint::perfis();
     if lista.is_empty() {
         return true;
@@ -594,6 +601,9 @@ pub fn whitelist_confere_wake(pcm: &[u8]) -> bool {
 pub fn whitelist_gate() -> Option<(Vec<Vec<f32>>, f32)> {
     if shell::setting("ilha_voz_whitelist", "0") != "1" {
         return None;
+    }
+    if comum::vozprint::versao_legada() {
+        return None; // 旧版声纹不兼容：重新录入前不启用实时门控，避免把本人过滤掉
     }
     let lista = comum::vozprint::perfis();
     if lista.is_empty() {

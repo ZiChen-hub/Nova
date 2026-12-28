@@ -1393,6 +1393,9 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 LIMIARES.iter().position(|x| x.0 == v).unwrap_or(1) as i32
             }, |i| set_setting("ilha_voz_whitelist_limiar", LIMIARES[(i.max(0) as usize).min(LIMIARES.len() - 1)].0)));
             let nomes = comum::vozprint::nomes();
+            if comum::vozprint::versao_legada() {
+                ia.push(note("检测到旧版声纹档案：新版改用多段声纹模板，旧档案与新版不兼容。在删除并重新录入之前不会过滤声音（避免误拦本人）。请点下方声纹后面的「删除」，再重新「录入新声纹」。"));
+            }
             if nomes.is_empty() {
                 ia.push(note("还没有录入声纹。点击下方「录入新声纹」，按提示连续说 3–4 秒话即可；可以录入多个（本人、家人等）。"));
             } else {

@@ -32,7 +32,9 @@ pub fn perfis() -> Vec<Perfil> {
 }
 
 pub fn salva(lista: &[Perfil]) {
-    let mut t = String::new();
+    // v2：多模板声纹（每个人多行同名的 1 秒窗口特征）。旧版只有一个整段均值，和现在的滑动窗口比对不兼容，
+    // 检测到旧档案时暂时不过滤声音，等用户重新录入（设置页有提示）。
+    let mut t = String::from("#vozprint-v2\n");
     for p in lista {
         let nums: Vec<String> = p.vetor.iter().map(|x| format!("{x:.5}")).collect();
         t += &format!("{}\t{}\n", p.nome.replace(['\t', '\r', '\n'], " "), nums.join(","));
@@ -122,6 +124,17 @@ pub fn remove(nome: &str) {
 
 pub fn limpa() {
     salva(&[]);
+}
+
+/// 声纹档案是旧版格式（没有 #vozprint-v2 头）：旧特征与新版比对口径不兼容，启用会把本人误拦
+pub fn versao_legada() -> bool {
+    match std::fs::read_to_string(arquivo()) {
+        Ok(t) => {
+            let t = t.trim_start_matches('\u{feff}').trim_start();
+            !t.is_empty() && !t.starts_with("#vozprint-v2")
+        }
+        Err(_) => false,
+    }
 }
 
 /// 声纹向量之间的余弦相似度（-1..1）
