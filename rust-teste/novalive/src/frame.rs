@@ -52,14 +52,21 @@ pub fn capturar() -> Result<(Vec<u8>, u32, u32), String> {
             ReleaseDC(None, tela);
             return Err("BitBlt failed".into());
         }
-        // metade do tamanho, 24 bpp BGR, vizinho mais proximo
-        let (lw, lh) = ((w as u32) / 2, (h as u32) / 2);
+        // 预览帧最大宽度 1920（保留比例），比固定半分辨率更清晰，方便模型看清小图标/小字；
+        // 工具坐标仍然使用全屏物理像素，模型做标注/点击前需要 see/zoom/find 或传 target。
+        let (lw, lh) = if w as u32 > 1920 {
+            let lw = 1920u32;
+            let lh = ((h as u64 * lw as u64) / w as u64).max(1) as u32;
+            (lw, lh)
+        } else {
+            (w as u32, h as u32)
+        };
         let mut pixels = vec![0u8; (lw * lh * 3) as usize];
         let origem = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
         for y in 0..lh {
-            let sy = (y * 2) as usize;
+            let sy = ((y as u64 * h as u64) / lh as u64) as usize;
             for x in 0..lw {
-                let sx = (x * 2) as usize;
+                let sx = ((x as u64 * w as u64) / lw as u64) as usize;
                 let i = (sy * w as usize + sx) * 4;
                 let o = ((y * lw + x) * 3) as usize;
                 pixels[o] = origem[i];

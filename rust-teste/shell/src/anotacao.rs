@@ -107,12 +107,157 @@ unsafe extern "system" fn expirou(_: HWND, _: u32, _: usize, _: u32) {
     let _ = KillTimer(None, TIMER_PONTEIRO);
 }
 
-fn num(v: &serde_json::Value, k: &str) -> f32 {
-    v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32
+fn num_any(v: &serde_json::Value, chaves: &[&str]) -> Option<f32> {
+    chaves.iter().find_map(|k| v.get(*k).and_then(|x| x.as_f64()).map(|x| x as f32))
 }
 
-/// 解析并显示标注：items 里每项 {type:"circle|rect|arrow|line|text|box", x,y,w,h, to_x,to_y, text}
+fn parse_marca(v: &serde_json::Value) -> std::result::Result<Marca, String> {
+    let tipo = v.get("type").and_then(|x| x.as_str()).unwrap_or("circle").to_lowercase();
+    let mut texto = v.get("text").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    if texto.is_empty() {
+        texto = v.get("label").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    }
+    let target_field = v.get("target").and_then(|x| x.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let to_x = num_any(v, &["to_x", "toX", "x2"]);
+    let to_y = num_any(v, &["to_y", "toY", "y2"]);
+    let x = num_any(v, &["x"]);
+    let y = num_any(v, &["y"]);
+    let mut w = num_any(v, &["w", "width"]);
+    let mut h = num_any(v, &["h", "height"]);
+    let (mut mx, mut my);
+    if let Some(r) = num_any(v, &["r", "radius"]) {
+        mx = x.unwrap_or(0.0) - r;
+        my = y.unwrap_or(0.0) - r;
+        w = Some(2.0 * r);
+        h = Some(2.0 * r);
+    } else {
+        mx = x.unwrap_or(0.0);
+        my = y.unwrap_or(0.0);
+    }
+    let mut mw = w.unwrap_or(0.0);
+    let mut mh = h.unwrap_or(0.0);
+    let e_caixa = matches!(tipo.as_str(), "circle" | "ellipse" | "oval" | "rect" | "box" | "highlight");
+    let e_linha = matches!(tipo.as_str(), "arrow" | "line");
+    let e_texto = matches!(tipo.as_str(), "text" | "label");
+
+    // 语义定位：模型常把目标名放在 text 里（尤其是指向图标的箭头），我门直接在真实屏幕上找，
+    // 绝不直接相信模型猜的坐标（之前“指一下网易云音乐”画错位置就是猜坐标）。
+    let mut alvo: Option<String> = target_field.clone();
+    if alvo.is_none() && !e_texto && !texto.is_empty() {
+        let sem_coord = x.is_none() || y.is_none() || w.is_none() || h.is_none();
+        let sem_to = to_x.is_none() && to_y.is_none();
+        if (e_linha && sem_to) || sem_coord || (x.unwrap_or(0.0) == 0.0 && y.unwrap_or(0.0) == 0.0 && (mw <= 1.0 || mh <= 1.0)) {
+            alvo = Some(texto.clone());
+        }
+    }
+    let mut resolvido = false;
+    let mut fonte = String::new();
+    if let Some(a) = &alvo {
+        match crate::drive::caixa_por_texto(a) {
+            Some((bx, by, bw, bh, src)) => {
+                mx = bx as f32;
+                my = by as f32;
+                mw = bw as f32;
+                mh = bh as f32;
+                resolvido = true;
+                fonte = src;
+            }
+            None => {
+                if target_field.is_some() {
+                    return Err(format!("target '{a}' not found on screen; call see or zoom first, or pass exact coordinates from see"));
+                }
+                // 模型给的是 text 标签且自带坐标：可能只是想在文字旁写标签；如果坐标离谱则报错
+                if e_linha && to_x.is_none() && to_y.is_none() && (mw <= 1.0 || mh <= 1.0) {
+                    return Err(format!("could not locate '{a}' on screen; call see/zoom first or pass target='visible text'"));
+                }
+            }
+        }
+    }
+
+    let mut txt_final = to_x;
+    let mut txt_final_y = to_y;
+    if e_linha {
+        if txt_final.is_none() || txt_final_y.is_none() {
+            // 没有给终点：把 x,y,w,h 当作目标框，从左上外侧画箭头指向中心
+            if mw <= 1.0 || mh <= 1.0 {
+                if x.is_some() && y.is_some() {
+                    // 只给了一个点：围绕它做一个小目标框
+                    mx = x.unwrap() - 22.0;
+                    my = y.unwrap() - 14.0;
+                    mw = 44.0;
+                    mh = 28.0;
+                } else {
+                    return Err("arrow/line needs to_x/to_y or a target box (x,y,w,h) or target='visible text'".into());
+                }
+            }
+            let cx = mx + mw / 2.0;
+            let cy = my + mh / 2.0;
+            txt_final = Some(cx);
+            txt_final_y = Some(cy);
+            mx = (cx - mw / 2.0 - 90.0).max(2.0);
+            my = (cy - mh / 2.0 - 70.0).max(2.0);
+            mw = 0.0;
+            mh = 0.0;
+        } else if x.is_none() || y.is_none() {
+            return Err("arrow/line with to_x/to_y needs start x,y".into());
+        }
+    } else if e_caixa {
+        if mw <= 1.0 || mh <= 1.0 {
+            return Err(format!("{tipo} needs x,y,w,width,h,height or target='visible text'"));
+        }
+        if resolvido {
+            // 给命中框留一点边距，圈起来更明显
+            mx -= 8.0;
+            my -= 8.0;
+            mw += 16.0;
+            mh += 16.0;
+        }
+    } else if e_texto {
+        if texto.trim().is_empty() {
+            return Err("text annotation needs text".into());
+        }
+        if x.is_none() || y.is_none() {
+            if let Some(a) = &alvo {
+                // text + target：写在目标框上方
+                // 这里已在前面解析出框（target_field 或 text）
+                mx = mx;
+                my = my;
+            } else {
+                return Err("text annotation needs x,y".into());
+            }
+        }
+    }
+
+    // 没经过语义定位的坐标标注：必须先调用过 see/zoom/find（防止模型凭空猜位置）
+    if !resolvido && !e_texto && !crate::visao::olhou_recente(120_000) {
+        return Err("you have not looked at the screen recently. Call see or zoom first and use the returned coordinates, or pass target='visible text' so I can locate it precisely.".into());
+    }
+    // 屏幕范围检查
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN) as f32;
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN) as f32;
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN) as f32;
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN) as f32;
+        if mx < vx - 120.0 || my < vy - 120.0 || mx > vx + vw + 120.0 || my > vy + vh + 120.0 {
+            return Err(format!("coordinates {mx:.0},{my:.0} are outside the screen ({}x{} at {:.0},{:.0})", vw, vh, vx, vy));
+        }
+    }
+    let _ = fonte;
+    Ok(Marca {
+        tipo: tipo.clone(),
+        x: mx,
+        y: my,
+        w: mw.max(0.0),
+        h: mh.max(0.0),
+        to_x: txt_final.unwrap_or(0.0),
+        to_y: txt_final_y.unwrap_or(0.0),
+        texto: if resolvido && matches!(tipo.as_str(), "arrow" | "line") && texto.trim().is_empty() { alvo.clone().unwrap_or_default() } else { texto },
+    })
+}
+
+/// 解析并显示标注：items 里每项 {type:"circle|rect|arrow|line|text|box", x,y,w|width,h|height, to_x,to_y, target|text}
 pub(crate) fn ferramenta_mark(args: &str) -> String {
+    crate::log!("live: mark args={}", args.chars().take(500).collect::<String>());
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     let arr = v
         .get("items")
@@ -120,47 +265,43 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
         .cloned()
         .or_else(|| v.as_array().cloned())
         .unwrap_or_default();
-    if arr.is_empty() {
-        // 单个对象也接受
-        if v.get("type").is_some() {
-            let mut m = Marca { tipo: v.get("type").and_then(|x| x.as_str()).unwrap_or("circle").to_lowercase(), ..Default::default() };
-            m.x = num(&v, "x");
-            m.y = num(&v, "y");
-            m.w = num(&v, "w").max(1.0);
-            m.h = num(&v, "h").max(1.0);
-            m.to_x = num(&v, "to_x").max(num(&v, "toX"));
-            m.to_y = num(&v, "to_y").max(num(&v, "toY"));
-            m.texto = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            if let Ok(mut g) = marcas().lock() {
-                if g.len() >= MAX_MARCAS {
-                    g.remove(0);
-                }
-                g.push(m);
-            }
-            crate::shell::na_interface(Box::new(redesenha));
-            return "marked 1 item on screen".into();
+    let itens: Vec<serde_json::Value> = if arr.is_empty() {
+        if v.get("type").is_some() || v.get("target").is_some() {
+            vec![v.clone()]
+        } else {
+            vec![]
         }
-        return "ERROR: mark needs items:[{type,x,y,w,h,to_x,to_y,text}]".into();
+    } else {
+        arr.into_iter().take(MAX_MARCAS).collect()
+    };
+    if itens.is_empty() {
+        return "ERROR: mark needs items:[{type:'circle|box|arrow|line|text', target:'visible text' OR x,y,w,h from see/zoom, to_x,to_y, text}]".into();
     }
     let mut novos = Vec::new();
-    for it in arr.iter().take(MAX_MARCAS) {
-        let mut m = Marca { tipo: it.get("type").and_then(|x| x.as_str()).unwrap_or("circle").to_lowercase(), ..Default::default() };
-        m.x = num(it, "x");
-        m.y = num(it, "y");
-        m.w = num(it, "w").max(1.0);
-        m.h = num(it, "h").max(1.0);
-        m.to_x = it.get("to_x").and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or_else(|| num(it, "toX"));
-        m.to_y = it.get("to_y").and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or_else(|| num(it, "toY"));
-        m.texto = it.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        if m.tipo == "text" && m.texto.trim().is_empty() {
-            continue;
+    let mut erros = Vec::new();
+    for it in &itens {
+        match parse_marca(it) {
+            Ok(m) => {
+                crate::log!(
+                    "live: mark -> {} x={:.0} y={:.0} w={:.0} h={:.0} to=({:.0},{:.0}) text=\"{}\"",
+                    m.tipo,
+                    m.x,
+                    m.y,
+                    m.w,
+                    m.h,
+                    m.to_x,
+                    m.to_y,
+                    m.texto.chars().take(40).collect::<String>()
+                );
+                novos.push(m)
+            }
+            Err(e) => erros.push(e),
         }
-        novos.push(m);
+    }
+    if novos.is_empty() {
+        return format!("ERROR: {}", erros.join("; "));
     }
     let n = novos.len();
-    if n == 0 {
-        return "ERROR: no valid marks".into();
-    }
     if let Ok(mut g) = marcas().lock() {
         g.extend(novos);
         while g.len() > MAX_MARCAS {
@@ -169,7 +310,11 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
     }
     crate::shell::na_interface(Box::new(redesenha));
     crate::log!("live: 屏幕标注 {n} 项（SayHand annotate）");
-    format!("marked {n} item(s) on screen; use clear_marks to remove")
+    if erros.is_empty() {
+        format!("marked {n} item(s) on screen; use clear_marks to remove")
+    } else {
+        format!("marked {n} item(s) on screen; skipped: {}", erros.join("; "))
+    }
 }
 
 pub(crate) fn ferramenta_clear_marks() -> String {

@@ -60,6 +60,16 @@ fn agora_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// 最近一次真正“看屏幕”（see/zoom）的时间：mark 要求模型先看过屏幕，避免凭空猜坐标标注
+static ULTIMO_OLHAR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) fn marca_olhar() {
+    ULTIMO_OLHAR.store(agora_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+pub(crate) fn olhou_recente(ms: u64) -> bool {
+    let t = ULTIMO_OLHAR.load(std::sync::atomic::Ordering::Relaxed);
+    t != 0 && agora_ms().saturating_sub(t) <= ms
+}
+
 fn garante_com() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -1238,6 +1248,7 @@ fn pasta_visao() -> std::path::PathBuf {
 /// ferramenta drive_see: olha a tela agora (OCR com caixas + JPEG; a imagem vai junto quando o modelo aceita visão)
 pub(crate) fn ferramenta_see(args: &str) -> Ver {
     tocar_atividade();
+    marca_olhar();
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     // region=[x,y,w,h] ou window=<título>: a janela do app em uso (menos ruído, OCR mais rápido)
     let regiao = match v.get("region").and_then(|r| r.as_array()).filter(|a| a.len() == 4) {
@@ -1335,6 +1346,95 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
         }
     }
     Ver { texto: t, imagem }
+}
+
+fn png_wic(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    use comum::windows::Win32::Graphics::Imaging::*;
+    unsafe {
+        let fabrica: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER)
+            .or_else(|_| CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER))
+            .map_err(|e| format!("WIC is not available ({e})"))?;
+        let bmp = fabrica.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat24bppBGR, w * 3, pixels).map_err(|e| format!("WIC bitmap ({e})"))?;
+        let tmp = std::env::temp_dir().join(format!("nova-shot-{}-{}.png", std::process::id(), agora_ms()));
+        let p = comum::wz(&tmp.to_string_lossy());
+        let fluxo = fabrica.CreateStream().map_err(|e| format!("WIC stream ({e})"))?;
+        fluxo.InitializeFromFilename(comum::windows::core::PCWSTR(p.as_ptr()), 0x4000_0000).map_err(|e| format!("WIC file ({e})"))?;
+        let enc = fabrica.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).map_err(|e| format!("encoder ({e})"))?;
+        enc.Initialize(&fluxo, WICBitmapEncoderNoCache).map_err(|e| format!("encoder init ({e})"))?;
+        let mut quadro: Option<IWICBitmapFrameEncode> = None;
+        enc.CreateNewFrame(&mut quadro, std::ptr::null_mut()).map_err(|e| format!("frame ({e})"))?;
+        let quadro = quadro.ok_or("no frame")?;
+        quadro.Initialize(None).map_err(|e| format!("frame init ({e})"))?;
+        quadro.SetSize(w, h).map_err(|e| format!("size ({e})"))?;
+        let mut formato = GUID_WICPixelFormat24bppBGR;
+        quadro.SetPixelFormat(&mut formato).map_err(|e| format!("pixel format ({e})"))?;
+        quadro.WriteSource(&bmp, std::ptr::null()).map_err(|e| format!("write ({e})"))?;
+        quadro.Commit().map_err(|e| format!("commit ({e})"))?;
+        enc.Commit().map_err(|e| format!("commit ({e})"))?;
+        drop(fluxo);
+        let dados = std::fs::read(&tmp).map_err(|e| format!("read png ({e})"))?;
+        let _ = std::fs::remove_file(&tmp);
+        Ok(dados)
+    }
+}
+
+/// 工具 screenshot/browser 截图：把当前屏幕（或区域/窗口）真实保存为用户图片文件（PNG）
+pub(crate) fn ferramenta_screenshot(args: &str) -> String {
+    tocar_atividade();
+    let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    let regiao = match v.get("region").and_then(|r| r.as_array()).filter(|a| a.len() == 4) {
+        Some(a) => Some((a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32, a[2].as_i64().unwrap_or(0) as i32, a[3].as_i64().unwrap_or(0) as i32)),
+        None => v
+            .get("window")
+            .and_then(|x| x.as_str())
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("foreground"))
+            .and_then(|t| rect_da_janela(Some(t)))
+            .or_else(|| v.get("window").and_then(|x| x.as_str()).filter(|t| t.eq_ignore_ascii_case("foreground")).and_then(|_| rect_da_janela(None))),
+    };
+    let bruta = match captura_bruta(regiao) {
+        Ok(b) => b,
+        Err(e) => return format!("ERROR: could not capture the screen: {e}"),
+    };
+    // 优先 PNG；编码失败退回 JPEG
+    let (bytes, ext) = match {
+        let bgr = para_bgr24(&bruta.px, bruta.w, bruta.h);
+        png_wic(&bgr, bruta.w, bruta.h)
+    } {
+        Ok(p) => (p, "png"),
+        Err(_) => {
+            let (red, lw, lh) = reduzir(&bruta.px, bruta.w, bruta.h, 3840);
+            let bgr = para_bgr24(&red, lw, lh);
+            match jpeg_wic(&bgr, lw, lh) {
+                Ok(j) => (j, "jpg"),
+                Err(e) => return format!("ERROR: could not encode the screenshot: {e}"),
+            }
+        }
+    };
+    use comum::windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    let base = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let pictures = base.join("Pictures");
+    let dir = if pictures.exists() { pictures.join("Nova截图") } else { base.join("Desktop") };
+    let _ = std::fs::create_dir_all(&dir);
+    let nome = format!("截图-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}.{ext}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    let caminho = dir.join(nome);
+    if let Err(e) = std::fs::write(&caminho, &bytes) {
+        return format!("ERROR: could not save screenshot to {}: {e}", caminho.to_string_lossy());
+    }
+    marca_olhar();
+    let (fg, _, _, _) = frente();
+    registra_acao(&format!("drive_screenshot saved {} ({}x{}) fg=\"{}\"", caminho.to_string_lossy(), bruta.w, bruta.h, fg));
+    format!(
+        "screenshot saved: {}\nimage={}x{} region={},{},{}x{} foreground=\"{}\"\nTell the user the file path; do not claim you cannot take screenshots.",
+        caminho.to_string_lossy(),
+        bruta.w,
+        bruta.h,
+        bruta.x,
+        bruta.y,
+        bruta.w,
+        bruta.h,
+        fg
+    )
 }
 
 /// 点击小目标前自动二次核对：裁剪目标周围小区域放大重新 OCR，返回更准的框（DeepSeek crops/second_look 思路）
@@ -1646,6 +1746,7 @@ pub(crate) fn ferramenta_watch(args: &str) -> String {
 /// 放大查看某个区域（小按钮/小字）：裁剪 → 2–4 倍放大 → OCR（框换算回屏幕坐标）+ JPEG 图像
 pub(crate) fn ferramenta_zoom(args: &str) -> Ver {
     tocar_atividade();
+    marca_olhar();
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     let regiao = match v.get("region").and_then(|r| r.as_array()).filter(|a| a.len() == 4) {
         Some(a) => Some((a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32, a[2].as_i64().unwrap_or(0) as i32, a[3].as_i64().unwrap_or(0) as i32)),

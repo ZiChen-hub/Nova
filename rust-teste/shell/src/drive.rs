@@ -176,6 +176,46 @@ fn indice(v: &serde_json::Value) -> usize {
 
 /// o centro de um elemento achado pelo texto (right_click/middle_click/hover por texto). Quando a UI Automation do
 /// app não expõe nada (canvas, jogos, Electron, UI desenhada), o OCR da tela acha a caixa e o centro vira o ponto
+/// 给标注工具用：在真实屏幕上找一段文字/控件的位置（新鲜 OCR 优先，其次遍历可见窗口 UIA）。
+/// 返回屏幕像素 (x,y,w,h) 和来源说明；找不到返回 None。
+pub(crate) fn caixa_por_texto(alvo: &str) -> Option<(i32, i32, i32, i32, String)> {
+    let a = alvo.trim();
+    if a.is_empty() {
+        return None;
+    }
+    let (linhas, _) = crate::visao::achar_ocr_clique(a);
+    if let Some(l) = linhas.iter().find(|l| l.w > 0 && l.h > 0) {
+        return Some((l.x, l.y, l.w, l.h, format!("OCR \"{}\"", l.texto)));
+    }
+    let m = motor();
+    let baixo = a.to_lowercase();
+    let mut melhor: Option<(i32, i32, i32, i32, String, u8)> = None;
+    for j in nova_drive::uia::janelas() {
+        let Ok(nos) = m.achar_todos(j.hwnd as isize, a) else { continue };
+        for n in nos {
+            if n.fora_da_tela || !n.habilitado || n.largura <= 0 || n.altura <= 0 {
+                continue;
+            }
+            let nome = n.nome.trim().to_string();
+            let sc = if nome.to_lowercase() == baixo {
+                0
+            } else if n.clicavel {
+                1
+            } else {
+                2
+            };
+            let melhor_sc = melhor.as_ref().map(|x| x.5).unwrap_or(9);
+            if sc < melhor_sc {
+                melhor = Some((n.x, n.y, n.largura, n.altura, nome.clone(), sc));
+            }
+            if sc == 0 {
+                break;
+            }
+        }
+    }
+    melhor.map(|(x, y, w, h, n, _)| (x, y, w, h, format!("UIA \"{n}\"")))
+}
+
 fn centro_de(h: isize, alvo: &str, idx: usize) -> Result<(i32, i32, String), String> {
     let m = motor();
     if let Some(n) = m.achar(h, alvo)? {
@@ -408,6 +448,7 @@ pub fn executar(tool: &str, args: &str) -> String {
             }
         }
         "drive_find" => {
+            crate::visao::marca_olhar();
             let h = janela(&v);
             let Some(alvo) = alvo_texto(&v) else { return "ERROR: text is required".into() };
             match m.achar_todos(h, &alvo) {
