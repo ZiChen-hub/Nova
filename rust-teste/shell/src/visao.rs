@@ -1747,6 +1747,16 @@ pub(crate) fn ferramenta_screenshot(args: &str) -> String {
                 } else {
                     Some(titulo.as_str())
                 };
+                // 窗口被别的窗口挡住时 BitBlt 只会拍到挡住它的内容：先把目标窗口拿到前面（截完不强行切回）
+                if let Some(t) = alvo_janela {
+                    if let Some(h) = nova_drive::uia::achar_janela(t) {
+                        let ja_frente = nova_drive::uia::janelas().into_iter().any(|j| j.primeiro_plano && j.hwnd == h.0 as isize);
+                        if !ja_frente {
+                            let _ = nova_drive::uia::focar(h);
+                            std::thread::sleep(Duration::from_millis(240));
+                        }
+                    }
+                }
                 let Some(r) = rect_da_janela(alvo_janela) else {
                     return Err(format!("window '{}' was not found or is minimized; use windows tool or pass region", if titulo.is_empty() { "foreground" } else { &titulo }));
                 };
