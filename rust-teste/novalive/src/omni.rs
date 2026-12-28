@@ -340,6 +340,150 @@ pub fn trata(cfg: &Config, bruto: &str, brain: &dyn Brain, estado: &mut crate::E
     Ok(enviar)
 }
 
+/// 异步工具队列（实时会话不阻塞）：解析消息，把工具调用放进 `pedidos`，由会话线程在后台执行
+pub struct PedidoFerramenta {
+    pub call_id: String,
+    pub nome: String,
+    pub args: String,
+}
+
+pub fn mensagem_resultado(cfg: &Config, call_id: &str, saida: &str) -> String {
+    match cfg.provedor {
+        Provedor::Doubao => json!({
+            "type": "conversation.item.create",
+            "items": [{
+                "role": "tool",
+                "call_id": call_id,
+                "content": [{"type": "input_text", "text": saida}]
+            }]
+        })
+        .to_string(),
+        _ => json!({
+            "type": "conversation.item.create",
+            "item": {"type": "function_call_output", "call_id": call_id, "output": saida}
+        })
+        .to_string(),
+    }
+}
+
+pub fn trata_fila(
+    cfg: &Config,
+    bruto: &str,
+    brain: &dyn Brain,
+    estado: &mut crate::EstadoTurno,
+    pedidos: &mut Vec<PedidoFerramenta>,
+) -> Result<Vec<String>, String> {
+    let mut enviar: Vec<String> = Vec::new();
+    let Ok(v) = serde_json::from_str::<Value>(bruto) else { return Ok(enviar) };
+    let tipo = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    match tipo {
+        "error" => {
+            let msg = v
+                .pointer("/error/message")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                .unwrap_or("realtime error");
+            brain.estado(&format!("error: {msg}"));
+            if msg.to_lowercase().contains("append image") {
+                return Ok(enviar);
+            }
+            return Err(format!("realtime error: {msg}"));
+        }
+        "input_audio_buffer.speech_started" => {
+            estado.entrada_delta = false;
+            brain.interrompido();
+            brain.estado("interrupted");
+        }
+        "response.created" => {
+            estado.saida_delta = false;
+        }
+        "response.canceled" => {
+            estado.saida_delta = false;
+            brain.interrompido();
+            brain.estado("turn_complete");
+        }
+        "response.audio.delta" | "response.output_audio.delta" => {
+            let b64 = texto_de(&v, &["delta"]);
+            let pcm = de_base64(&b64);
+            if !pcm.is_empty() {
+                brain.audio(&pcm, 24000);
+            }
+        }
+        "response.audio_transcript.delta" | "response.output_text.delta" => {
+            let t = texto_de(&v, &["delta"]);
+            if !t.trim().is_empty() {
+                estado.saida_delta = true;
+                brain.texto(&t);
+            }
+        }
+        "response.audio_transcript.done" => {
+            let t = texto_de(&v, &["transcript", "text"]);
+            if !estado.saida_delta && !t.trim().is_empty() {
+                brain.texto(&t);
+            }
+        }
+        "response.output_text.done" => {
+            let t = texto_de(&v, &["text", "transcript"]);
+            if !estado.saida_delta && !t.trim().is_empty() {
+                brain.texto(&t);
+            }
+        }
+        "conversation.item.input_audio_transcription.delta" | "conversation.item.input_audio_transcription.completed" => {
+            let t = texto_de(&v, &["delta", "transcript", "text"]);
+            let delta = tipo.ends_with(".delta");
+            if cfg.provedor == Provedor::Doubao {
+                let item = texto_de(&v, &["item_id"]);
+                if !item.is_empty() && item != estado.entrada_item {
+                    estado.entrada_item = item;
+                    estado.entrada_texto.clear();
+                }
+                if delta {
+                    if !t.trim().is_empty() {
+                        let novo = if let Some(resto) = t.strip_prefix(estado.entrada_texto.as_str()) { resto.to_string() } else { t.clone() };
+                        estado.entrada_texto = t;
+                        estado.entrada_delta = true;
+                        if !novo.trim().is_empty() {
+                            brain.transcricao(&novo);
+                        }
+                    }
+                } else if estado.entrada_texto.is_empty() && !t.trim().is_empty() {
+                    brain.transcricao(&t);
+                }
+            } else if delta {
+                if !t.trim().is_empty() {
+                    estado.entrada_delta = true;
+                    brain.transcricao(&t);
+                }
+            } else if !estado.entrada_delta && !t.trim().is_empty() {
+                brain.transcricao(&t);
+            }
+        }
+        "response.function_call_arguments.done" | "conversation.item.function_call_arguments.done" | "response.output_item.done" => {
+            for (call_id, nome, args) in chamadas_de(&v, tipo) {
+                let chave = if call_id.is_empty() { format!("{nome}:{args}") } else { call_id.clone() };
+                if estado.chamadas.iter().any(|c| *c == chave) {
+                    continue;
+                }
+                if estado.chamadas.len() >= 32 {
+                    estado.chamadas.remove(0);
+                }
+                estado.chamadas.push(chave);
+                estado.pendentes += 1;
+                estado.houve_ferramenta = true;
+                pedidos.push(PedidoFerramenta { call_id, nome, args });
+            }
+        }
+        "response.done" => {
+            brain.estado("turn_complete");
+            estado.saida_delta = false;
+            estado.entrada_delta = false;
+            estado.turno_done = true;
+        }
+        _ => {}
+    }
+    Ok(enviar)
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;

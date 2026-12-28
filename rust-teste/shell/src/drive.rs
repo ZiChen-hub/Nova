@@ -11,30 +11,62 @@ use nova_drive::{Acao, Consent, Motor, Risco};
 
 struct ConfirmacaoNova;
 
+static CONFIRMANDO: std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>> = std::sync::Mutex::new(None);
+
+/// 语音“确认 / 不要”处理当前待确认的风险操作；返回 true 表示确实有等待中的确认
+pub fn responde_confirmacao(ok: bool) -> bool {
+    let tx = CONFIRMANDO.lock().ok().and_then(|mut g| g.take());
+    if let Some(tx) = tx {
+        let _ = tx.send(ok);
+        // 关闭视觉告警（在主线程操作 Nova 告警）
+        crate::shell::na_interface(Box::new(move || {
+            crate::alertas::responder_voz(if ok { 1 } else { 0 });
+        }));
+        true
+    } else {
+        false
+    }
+}
+
 impl Consent for ConfirmacaoNova {
     fn pedir(&self, risco: Risco, detalhe: &str) -> bool {
         let _ = risco;
-        // 使用 Nova/macOS 风格的系统告警（alertas::perguntar），代替老气的 Windows MessageBox
         let p = crate::alertas::Pergunta {
             titulo: "Jarvis 操作确认".into(),
-            info: format!("Jarvis 想要执行一个不可撤销的操作：\n\n{detalhe}\n\n允许这次操作吗？"),
+            info: format!("Jarvis 想要执行一个不可撤销的操作：\n\n{detalhe}\n\n允许这次操作吗？（也可以说“确认”或“不要”）"),
             botoes: vec![("取消".into(), 0), ("允许".into(), 0)],
             padrao: 1,
             cancelar: Some(0),
             ..Default::default()
         };
         let (tx, rx) = std::sync::mpsc::channel::<bool>();
-        let mostrado = crate::alertas::perguntar(
-            p,
-            comum::windows::Win32::Foundation::HWND::default(),
-            None,
-            Box::new(move |i, _| {
-                let _ = tx.send(i == 1);
-            }),
-            None,
-        );
+        if let Ok(mut g) = CONFIRMANDO.lock() {
+            *g = Some(tx.clone());
+        }
+        // 在主线程显示 Nova/macOS 风格告警，避免老式 Windows MessageBox；工具线程等待结果
+        let (tx_show, rx_show) = std::sync::mpsc::channel::<bool>();
+        crate::shell::na_interface(Box::new(move || {
+            let ok = crate::alertas::perguntar(
+                p,
+                comum::windows::Win32::Foundation::HWND::default(),
+                None,
+                Box::new(move |i, _| {
+                    let _ = tx.send(i == 1);
+                }),
+                None,
+            );
+            let _ = tx_show.send(ok);
+        }));
+        let mostrado = rx_show.recv_timeout(std::time::Duration::from_secs(15)).unwrap_or(false);
         if mostrado {
-            return rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or(false);
+            let r = rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or(false);
+            if let Ok(mut g) = CONFIRMANDO.lock() {
+                *g = None;
+            }
+            return r;
+        }
+        if let Ok(mut g) = CONFIRMANDO.lock() {
+            *g = None;
         }
         // 极少数无法显示 Nova 告警时退回系统确认框，避免静默执行危险操作
         use comum::windows::Win32::UI::WindowsAndMessaging::*;
@@ -161,7 +193,14 @@ fn centro_de(h: isize, alvo: &str, idx: usize) -> Result<(i32, i32, String), Str
 fn centro_ocr(alvo: &str, idx: usize) -> Option<(i32, i32, String)> {
     // 点击前用新鲜的整屏 OCR + 词级精确边框定位，避免点到整行中间或旧画面上的旧位置
     let (linhas, _) = crate::visao::achar_ocr_clique(alvo);
-    linhas.get(idx).map(|l| (l.x + l.w / 2, l.y + l.h / 2, l.texto.clone()))
+    let l = linhas.get(idx)?;
+    // 小目标自动二次核对：放大目标周围重新 OCR，确认后再点
+    if idx == 0 && (l.w <= 72 || l.h <= 24) {
+        if let Some(r) = crate::visao::refina_ocr(alvo, l) {
+            return Some((r.x + r.w / 2, r.y + r.h / 2, r.texto));
+        }
+    }
+    Some((l.x + l.w / 2, l.y + l.h / 2, l.texto.clone()))
 }
 
 /// o texto do OCR numa linha só (a saída das ferramentas é linha a linha)
@@ -195,6 +234,9 @@ fn confirma_risco_ocr(alvo: &str, x: i32, y: i32) -> Result<(), String> {
 fn espera_texto(h: isize, alvo: &str, aparecer: bool, segs: u64) -> bool {
     let fim = std::time::Instant::now() + std::time::Duration::from_millis(segs.clamp(500, 30_000));
     loop {
+        if crate::ilha_live::cancelado() {
+            return false;
+        }
         let tem = uia_tem(h, alvo) || !crate::visao::achar_ocr(alvo).0.is_empty();
         if tem == aparecer {
             return true;
@@ -224,6 +266,11 @@ pub fn executar(tool: &str, args: &str) -> String {
                 let mut feitos = 0usize;
                 let total = steps.len().min(30);
                 for (i, passo) in steps.iter().take(total).enumerate() {
+                    // 用户说“停/算了/取消”时立刻作废剩余步骤
+                    if crate::ilha_live::cancelado() {
+                        out.push_str(&format!("(cancelled by user at step {}/{total})\n", i + 1));
+                        break;
+                    }
                     let txt = executar("drive_act", &passo.to_string());
                     out.push_str(&format!("step {}: {}\n", i + 1, txt));
                     feitos += 1;
@@ -444,6 +491,7 @@ pub fn executar(tool: &str, args: &str) -> String {
                     match acao.as_str() {
                         "right_click" => Acao::BotaoDireito { x, y },
                         "middle_click" => Acao::MeioClick { x, y },
+                        "move" => Acao::Mover { x, y },
                         _ => Acao::Hover { x, y },
                     }
                 }
@@ -466,6 +514,21 @@ pub fn executar(tool: &str, args: &str) -> String {
                     Some(t) => Acao::Teclas(t),
                     None => return "ERROR: keys needs keys (e.g. ctrl+s)".into(),
                 },
+                "mouse_down" | "mouse_up" => {
+                    let b = match texto(&v, "button").unwrap_or_default().to_lowercase().as_str() {
+                        "right" | "direito" | "右" => nova_drive::input::Botao::Direito,
+                        "middle" | "meio" | "中" => nova_drive::input::Botao::Meio,
+                        _ => nova_drive::input::Botao::Esquerdo,
+                    };
+                    // 可选 x,y：先把指针移到目标位置再按下/松开
+                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                        let mv = m.fazer(h, Acao::Mover { x, y });
+                        if let Err(e) = mv {
+                            return format!("ERROR: {e}");
+                        }
+                    }
+                    if acao == "mouse_down" { Acao::BotaoAbaixo(b) } else { Acao::BotaoAcima(b) }
+                }
                 "hold" | "key_down" => match texto(&v, "keys").or_else(|| texto(&v, "key")) {
                     Some(t) => Acao::Segurar(t),
                     None => return "ERROR: hold needs keys (e.g. ctrl, shift)".into(),
@@ -560,7 +623,9 @@ pub fn executar(tool: &str, args: &str) -> String {
             // o ciclo fechado (do MiniSkydive): a saída de cada ação já traz o que está na tela depois dela — o modelo
             // não precisa de um drive_see extra para saber se o clique funcionou
             if olhar_depois && booleano(&v, "observe", true) && !saida.starts_with("ERROR") && !saida.starts_with("NOT RUN") {
-                std::thread::sleep(std::time::Duration::from_millis(160));
+                std::thread::sleep(std::time::Duration::from_millis(140));
+                // 自动等画面落定（加载完成/弹窗出现），再把新画面交给模型；比固定 160ms 更接近真人
+                crate::visao::espera_assentar(1800);
                 let linhas = numero(&v, "observe_lines").unwrap_or(8).clamp(2, 24) as usize;
                 let obs = crate::visao::observacao(linhas);
                 if !obs.is_empty() {

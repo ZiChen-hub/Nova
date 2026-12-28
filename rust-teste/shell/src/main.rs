@@ -18,6 +18,7 @@ mod win_painel; // a tecla Windows com um painel do Shell em foco
 mod verde;
 mod ajudante;
 mod alertas;
+mod anotacao; // 屏幕标注/教学浮层（SayHand annotate）
 mod desligar; // o Desligar do Windows (Alt+F4 na área de trabalho) no alerta do Mac (desligar_mac=1)
 mod propriedades; // Propriedades do Windows -> Obter Informações do Finder (propriedades_mac=1)
 mod paineis; // Cor e Fonte do Windows -> Painel de Cores e de Fontes do Mac (cores_mac=1, fontes_mac=1)

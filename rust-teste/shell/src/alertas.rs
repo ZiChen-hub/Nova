@@ -1380,6 +1380,13 @@ pub fn perguntar(p: Pergunta, alvo: HWND, centro: Option<(i32, i32)>, f: Box<dyn
     show(cx, cy);
     true
 }
+/// 语音确认/取消当前由 perguntar 打开的确认告警：slot 0 = 取消，1 = 允许（在主线程调用）
+pub fn responder_voz(slot: i32) {
+    if g().on_resp.is_some() {
+        responder(slot);
+    }
+}
+
 /// responde na janela original (o botão dela) ou faz a pergunta do próprio Shell
 fn answer(yes: bool, third: bool) {
     let st = g();

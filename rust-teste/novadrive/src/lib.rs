@@ -26,6 +26,12 @@ pub enum Acao {
     MeioClick { x: i32, y: i32 },
     /// so passa o ponteiro e para (menus que abrem ao passar, dicas)
     Hover { x: i32, y: i32 },
+    /// move o ponteiro sem esperar hover
+    Mover { x: i32, y: i32 },
+    /// pressiona um botao do mouse e segura (para drag/框选 em etapas)
+    BotaoAbaixo(input::Botao),
+    /// solta um botao segurado
+    BotaoAcima(input::Botao),
     Digitar(String),
     /// escreve pelo teclado; texto longo vai pela area de transferencia (Ctrl+V) porque digitar 500
     /// letras uma a uma levaria 8 segundos e alguns apps perdem letras no caminho
@@ -205,7 +211,7 @@ impl Motor {
         }
         // coordenadas e digitacao so valem com a janela certa na frente
         match &acao {
-            Acao::Click { .. } | Acao::DuploClick { .. } | Acao::BotaoDireito { .. } | Acao::MeioClick { .. } | Acao::Hover { .. } | Acao::RolarEm { .. } | Acao::Arrastar { .. } => {
+            Acao::Click { .. } | Acao::DuploClick { .. } | Acao::BotaoDireito { .. } | Acao::MeioClick { .. } | Acao::Hover { .. } | Acao::Mover { .. } | Acao::RolarEm { .. } | Acao::Arrastar { .. } | Acao::BotaoAbaixo(_) | Acao::BotaoAcima(_) => {
                 self.garantir_janela(hwnd)?
             }
             Acao::Digitar(_) | Acao::Colar(_) | Acao::Teclas(_) | Acao::Segurar(_) | Acao::Soltar(_) => {
@@ -221,6 +227,9 @@ impl Motor {
             Acao::BotaoDireito { x, y } => input::click(x, y, input::Botao::Direito, 1),
             Acao::MeioClick { x, y } => input::click(x, y, input::Botao::Meio, 1),
             Acao::Hover { x, y } => input::hover(x, y),
+            Acao::Mover { x, y } => input::mover(x, y).map(|_| format!("moved to {x},{y}")),
+            Acao::BotaoAbaixo(b) => input::botao_abaixo(b),
+            Acao::BotaoAcima(b) => input::botao_acima(b),
             Acao::Digitar(t) => input::digitar(&t),
             Acao::Colar(t) => input::colar(&t),
             Acao::Teclas(t) => input::teclas(&t),

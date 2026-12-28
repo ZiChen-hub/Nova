@@ -122,9 +122,9 @@ pub fn click(x: i32, y: i32, botao: Botao, vezes: u32) -> Result<String, String>
         std::thread::sleep(Duration::from_millis(25));
         envia(&[mouse(cima, 0, 0, 0)])?;
     }
-    // 点击后把系统指针轻轻放回原处（右键菜单/中键不还原，避免菜单悬停项乱跳）
-    if botao == Botao::Esquerdo && casa != (x, y) {
-        std::thread::sleep(Duration::from_millis(28));
+    // 点击后把系统指针轻轻放回原处（所有按键都归还；若用户期间自己移动了鼠标则不动，避免抢鼠标）
+    if casa != (x, y) {
+        std::thread::sleep(Duration::from_millis(if botao == Botao::Esquerdo { 28 } else { 80 }));
         if posicao() == (x, y) {
             let _ = mover(casa.0, casa.1);
         }
@@ -463,6 +463,31 @@ pub fn arrastar(de: (i32, i32), ate: (i32, i32)) -> Result<String, String> {
         }
     }
     Ok(format!("dragged {},{ } to {},{}", de.0, de.1, ate.0, ate.1))
+}
+
+/// 按下鼠标键并保持（供 mouse_down 分段拖拽/框选使用）
+pub fn botao_abaixo(botao: Botao) -> Result<String, String> {
+    if pessoa_presiona() {
+        return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
+    }
+    let (baixo, _) = botao.flags();
+    envia(&[mouse(baixo, 0, 0, 0)])?;
+    if let Ok(mut b) = BOTOES.lock() {
+        if !b.contains(&botao) {
+            b.push(botao);
+        }
+    }
+    Ok(format!("mouse down {botao:?}"))
+}
+
+/// 松开 mouse_down 按住的鼠标键
+pub fn botao_acima(botao: Botao) -> Result<String, String> {
+    let (_, cima) = botao.flags();
+    envia(&[mouse(cima, 0, 0, 0)])?;
+    if let Ok(mut b) = BOTOES.lock() {
+        b.retain(|x| *x != botao);
+    }
+    Ok(format!("mouse up {botao:?}"))
 }
 
 /// solta tudo o que o Jarvis ainda esteja segurando (Esc duas vezes, tomada de controle, saida)

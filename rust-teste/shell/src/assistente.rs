@@ -227,6 +227,40 @@ fn carrega(d: &mut Dados) {
     );
 }
 
+/// 语音/工具直接保存一条用户偏好或事实（SayHand 的 remember/preferences 语义）
+pub fn lembrar(texto: &str) -> String {
+    let t = texto.trim().trim_start_matches('@').trim().to_string();
+    if t.is_empty() {
+        return "ERROR: remember needs text".into();
+    }
+    let d = dados();
+    if !d.memoria.iter().any(|m| m == &t) {
+        d.memoria.push(t.clone());
+    }
+    if d.memoria.len() > 200 {
+        d.memoria.remove(0);
+    }
+    salva();
+    format!("已记住：{t}")
+}
+
+/// 删除记忆里包含某段文字的条目
+pub fn esquecer(alvo: &str) -> String {
+    let a = alvo.trim();
+    if a.is_empty() {
+        return "ERROR: forget needs text".into();
+    }
+    let d = dados();
+    let antes = d.memoria.len();
+    d.memoria.retain(|m| !m.to_lowercase().contains(&a.to_lowercase()));
+    if d.memoria.len() < antes {
+        salva();
+        format!("已忘记包含「{a}」的记忆")
+    } else {
+        format!("没有找到包含「{a}」的记忆")
+    }
+}
+
 pub fn salva() {
     if crate::shell::foto() {
         return; // o modo foto não leu o arquivo: gravar apagaria os dados reais

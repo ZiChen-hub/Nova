@@ -281,7 +281,7 @@ pub(crate) fn ferramenta_powershell(args: &str) -> String {
         return "NOT RUN: this looks destructive or hard to undo. Tell the user exactly what it would do and ask them to confirm; only after they confirm, call again with user_confirmed=true.".into();
     }
     crate::log!("live: powershell ({} letras, confirmado={})", cmd.chars().count(), confirmado);
-    let r = ag_roda_powershell(&cmd, &|| false);
+    let r = ag_roda_powershell(&cmd, &|| crate::ilha_live::cancelado());
     crate::permissoes::auditar("powershell", args, &r);
     r
 }
@@ -322,6 +322,8 @@ const AG_TOOLS_DRIVE2: &str = r#",{"type":"function","function":{"name":"drive_w
 /// 2026-12 (MiniSkydive): visão e percepção contínua — drive_see (screenshot + OCR com caixas) e drive_recall (histórico ambiente e de ações)
 const AG_TOOLS_ZOOM: &str = r#",{"type":"function","function":{"name":"drive_zoom","description":"Zoom into a screen region [x,y,w,h] or a window: captures it, enlarges 2-4x, OCRs the enlarged image and returns precise screen-pixel boxes for words/lines. Use before clicking tiny buttons or reading small text; then click with drive_act by target or x,y.","parameters":{"type":"object","properties":{"region":{"type":"array","items":{"type":"integer"},"description":"[x,y,w,h] screen pixels."},"window":{"type":"string","description":"Optional window title substring, or 'foreground'."}}}}"#;
 
+const AG_TOOLS_EXTRA: &str = r#",{"type":"function","function":{"name":"drive_watch","description":"Look back at what changed on screen in the last seconds (screen-change timeline with OCR text and recent actions). Optional seconds (3-120, default 20) and query.","parameters":{"type":"object","properties":{"seconds":{"type":"integer"},"query":{"type":"string"}}}}},{"type":"function","function":{"name":"drive_note","description":"Save a task note for later turns/sessions (progress, key results, user preferences).","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_task","description":"Start/name a task (name=...), mark it done (action=done), or view recent task notes/actions (action=history|replay|again).","parameters":{"type":"object","properties":{"name":{"type":"string"},"action":{"type":"string"}}}}},{"type":"function","function":{"name":"drive_remember","description":"Save a durable user preference or fact the user asks you to remember.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_forget","description":"Forget remembered facts/preferences matching the given text.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_mark","description":"Draw screen annotations (circles/boxes/arrows/lines/text) on top of the screen without stealing focus; coordinates are screen pixels. Items: [{type:'circle|box|arrow|line|text',x,y,w,h,to_x,to_y,text}].","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object"}}}}}},{"type":"function","function":{"name":"drive_clear_marks","description":"Remove all screen annotations drawn by drive_mark.","parameters":{"type":"object","properties":{}}}}"#;
+
 /// 真人式 GUI 操作与确认规则（所有带工具的模式共用）
 const AG_TOOLS_GUI: &str = "\n\nHUMAN-LIKE COMPUTER CONTROL (must follow): Operate this PC like a real human sitting at the computer, using real mouse and keyboard actions in the GUI — not shell commands. Prefer clicking visible buttons/text, double_click to open apps/files/icons, right_click for context menus, drag, scroll, hold/release keys for multi-select, and shortcuts (ctrl+c/v/a, alt+tab, win). To close a window/app the user asked to close, click its visible close button (top-right X / 关闭 / 退出) or use window_state close/alt+f4 — never PowerShell for closing, and do NOT ask the user to confirm closing windows they asked you to close. To open/launch an app, file, folder, link or URL, use drive_act action=launch or double_click its visible icon/shortcut — never PowerShell to launch normal apps. If Windows or an app shows a confirmation dialog matching the user's intent (是否运行/打开文件安全警告/允许/是(Y)/运行/仍然运行/更多信息->仍要运行), read it and click the confirm/yes/run button yourself; never type passwords or admin credentials (if a UAC password prompt appears tell the user). Ask the user before ONLY truly irreversible actions: sending messages/email, posting/publishing, paying/buying/ordering, deleting or overwriting files / emptying recycle bin, uninstalling, changing system/security/password/boot settings, shutting down/restarting the PC. Ordinary open/close/switch/click/type/drag/scroll/maximize actions you do directly without asking. Use run_powershell only for tasks that truly need files/scripts/system/batch work, never as a substitute for normal GUI actions; risky scripts need user_confirmed=true only after the user clearly agreed. For small targets/text call drive_zoom and click the precise word box; before acting inspect (drive_state/windows/tree/see/zoom), after acting read the result and verify; if nothing changed or verify=failed do not repeat the same call — try another target/shortcut/strategy. Never click title bars or random nearby spots.";
 
@@ -359,7 +361,7 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
         std::env::var("USERPROFILE").unwrap_or_default()
     );
     let ferramentas = format!(
-        "[{AG_TOOL_PS}{}{}{}{}{}]",
+        "[{AG_TOOL_PS}{}{}{}{}{}{AG_TOOLS_EXTRA}]",
         if pc_ok { AG_TOOLS_PC } else { "" },
         if drive_ok { AG_TOOLS_DRIVE } else { "" },
         if drive_ok { AG_TOOLS_DRIVE2 } else { "" },
@@ -543,6 +545,20 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 let ver = crate::visao::ferramenta_zoom(args);
                 imagem = ver.imagem;
                 ver.texto
+            } else if nome == "drive_watch" {
+                crate::visao::ferramenta_watch(args)
+            } else if nome == "drive_note" {
+                crate::visao::ferramenta_note(args)
+            } else if nome == "drive_task" {
+                crate::visao::ferramenta_task(args)
+            } else if nome == "drive_remember" {
+                crate::assistente::lembrar(&crate::visao::texto_arg_pub(args, "text"))
+            } else if nome == "drive_forget" {
+                crate::assistente::esquecer(&crate::visao::texto_arg_pub(args, "text"))
+            } else if nome == "drive_mark" {
+                crate::anotacao::ferramenta_mark(args)
+            } else if nome == "drive_clear_marks" {
+                crate::anotacao::ferramenta_clear_marks()
             } else if nome == "drive_recall" && drive_ok {
                 crate::visao::ferramenta_recall(args)
             } else if nome == "drive_macro" && drive_ok {
@@ -613,13 +629,13 @@ mod teste_agente_api {
     }
     #[test]
     fn ferramentas_de_computer_use_sao_json_valido() {
-        let j = jv_le(&format!("[{AG_TOOL_PS}{AG_TOOLS_PC}{AG_TOOLS_DRIVE}{AG_TOOLS_DRIVE2}{AG_TOOLS_VISAO}{AG_TOOLS_ZOOM}]")).unwrap();
+        let j = jv_le(&format!("[{AG_TOOL_PS}{AG_TOOLS_PC}{AG_TOOLS_DRIVE}{AG_TOOLS_DRIVE2}{AG_TOOLS_VISAO}{AG_TOOLS_ZOOM}{AG_TOOLS_EXTRA}]")).unwrap();
         let Jv::Lista(tools) = j else { panic!("tools list") };
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 26);
         let nomes: Vec<String> = tools.iter().filter_map(|t| t.campo("function")?.campo("name")?.texto().map(|s| s.to_string())).collect();
         for n in [
             "run_powershell", "pc_state", "pc_tree", "pc_read", "pc_find", "pc_act", "pc_do", "pc_control", "drive_state", "drive_tree", "drive_find", "drive_act", "drive_resume",
-            "drive_windows", "drive_wait", "drive_see", "drive_zoom", "drive_recall", "drive_macro",
+            "drive_windows", "drive_wait", "drive_see", "drive_zoom", "drive_recall", "drive_macro", "drive_watch", "drive_note", "drive_task", "drive_remember", "drive_forget", "drive_mark", "drive_clear_marks",
         ] {
             assert!(nomes.iter().any(|x| x == n), "missing {n}");
         }

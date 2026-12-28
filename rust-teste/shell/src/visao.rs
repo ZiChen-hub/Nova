@@ -676,6 +676,9 @@ pub(crate) fn esperar_ocr(alvo: &str, aparecer: bool, segundos: u64) -> String {
     let mut ultimo = String::new();
     let mut tentativas = 0u32;
     loop {
+        if crate::ilha_live::cancelado() {
+            return "cancelled by user".into();
+        }
         if sem_foco() {
             return "the screen is locked or has no foreground window: OCR cannot see anything right now".into();
         }
@@ -1092,6 +1095,7 @@ pub(crate) fn registra_acao(descricao: &str) {
     ATIVO_ATE.store(agora + 180_000, Ordering::Relaxed);
     drop(q);
     episodio("acao", "", descricao);
+    registra_historico(&descricao.chars().take(400).collect::<String>());
 }
 
 // ---- memória episódica em disco: o que aconteceu na tela e o que o assistente fez, por dia, para o drive_recall
@@ -1296,6 +1300,81 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
     Ver { texto: t, imagem }
 }
 
+/// 点击小目标前自动二次核对：裁剪目标周围小区域放大重新 OCR，返回更准的框（DeepSeek crops/second_look 思路）
+pub(crate) fn refina_ocr(alvo: &str, l: &OcrLinha) -> Option<OcrLinha> {
+    let a = normal(alvo);
+    if a.is_empty() || l.w <= 0 || l.h <= 0 {
+        return None;
+    }
+    let pad = 18;
+    let r = (l.x - pad, l.y - pad, l.w + pad * 2, l.h + pad * 2);
+    let bruta = captura_bruta(Some(r)).ok()?;
+    let (bw, bh) = (bruta.w, bruta.h);
+    if bw == 0 || bh == 0 {
+        return None;
+    }
+    let mut k = 3u32;
+    while (bw * k > 1600 || bh * k > 1200) && k > 1 {
+        k -= 1;
+    }
+    let up = if k > 1 { ampliar(&bruta.px, bw, bh, k) } else { bruta.px.clone() };
+    let (uw, uh) = (bw * k, bh * k);
+    let mut linhas = ocr_bgra(&up, uw, uh, 0, 0);
+    for l in linhas.iter_mut() {
+        l.x = bruta.x + l.x / k as i32;
+        l.y = bruta.y + l.y / k as i32;
+        l.w = (l.w / k as i32).max(1);
+        l.h = (l.h / k as i32).max(1);
+        for p in l.palavras.iter_mut() {
+            p.x = bruta.x + p.x / k as i32;
+            p.y = bruta.y + p.y / k as i32;
+            p.w = (p.w / k as i32).max(1);
+            p.h = (p.h / k as i32).max(1);
+        }
+    }
+    let m = Mapa { ts: agora_ms(), fg: String::new(), linhas, tela: (bruta.x, bruta.y, bw as i32, bh as i32) };
+    casar(&m, &a).into_iter().next()
+}
+
+/// 动作后等画面“落定”：检测到变化就等到连续两次不再变化（最多 max_ms），避免模型看到加载中的旧画面
+pub(crate) fn espera_assentar(max_ms: u64) {
+    if max_ms == 0 || crate::ilha_live::cancelado() {
+        return;
+    }
+    let t0 = std::time::Instant::now();
+    let Ok(b) = captura_bruta(None) else { return };
+    let mut sig = assinatura(&b.px, b.w, b.h);
+    let mut mudou = false;
+    let mut estavel = 0u32;
+    std::thread::sleep(Duration::from_millis(120));
+    loop {
+        if crate::ilha_live::cancelado() {
+            return;
+        }
+        let passado = t0.elapsed().as_millis() as u64;
+        if passado >= max_ms {
+            return;
+        }
+        if !mudou && passado >= 420 {
+            return;
+        }
+        let Ok(b2) = captura_bruta(None) else { return };
+        let s2 = assinatura(&b2.px, b2.w, b2.h);
+        let diff = s2.iter().zip(sig.iter()).filter(|(a, b)| (**a as i32 - **b as i32).abs() >= 8).count();
+        if diff > 2 {
+            mudou = true;
+            estavel = 0;
+        } else if mudou {
+            estavel += 1;
+            if estavel >= 2 {
+                return;
+            }
+        }
+        sig = s2;
+        std::thread::sleep(Duration::from_millis(140));
+    }
+}
+
 fn ampliar(px: &[u8], w: u32, h: u32, k: u32) -> Vec<u8> {
     let (uw, uh) = (w * k, h * k);
     let mut out = vec![0u8; (uw as usize) * (uh as usize) * 4];
@@ -1330,19 +1409,78 @@ fn texto_arg(args: &str, chave: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     v.get(chave).and_then(|x| x.as_str()).unwrap_or("").trim().to_string()
 }
+pub(crate) fn texto_arg_pub(args: &str, chave: &str) -> String {
+    texto_arg(args, chave)
+}
 
-/// 工具 task：给当前任务起名（写入任务笔记文件，界面/日志可见）
+fn historico_arquivo() -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("historico_acoes.txt");
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    p
+}
+
+fn registra_historico(linha: &str) {
+    let p = historico_arquivo();
+    let ok = std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| {
+        use std::io::Write;
+        writeln!(f, "[{}] {}", agora_txt(), linha)
+    });
+    let _ = ok;
+    // 控制文件大小：超过约 300 行时保留最后 200 行
+    if let Ok(t) = std::fs::read_to_string(&p) {
+        let linhas: Vec<&str> = t.lines().collect();
+        if linhas.len() > 300 {
+            let novo = format!("{}\n", linhas[linhas.len() - 200..].join("\n"));
+            let _ = std::fs::write(&p, novo.as_bytes());
+        }
+    }
+}
+
+fn le_historico(max: usize) -> String {
+    let t = std::fs::read_to_string(historico_arquivo()).unwrap_or_default();
+    let linhas: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
+    let ini = linhas.len().saturating_sub(max);
+    linhas[ini..].join("\n")
+}
+
+/// 工具 task：给当前任务起名/结束任务，或查看最近的任务操作历史（支持“再来一次/按上次那样”）
 pub(crate) fn ferramenta_task(args: &str) -> String {
     let nome = texto_arg(args, "name");
-    let acao = texto_arg(args, "action");
-    if nome.is_empty() && acao == "done" {
+    let acao = texto_arg(args, "action").to_lowercase();
+    if acao == "history" || acao == "replay" || acao == "recent" || acao == "again" {
+        let h = le_historico(40);
+        let n = notas_recentes(10);
+        let mut s = String::new();
+        if acao == "again" || acao == "replay" {
+            s.push_str("Previous tasks / actions (use them to repeat or continue the last task):\n");
+        } else {
+            s.push_str("Recent task notes and actions:\n");
+        }
+        if !n.trim().is_empty() {
+            s.push_str("-- notes --\n");
+            s.push_str(&n);
+            s.push('\n');
+        }
+        if h.trim().is_empty() {
+            s.push_str("(no action history yet)\n");
+        } else {
+            s.push_str("-- actions --\n");
+            s.push_str(&h);
+            s.push('\n');
+        }
+        return s;
+    }
+    if nome.is_empty() && (acao == "done" || acao == "end" || acao == "finish") {
         let _ = append_nota(&format!("[{}] 任务结束", agora_txt()));
         return "task marked done".into();
     }
     if nome.is_empty() {
-        return "ERROR: task needs name".into();
+        return "ERROR: task needs name (or action=history|done)".into();
     }
     let _ = append_nota(&format!("[{}] 新任务：{nome}", agora_txt()));
+    registra_historico(&format!("TASK START: {nome}"));
     crate::log!("live: 任务开始：{nome}");
     format!("task set: {nome}")
 }

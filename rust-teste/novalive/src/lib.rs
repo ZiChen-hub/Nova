@@ -332,6 +332,9 @@ pub(crate) struct EstadoTurno {
     entrada_texto: String,
     /// 已经执行过的工具调用（call_id）：有的服务端会用两种事件名各发一次同一次调用，避免执行两遍
     chamadas: Vec<String>,
+    /// 异步工具执行（实时会话不阻塞）：本轮 response.done 是否已到、本轮是否调用过工具
+    turno_done: bool,
+    houve_ferramenta: bool,
 }
 
 struct Sessao {
@@ -346,6 +349,11 @@ impl Sessao {
     fn rodar(self) -> Option<String> {
         let Sessao { ws, brain, cfg, parar, rx } = self;
         debug("rodar: start");
+        struct Ativo {
+            call_id: String,
+            rx: std::sync::mpsc::Receiver<String>,
+        }
+        let mut ativos: Vec<Ativo> = Vec::new();
         let mut ultimo_quadro = Instant::now();
         let intervalo = Duration::from_millis((1000 / cfg.fps.clamp(1, 4)) as u64);
         let mut estado = EstadoTurno::default();
@@ -389,10 +397,7 @@ impl Sessao {
                                     msgs.push(omni::quadro(&cfg, &jpg));
                                 }
                             }
-                            Provedor::Qwen => {
-                                // Qwen-Omni-Realtime 目前会对 input_image_buffer.append 返回 "append image before append audio"；
-                                // 先只发送音频/文字，等图像协议确认后再开启
-                            }
+                            Provedor::Qwen => {}
                             Provedor::OpenAi => {}
                         }
                     }
@@ -431,14 +436,74 @@ impl Sessao {
                     } else if tipo == "response.done" || tipo == "response.canceled" {
                         respondendo = false;
                     }
-                    if let Err(e) = trata_msg(&cfg, &ws, brain.as_ref(), &texto, &mut estado) {
-                        return Some(e);
+                    if cfg.provedor == Provedor::Gemini {
+                        if let Err(e) = trata_msg(&cfg, &ws, brain.as_ref(), &texto, &mut estado) {
+                            return Some(e);
+                        }
+                    } else {
+                        let mut pedidos = Vec::new();
+                        match omni::trata_fila(&cfg, &texto, brain.as_ref(), &mut estado, &mut pedidos) {
+                            Ok(msgs) => {
+                                for msg in msgs {
+                                    debug(&format!(">> {}", msg.chars().take(400).collect::<String>()));
+                                    if let Err(e) = ws.enviar_texto(&msg) {
+                                        return Some(format!("send failed: {e}"));
+                                    }
+                                }
+                                for p in pedidos {
+                                    // 工具在独立线程执行：会话继续读音频/新指令，可随时取消
+                                    let brain2 = brain.clone();
+                                    let (tx, rx) = std::sync::mpsc::channel::<String>();
+                                    let call_id = p.call_id.clone();
+                                    let nome = p.nome.clone();
+                                    let args = p.args.clone();
+                                    let _ = std::thread::Builder::new().name(format!("nova-tool-{nome}")).spawn(move || {
+                                        let saida = brain2.ferramenta(&nome, &args);
+                                        let _ = tx.send(saida);
+                                    });
+                                    ativos.push(Ativo { call_id, rx });
+                                }
+                            }
+                            Err(e) => return Some(e),
+                        }
                     }
                 }
                 Err(e) => {
                     if e != "timeout" {
                         return Some(e);
                     }
+                }
+            }
+            // 3) resultados das ferramentas que terminaram (mesmo com o modelo falando/ouvindo)
+            let mut i = 0usize;
+            while i < ativos.len() {
+                match ativos[i].rx.try_recv() {
+                    Ok(saida) => {
+                        let a = ativos.remove(i);
+                        let msg = omni::mensagem_resultado(&cfg, &a.call_id, &saida);
+                        debug(&format!(">> {}", msg.chars().take(400).collect::<String>()));
+                        if let Err(e) = ws.enviar_texto(&msg) {
+                            return Some(format!("send failed: {e}"));
+                        }
+                        estado.pendentes = estado.pendentes.saturating_sub(1);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => i += 1,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let a = ativos.remove(i);
+                        let msg = omni::mensagem_resultado(&cfg, &a.call_id, "ERROR: tool thread stopped before returning a result");
+                        let _ = ws.enviar_texto(&msg);
+                        estado.pendentes = estado.pendentes.saturating_sub(1);
+                    }
+                }
+            }
+            // Qwen 需要 response.create 在工具结果之后恢复回答；Doubao 收到 role=tool 后自己继续
+            if cfg.provedor == Provedor::Qwen && estado.houve_ferramenta && estado.pendentes == 0 && estado.turno_done {
+                estado.houve_ferramenta = false;
+                estado.turno_done = false;
+                let msg = serde_json::json!({"type": "response.create"}).to_string();
+                debug(&format!(">> {}", msg));
+                if let Err(e) = ws.enviar_texto(&msg) {
+                    return Some(format!("send failed: {e}"));
                 }
             }
         }
