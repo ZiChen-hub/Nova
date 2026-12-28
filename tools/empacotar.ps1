@@ -28,6 +28,10 @@ $progs = 'NovaShell.exe', 'NovaFinder.exe', 'NovaSettings.exe', 'NovaActivityMon
          'DialogoMac.dll', 'DialogoMac32.dll'
 if ($SemSistema) { $progs = $progs | Where-Object { $_ -notlike 'DialogoMac*' } }
 $progs += 'versao.txt'  # a versão (o GitHub Actions grava; o atualizador compara)
+# 声纹模型（3D-Speaker CAM++）与 ONNX Runtime 动态库：有就一起打进包
+foreach ($p in 'onnxruntime.dll', 'vozprint_campplus.onnx') {
+    if (Test-Path "$bin\$p") { Copy-Item "$bin\$p" "$pkg\bin\$p" }
+}
 foreach ($p in $progs) {
     if (Test-Path "$bin\$p") { Copy-Item "$bin\$p" "$pkg\bin\$p" } else { Write-Host "faltando: bin\$p" }
 }

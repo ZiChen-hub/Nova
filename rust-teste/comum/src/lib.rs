@@ -53,6 +53,7 @@ pub mod simbolo_vetor; // o desenho próprio de cada símbolo (sem a SF Pro no P
 pub mod sf_simbolos; // SF Symbols da SF-Pro.ttf que o usuário baixou da Apple (com os .svg de reserva)
 pub mod siri;
 pub mod vozprint;
+pub mod voz_onnx;
 pub mod whisper;
 pub mod squircle;
 pub mod substituicoes; // a lista das Substituições de Texto

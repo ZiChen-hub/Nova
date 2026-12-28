@@ -24,7 +24,7 @@ pub fn perfis() -> Vec<Perfil> {
     for l in txt.lines() {
         let Some((nome, nums)) = l.split_once('\t') else { continue };
         let vetor: Vec<f32> = nums.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
-        if !nome.trim().is_empty() && vetor.len() == 36 && vetor.iter().all(|x| x.is_finite()) {
+        if !nome.trim().is_empty() && (vetor.len() == 36 || vetor.len() == 192) && vetor.iter().all(|x| x.is_finite()) {
             v.push(Perfil { nome: nome.trim().to_string(), vetor });
         }
     }
@@ -32,9 +32,10 @@ pub fn perfis() -> Vec<Perfil> {
 }
 
 pub fn salva(lista: &[Perfil]) {
-    // v2：多模板声纹（每个人多行同名的 1 秒窗口特征）。旧版只有一个整段均值，和现在的滑动窗口比对不兼容，
-    // 检测到旧档案时暂时不过滤声音，等用户重新录入（设置页有提示）。
-    let mut t = String::from("#vozprint-v2\n");
+    // v3：预训练 CAM++ 声纹（192 维）；v2：旧版本地 MFCC 多模板（36 维）；无头：更早的单段 MFCC。
+    // 有模型时旧版 36 维特征与神经声纹不兼容，会暂时不过滤并在设置页提示重新录入。
+    let neural = lista.iter().any(|p| p.vetor.len() == 192) || (lista.is_empty() && crate::voz_onnx::disponivel());
+    let mut t = String::from(if neural { "#vozprint-v3\n" } else { "#vozprint-v2\n" });
     for p in lista {
         let nums: Vec<String> = p.vetor.iter().map(|x| format!("{x:.5}")).collect();
         t += &format!("{}\t{}\n", p.nome.replace(['\t', '\r', '\n'], " "), nums.join(","));
@@ -50,9 +51,44 @@ pub fn salva(lista: &[Perfil]) {
     }
 }
 
-/// 录音里的声纹模板：1.0 s 语音窗口、0.35 s 步进，最多保留 8 个（同一个人不同句子/音量的特征）。
-/// 太短的录音退回单段特征。录入保存多模板、比对取最高分，比只存一个均值稳定得多。
+/// 录音里的声纹模板：有预训练 CAM++ 模型时用神经声纹（1.5 s 窗口、0.5 s 步进，最多 8 段），
+/// 否则退回本地 MFCC 多模板（1.0 s 窗口、0.35 s 步进）。录入保存多模板、比对取最高分。
 pub fn modelos(pcm: &[u8]) -> Vec<Vec<f32>> {
+    if crate::voz_onnx::disponivel() {
+        const JANELA: usize = 24000; // 1.5 s a 16 kHz
+        const PASSO: usize = 8000; // 0.5 s
+        let total = pcm.len() / 2;
+        let mut out: Vec<Vec<f32>> = Vec::new();
+        if total >= JANELA {
+            let mut inicio = 0usize;
+            while inicio + JANELA <= total {
+                let w = &pcm[inicio * 2..(inicio + JANELA) * 2];
+                if rms_pcm(w) >= 0.004 {
+                    if let Ok(v) = crate::voz_onnx::embedding(w) {
+                        if v.len() == 192 {
+                            out.push(v);
+                        }
+                    }
+                }
+                inicio += PASSO;
+            }
+        }
+        if out.is_empty() && total >= 3200 {
+            let w = &pcm[..((total * 2).min(pcm.len()))];
+            if let Ok(v) = crate::voz_onnx::embedding(w) {
+                if v.len() == 192 {
+                    out.push(v);
+                }
+            }
+        }
+        if out.len() > 8 {
+            let n = out.len();
+            out = (0..8).map(|i| out[i * (n - 1) / 7].clone()).collect();
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
     const JANELA: usize = 16000; // 1.0 s a 16 kHz
     const PASSO: usize = 5600; // 0.35 s
     let total = pcm.len() / 2;
@@ -126,12 +162,23 @@ pub fn limpa() {
     salva(&[]);
 }
 
-/// 声纹档案是旧版格式（没有 #vozprint-v2 头）：旧特征与新版比对口径不兼容，启用会把本人误拦
+/// 声纹档案是不是与当前引擎不兼容的旧格式：
+/// - `#vozprint-v3`：CAM++ 神经声纹，正常；
+/// - `#vozprint-v2`：本地 MFCC 多模板；装了神经模型后不兼容（需要重新录入），没装模型时可用；
+/// - 无版本头：更早的 MFCC 单模板，不兼容。
 pub fn versao_legada() -> bool {
     match std::fs::read_to_string(arquivo()) {
         Ok(t) => {
             let t = t.trim_start_matches('\u{feff}').trim_start();
-            !t.is_empty() && !t.starts_with("#vozprint-v2")
+            if t.is_empty() {
+                false
+            } else if t.starts_with("#vozprint-v3") {
+                false
+            } else if t.starts_with("#vozprint-v2") {
+                crate::voz_onnx::disponivel()
+            } else {
+                true
+            }
         }
         Err(_) => false,
     }
@@ -209,35 +256,71 @@ fn rms_pcm(pcm: &[u8]) -> f32 {
     rms_amostras(&a)
 }
 
-/// 在档案里找最像的人：(名字, 相似度)。把输入音频切成 1.0 s 窗口（0.35 s 步进），
-/// 每个窗口和每个人的所有模板比，取最高分；太短的输入退回整段特征。
-pub fn mais_proximo(pcm: &[u8], lista: &[Perfil]) -> Option<(String, f32)> {
+/// 输入音频的声纹向量（与档案模板同维度）：192 维走 CAM++ 神经模型，36 维走本地 MFCC。
+/// 长音频切成 1.5 s（0.5 s 步进）窗口，短音频整段送。
+fn vetores_de(pcm: &[u8], neural: bool) -> Vec<Vec<f32>> {
+    let total = pcm.len() / 2;
+    let mut v: Vec<Vec<f32>> = Vec::new();
+    if neural {
+        const JANELA: usize = 24000;
+        const PASSO: usize = 8000;
+        if total >= JANELA {
+            let mut inicio = 0usize;
+            while inicio + JANELA <= total {
+                let w = &pcm[inicio * 2..(inicio + JANELA) * 2];
+                if rms_pcm(w) >= 0.004 {
+                    if let Ok(e) = crate::voz_onnx::embedding(w) {
+                        if e.len() == 192 {
+                            v.push(e);
+                        }
+                    }
+                }
+                inicio += PASSO;
+            }
+        }
+        if v.is_empty() && total >= 3200 {
+            if let Ok(e) = crate::voz_onnx::embedding(pcm) {
+                if e.len() == 192 {
+                    v.push(e);
+                }
+            }
+        }
+        return v;
+    }
     const JANELA: usize = 16000;
     const PASSO: usize = 5600;
-    if lista.is_empty() {
-        return None;
-    }
-    let total = pcm.len() / 2;
-    let mut vetores: Vec<Vec<f32>> = Vec::new();
     if total >= JANELA {
         let mut inicio = 0usize;
         while inicio + JANELA <= total {
             let w = &pcm[inicio * 2..(inicio + JANELA) * 2];
             if rms_pcm(w) >= 0.004 {
-                if let Some(v) = embedding(w) {
-                    if v.len() == 36 {
-                        vetores.push(v);
+                if let Some(e) = embedding(w) {
+                    if e.len() == 36 {
+                        v.push(e);
                     }
                 }
             }
             inicio += PASSO;
         }
     }
-    if vetores.is_empty() {
-        if let Some(v) = embedding(pcm).or_else(|| marca(pcm)) {
-            vetores.push(v);
+    if v.is_empty() {
+        if let Some(e) = embedding(pcm).or_else(|| marca(pcm)) {
+            v.push(e);
         }
     }
+    v
+}
+
+/// 在档案里找最像的人：(名字, 相似度)。按档案向量类型走神经声纹或 MFCC，取所有窗口×所有模板的最高分。
+pub fn mais_proximo(pcm: &[u8], lista: &[Perfil]) -> Option<(String, f32)> {
+    let neural = lista.first().map(|p| p.vetor.len() == 192).unwrap_or(false);
+    if lista.is_empty() {
+        return None;
+    }
+    if neural && !crate::voz_onnx::disponivel() {
+        return None;
+    }
+    let vetores = vetores_de(pcm, neural);
     if vetores.is_empty() {
         return None;
     }
@@ -257,6 +340,34 @@ pub fn mais_proximo(pcm: &[u8], lista: &[Perfil]) -> Option<(String, f32)> {
     melhor
 }
 
+/// 实时门控用：给定输入片段与参考模板（全部 192 维或 36 维），返回最高相似度
+pub fn similaridade_max(pcm: &[u8], refs: &[Vec<f32>]) -> Option<f32> {
+    let dim = refs.first()?.len();
+    if dim == 192 {
+        if !crate::voz_onnx::disponivel() {
+            return None;
+        }
+        let v = crate::voz_onnx::embedding(pcm).ok()?;
+        let mut m = -1.0f32;
+        for r in refs {
+            let s = similaridade(&v, r);
+            if s > m {
+                m = s;
+            }
+        }
+        return Some(m);
+    }
+    let v = embedding(pcm).or_else(|| marca(pcm))?;
+    let mut m = -1.0f32;
+    for r in refs {
+        let s = similaridade(&v, r);
+        if s > m {
+            m = s;
+        }
+    }
+    Some(m)
+}
+
 fn rms_amostras(a: &[i16]) -> f32 {
     if a.is_empty() {
         return 0.0;
@@ -266,7 +377,7 @@ fn rms_amostras(a: &[i16]) -> f32 {
 }
 
 // ---- FFT 512 (radix-2, 迭代)
-fn fft(re: &mut [f32], im: &mut [f32]) {
+pub(crate) fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     let mut j = 0usize;
     for i in 1..n {

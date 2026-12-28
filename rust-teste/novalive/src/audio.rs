@@ -9,7 +9,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use comum::vozprint::{embedding, marca, similaridade};
+use comum::vozprint::embedding;
 use comum::windows::Win32::Media::Audio::*;
 
 use crate::Fluxo;
@@ -60,17 +60,9 @@ impl Porta {
     fn nova(refs: Vec<Vec<f32>>, limiar: f32) -> Self {
         Porta { refs, limiar, estado: Estado::Idle, janela: Vec::with_capacity(ALVO + TAMANHO), silencio_ms: 0, ultimo_aviso: None }
     }
-    /// 输入片段与所有模板的最高相似度：与录入模板同口径用 embedding，失败再退回多窗质心 marca
+    /// 输入片段与所有模板的最高相似度（192 维神经声纹或 36 维 MFCC，自动按档案类型选择）
     fn pontuar(&self, pcm: &[u8]) -> Option<f32> {
-        let vetor = embedding(pcm).or_else(|| marca(pcm))?;
-        let mut melhor = -1.0f32;
-        for r in &self.refs {
-            let s = similaridade(&vetor, r);
-            if s > melhor {
-                melhor = s;
-            }
-        }
-        Some(melhor)
+        comum::vozprint::similaridade_max(pcm, &self.refs)
     }
     /// 一个 20 ms 片段进来，返回要发给模型的片段（0 个或多个）
     fn alimenta(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
@@ -132,7 +124,10 @@ impl Porta {
             }
         };
         let score = self.pontuar(&janela);
-        let bloquear_abaixo = (self.limiar - MARGEM_GRAY).max(0.30);
+        // 神经声纹（192 维）区分度高，只在阈值下方留很小的容差；旧 MFCC 继续用较大的宽松余量
+        let neural = self.refs.first().map(|r| r.len() == 192).unwrap_or(false);
+        let margem = if neural { 0.06 } else { MARGEM_GRAY };
+        let bloquear_abaixo = (self.limiar - margem).max(0.20);
         let bloquear = matches!(score, Some(s) if s < bloquear_abaixo);
         if bloquear {
             let sim = score.unwrap_or(-1.0);

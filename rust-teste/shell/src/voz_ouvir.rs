@@ -209,7 +209,8 @@ fn whisper_abre() -> std::result::Result<u16, String> {
         if espera_porta(porta, &mut ch, 60000) {
             log!("voz: Whisper ({motor}, {modelo}) pronto em {} ms na porta {porta}", agora() - t0);
             *g = Some(WServ { ch, porta, modelo: modelo.clone(), motor });
-            marca_uso();
+            // 直接更新时间戳：叫名字线程里 marca_uso() 会跳过，之前导致刚打开的 Whisper 被看门狗当作“10 分钟空闲”立刻杀掉
+            WSERV_USO.store(agora(), Ordering::SeqCst);
             whisper_vigia();
             return Ok(porta);
         }
@@ -286,7 +287,8 @@ fn whisper_texto(wav: &[u8], dica: &str) -> std::result::Result<String, String> 
     }
     let (bd, corpo) = multipart(&campos, wav);
     let (st, r) = http_local(porta, "/inference", &format!("Content-Type: multipart/form-data; boundary={bd}\r\n"), &corpo, 30000);
-    marca_uso();
+    // 任何一次真实请求都算使用（包括叫名字/打断检测），否则看门狗会在使用中把 Whisper 杀掉导致“Whisper 没有响应”
+    WSERV_USO.store(agora(), Ordering::SeqCst);
     if st != 200 {
         // caiu no meio: na próxima abre de novo
         if let Some(mut w) = WSERV.lock().unwrap().take() {
@@ -447,6 +449,25 @@ pub fn whisper_fecha() {
     }
 }
 
+/// 叫名字时的转写：用户在设置里选了 Qwen3-ASR（或自动且有 Qwen Key）时优选用云端 Qwen，
+/// 它对方言/中英文混合的名字准确得多；失败或未配置时用 Whisper（提示词带上名字，自动语言）。
+fn transcreve_wake(trecho: &[u8]) -> std::result::Result<String, String> {
+    let wav = wav_de(trecho);
+    let modo = shell::setting("ilha_ia_ouvir", "auto");
+    let tem_qwen = !siri::le_chave_live_de("qwen").trim().is_empty();
+    if (modo == "qwen" || modo == "auto") && tem_qwen {
+        if let Ok(t) = transcreve_qwen(&wav) {
+            let t = limpa_whisper(&t);
+            if !t.trim().is_empty() {
+                return Ok(t);
+            }
+        }
+    }
+    let nome = shell::setting("ilha_ia_nome", "Jarvis");
+    let dica = if nome.to_lowercase().contains("jarvis") { format!("{nome}, 贾维斯,") } else { format!("{nome},") };
+    whisper_texto(&wav, &dica)
+}
+
 // ---- chamar pelo nome com o Whisper (02/12/2026: "ele não está entendendo quando eu chamo ele"). O reconhecimento do
 // Windows com a lista de frases errava muito o nome. Com o Whisper pronto, o microfone fica aberto e um detector de fala
 // simples (nível acima do ruído da sala) corta cada trecho falado (0,35 a 6 s); o trecho vai para o Whisper SEM dica
@@ -525,7 +546,7 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
         resto.trim().to_string()
     };
     if base == "jarvis" {
-        const ALIASES: [&str; 18] = ["贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "查维斯", "佳维丝", "加伟斯", "贾威斯", "贾为斯", "杰伟斯", "加韦斯", "贾韦斯", "佳伟斯", "贾维司"];
+        const ALIASES: [&str; 24] = ["贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "查维斯", "佳维丝", "加伟斯", "贾威斯", "贾为斯", "杰伟斯", "加韦斯", "贾韦斯", "佳伟斯", "贾维司", "贾尔维斯", "贾尔维丝", "贾而维斯", "加而维斯", "杰尔维斯", "查尔维斯"];
         for al in ALIASES {
             if let Some(pos) = texto.find(al) {
                 return Some(limpa_resto(&texto[pos + al.len()..]));
@@ -536,9 +557,16 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
         let p2 = "维伟威薇唯微为韦";
         let p3 = "斯丝思司嘶四寺";
         for i in 0..chars.len().saturating_sub(2) {
-            if p1.contains(chars[i]) && p2.contains(chars[i + 1]) && p3.contains(chars[i + 2]) {
-                let resto: String = chars[i + 3..].iter().collect();
-                return Some(limpa_resto(&resto));
+            if p1.contains(chars[i]) {
+                // 3 字（贾维斯）或中间带“尔/而”的 4 字（贾尔维斯）
+                if p2.contains(chars[i + 1]) && p3.contains(chars[i + 2]) {
+                    let resto: String = chars[i + 3..].iter().collect();
+                    return Some(limpa_resto(&resto));
+                }
+                if i + 3 < chars.len() && (chars[i + 1] == '尔' || chars[i + 1] == '而') && p2.contains(chars[i + 2]) && p3.contains(chars[i + 3]) {
+                    let resto: String = chars[i + 4..].iter().collect();
+                    return Some(limpa_resto(&resto));
+                }
             }
         }
     } else if base.chars().any(|c| !c.is_ascii()) {
@@ -689,7 +717,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 if !whitelist_confere_wake(&trecho) {
                     continue;
                 }
-                match whisper_texto(&wav_de(&trecho), "") {
+                match transcreve_wake(&trecho) {
                     Ok(t) => {
                         let t = limpa_whisper(&t);
                         match acha_nome(&t, nome) {

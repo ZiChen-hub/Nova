@@ -557,12 +557,13 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     if lista.is_empty() {
         return Ok(());
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.60").parse::<f32>().unwrap_or(0.60).clamp(0.3, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.55").parse::<f32>().unwrap_or(0.55).clamp(0.25, 0.99);
     let Some((nome, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
         return Ok(()); // 太短/没有清晰人声：不误杀简短回答
     };
-    // 与实时门控一致：只有明显低于阈值才拦截（阈值附近的声音放行，避免本人偶尔偏低被整句丢掉）
-    let bloqueio = (limiar - 0.15).max(0.30);
+    // 与实时门控一致：神经声纹余量 0.06，旧 MFCC 余量 0.15
+    let neural = lista.first().map(|p| p.vetor.len() == 192).unwrap_or(false);
+    let bloqueio = (limiar - if neural { 0.06 } else { 0.15 }).max(0.20);
     if sim >= limiar {
         log!("voz: 声纹匹配「{nome}」({sim:.2})");
         Ok(())
@@ -590,7 +591,9 @@ pub fn whitelist_confere_wake(pcm: &[u8]) -> bool {
     let Some((_, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
         return true;
     };
-    if sim < 0.25 {
+    let neural = lista.first().map(|p| p.vetor.len() == 192).unwrap_or(false);
+    let limite = if neural { 0.30 } else { 0.25 };
+    if sim < limite {
         log!("voz: 唤醒词声音明显不在白名单（最接近相似度 {sim:.2}），忽略");
         false
     } else {
@@ -609,7 +612,7 @@ pub fn whitelist_gate() -> Option<(Vec<Vec<f32>>, f32)> {
     if lista.is_empty() {
         return None;
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.60").parse::<f32>().unwrap_or(0.60).clamp(0.3, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.55").parse::<f32>().unwrap_or(0.55).clamp(0.25, 0.99);
     Some((lista.into_iter().map(|p| p.vetor).collect(), limiar))
 }
 /// multiplica amostras de 16 bits por k (o volume)
