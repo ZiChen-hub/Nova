@@ -570,6 +570,26 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
         Err(tr("声音不在白名单里，已忽略。可在 系统设置 > Siri 与 Jarvis > 语音输入 里录入声纹或调整阈值。"))
     }
 }
+/// 叫名字唤醒用的宽松声纹判定：名字本身已经是很强的信号，只拦「明显不是本人」的声音（相似度极低），
+/// 避免因唤醒词很短、相似度偏低把本人唤醒也拦掉
+pub fn whitelist_confere_wake(pcm: &[u8]) -> bool {
+    if shell::setting("ilha_voz_whitelist", "0") != "1" {
+        return true;
+    }
+    let lista = comum::vozprint::perfis();
+    if lista.is_empty() {
+        return true;
+    }
+    let Some((_, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
+        return true;
+    };
+    if sim < 0.25 {
+        log!("voz: 唤醒词声音明显不在白名单（最接近相似度 {sim:.2}），忽略");
+        false
+    } else {
+        true
+    }
+}
 /// 实时声纹门控：从 shell 设置生成给 nova_live 用的（声纹向量列表，阈值）；未开启或没有档案时为 None
 pub fn whitelist_gate() -> Option<(Vec<Vec<f32>>, f32)> {
     if shell::setting("ilha_voz_whitelist", "0") != "1" {

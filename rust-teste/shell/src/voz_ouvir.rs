@@ -686,8 +686,8 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 if dur < 0.35 || fala_da_ilha {
                     continue;
                 }
-                if whitelist_confere(&trecho).is_err() {
-                    continue; // 不是白名单里的声音：不转写、不唤醒
+                if !whitelist_confere_wake(&trecho) {
+                    continue;
                 }
                 match whisper_texto(&wav_de(&trecho), "") {
                     Ok(t) => {

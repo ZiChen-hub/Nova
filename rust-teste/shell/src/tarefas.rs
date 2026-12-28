@@ -449,12 +449,24 @@ fn nomes_arquivos(pasta: &Path) -> std::collections::HashSet<String> {
 /// Trae CN 的 chat 是图形智能体窗口（没有 headless 模式）：在任务文件夹打开智能体，然后等它生成文件
 fn roda_trae(q: &str, pasta: &Path) -> Option<String> {
     use std::os::windows::process::CommandExt;
-    let exe = acha_trae()?;
+    let cmd_exe = acha_trae()?;
     let prompt = prompt_cli(q, pasta);
+    // trae-cn.cmd 在 <raiz>\bin 下，真实入口是 <raiz>\Trae CN.exe + resources\app\out\cli.js
+    let raiz = PathBuf::from(&cmd_exe).parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
+    let exe = raiz.join("Trae CN.exe");
+    let cli = raiz.join("resources").join("app").join("out").join("cli.js");
     log!("tarefas: abrindo Trae CN em {}", pasta.display());
-    let cmd = format!("\"{}\" chat --mode agent --new-window -", exe);
-    let mut ch = std::process::Command::new("cmd")
-        .args(["/C", &cmd])
+    let mut comando = if exe.exists() && cli.exists() {
+        let mut c = std::process::Command::new(&exe);
+        c.arg(&cli).args(["chat", "--mode", "agent", "--new-window", "-"]);
+        c.env("ELECTRON_RUN_AS_NODE", "1");
+        c
+    } else {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", &cmd_exe, "chat", "--mode", "agent", "--new-window", "-"]);
+        c
+    };
+    let mut ch = comando
         .current_dir(pasta)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
