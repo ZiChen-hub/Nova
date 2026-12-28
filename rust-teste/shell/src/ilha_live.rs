@@ -804,6 +804,32 @@ pub fn para_de(alvo: Alvo) {
     }
 }
 
+/// 当前实时服务商是不是豆包（Seed-Realtime 不支持客户端文本事件，打字要走语音注入）
+fn provedor_doubao() -> bool {
+    let p = crate::shell::setting("ilha_live_provedor", "gemini");
+    cod_provedor(&p) == "doubao"
+}
+
+/// 把打字内容用本机 TTS 合成，按 20 ms 节奏注入实时会话（豆包会像听到语音一样回答）
+fn injeta_texto_doubao(h: nova_live::Handle, t: String, alvo: Alvo) {
+    match crate::voz::sintetiza_pcm16k(&t) {
+        Ok(pcm) => {
+            let mut todo = vec![0u8; 3200]; // 前导静音 100 ms
+            todo.extend_from_slice(&pcm);
+            todo.extend_from_slice(&vec![0u8; 6400]); // 尾部静音 200 ms，帮服务端断句
+            for ch in todo.chunks(640) {
+                h.audio(ch);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            crate::log!("live: texto ({alvo:?}) injetado como áudio (doubao, {} bytes)", pcm.len());
+        }
+        Err(e) => {
+            crate::log!("live: doubao texto -> TTS falhou: {e}");
+            avisa(alvo, "erro", format!("豆包实时打字需要本机语音合成：{e}"));
+        }
+    }
+}
+
 /// manda um texto escrito no meio da sessão do assistente `alvo`; abre a sessão primeiro se ainda não houver
 pub fn pede_texto(alvo: Alvo, t: &str) {
     let t = t.trim().to_string();
@@ -813,22 +839,32 @@ pub fn pede_texto(alvo: Alvo, t: &str) {
     INTERVENCAO.store(false, Ordering::SeqCst); // 用户主动发文字=新指令，恢复自动操作
     repetida_reset();
     crate::drive::retomar(); // 打字也是新的授权：清掉之前两次 Esc 的停止状态
+    let doubao = provedor_doubao();
     if let Some(s) = sessao_slot().lock().unwrap().as_ref() {
         if s.alvo == alvo {
-            s.handle.texto(&t);
-            crate::log!("live: texto enviado ({alvo:?}, {} letras)", t.chars().count());
+            if doubao {
+                let h = s.handle.clone();
+                crate::log!("live: texto ({alvo:?}, {} letras) via TTS/áudio (doubao)", t.chars().count());
+                std::thread::spawn(move || injeta_texto_doubao(h, t, alvo));
+            } else {
+                s.handle.texto(&t);
+                crate::log!("live: texto enviado ({alvo:?}, {} letras)", t.chars().count());
+            }
             return;
         }
     }
     std::thread::spawn(move || {
         comeca_para(alvo);
         for _ in 0..300 {
-            if let Some(s) = sessao_slot().lock().unwrap().as_ref() {
-                if s.alvo == alvo {
-                    s.handle.texto(&t);
+            let h = sessao_slot().lock().unwrap().as_ref().filter(|s| s.alvo == alvo).map(|s| s.handle.clone());
+            if let Some(h) = h {
+                if doubao {
+                    injeta_texto_doubao(h, t, alvo);
+                } else {
+                    h.texto(&t);
                     crate::log!("live: texto enviado após conectar ({alvo:?}, {} letras)", t.chars().count());
-                    return;
                 }
+                return;
             }
             if !conectando_para(alvo) && !ativo_para(alvo) {
                 return; // falhou (o erro já foi avisado à interface)

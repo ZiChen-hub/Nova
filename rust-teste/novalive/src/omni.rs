@@ -115,7 +115,13 @@ pub fn quadro(cfg: &Config, jpeg: &[u8]) -> String {
 }
 
 /// texto escrito no meio da sessao (o mesmo campo de texto do painel)
-pub fn texto(_cfg: &Config, t: &str) -> String {
+pub fn texto(cfg: &Config, t: &str) -> String {
+    if cfg.provedor == Provedor::Doubao {
+        // 豆包 Seed-Realtime 1.0 不支持客户端的 conversation.item.create 文本输入，
+        // 也拒绝 response.create（unknown event name）；打字输入由 Shell 用本机 TTS 合成后
+        // 通过 input_audio_buffer.append 注入（见 ilha_live::pede_texto）
+        return String::new();
+    }
     json!({
         "type": "conversation.item.create",
         "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": t}]}

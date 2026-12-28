@@ -1,15 +1,15 @@
 //! Microfone a 16 kHz mono 16 bits (o formato que o Gemini Live espera), pelo waveIn: sem reamostrar.
 //! Tudo acontece dentro do fio do microfone (os ponteiros do waveIn nao atravessam threads).
 //!
-//! 可选本地声纹门控（白名单）：先在本地缓存 600 ms 音频做 MFCC 声纹比对，白名单里的声音原样放行；
-//! 不在白名单里的声音换成等长静音发出去（让豆包/千问一直有音频输入，不触发 AudioServerNoAudioInputTooLongError）。
+//! 可选本地声纹门控（白名单）：先在本地缓存 1.0 s 音频做 MFCC 声纹比对（多模板取最高分），
+//! 白名单里的声音原样放行；明显不是白名单里的声音换成等长静音发出去（让豆包/千问一直有音频输入）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use comum::vozprint::{marca, similaridade};
+use comum::vozprint::{embedding, marca, similaridade};
 use comum::windows::Win32::Media::Audio::*;
 
 use crate::Fluxo;
@@ -18,11 +18,13 @@ use crate::Fluxo;
 const TAMANHO: usize = 640;
 const QUANTOS: usize = 16;
 
-const JANELA: usize = 30; // 600 ms (30 × 20 ms) 判定一次
+const JANELA: usize = 50; // 1.0 s (50 × 20 ms) 判定一次：比 600 ms 更稳，且与录入模板同长度
 const ALVO: usize = JANELA * TAMANHO;
 const LIMITE_VOZ: f32 = 0.005; // RMS 门限：低于视为静音/环境噪声（接近 marca 的音量门限，避免弱音被当成静音丢掉）
 const FIM_FALA: u32 = 1500; // 授权后连续静音 1.5 s 回到待判定
-const FIM_BLOQUEIO: u32 = 400; // 拒绝后静音 0.4 s 回到待判定
+const FIM_BLOQUEIO: u32 = 500; // 拒绝后静音 0.5 s 回到待判定
+/// 只有明显低于阈值才拦截：阈值附近的声音先放行，避免把本人偶尔偏低的相似度整句丢掉
+const MARGEM_GRAY: f32 = 0.15;
 
 fn rms(chunk: &[u8]) -> f32 {
     let mut soma = 0.0f64;
@@ -58,15 +60,17 @@ impl Porta {
     fn nova(refs: Vec<Vec<f32>>, limiar: f32) -> Self {
         Porta { refs, limiar, estado: Estado::Idle, janela: Vec::with_capacity(ALVO + TAMANHO), silencio_ms: 0, ultimo_aviso: None }
     }
-    fn similares(&self, v: &[f32]) -> f32 {
-        let mut m = -1.0f32;
+    /// 输入片段与所有模板的最高相似度：与录入模板同口径用 embedding，失败再退回多窗质心 marca
+    fn pontuar(&self, pcm: &[u8]) -> Option<f32> {
+        let vetor = embedding(pcm).or_else(|| marca(pcm))?;
+        let mut melhor = -1.0f32;
         for r in &self.refs {
-            let s = similaridade(v, r);
-            if s > m {
-                m = s;
+            let s = similaridade(&vetor, r);
+            if s > melhor {
+                melhor = s;
             }
         }
-        m
+        Some(melhor)
     }
     /// 一个 20 ms 片段进来，返回要发给模型的片段（0 个或多个）
     fn alimenta(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
@@ -75,16 +79,19 @@ impl Porta {
         match self.estado {
             Estado::Idle => {
                 if rms < LIMITE_VOZ {
-                    // 安静时不攒窗口：立刻发等长静音，保持 20 ms 的实时节奏（攒 600 ms 再成串发送会打乱豆包的节奏）
-                    self.janela.clear();
-                    saida.push(vec![0u8; chunk.len()]);
+                    if self.janela.is_empty() {
+                        // 安静且没有待判定的声音：立刻发等长静音，保持 20 ms 的实时节奏
+                        saida.push(vec![0u8; chunk.len()]);
+                    } else {
+                        // 说完后停顿：对已缓存的声音做判定
+                        self.decide(&mut saida);
+                        saida.push(vec![0u8; chunk.len()]);
+                    }
                     return saida;
                 }
                 self.janela.extend_from_slice(chunk);
-                while self.janela.len() >= ALVO {
-                    let resto = self.janela.split_off(ALVO);
-                    let janela = std::mem::replace(&mut self.janela, resto);
-                    self.decide(&janela, &mut saida);
+                if self.janela.len() >= ALVO {
+                    self.decide(&mut saida);
                 }
             }
             Estado::Autorizado => {
@@ -114,36 +121,39 @@ impl Porta {
         }
         saida
     }
-    fn decide(&mut self, janela: &[u8], saida: &mut Vec<Vec<u8>>) {
+    fn decide(&mut self, saida: &mut Vec<Vec<u8>>) {
+        let janela = std::mem::take(&mut self.janela);
+        if janela.is_empty() {
+            return;
+        }
         let partes = |dados: &[u8], saida: &mut Vec<Vec<u8>>| {
             for c in dados.chunks(TAMANHO) {
                 saida.push(c.to_vec());
             }
         };
-        let mut passou = true;
-        if let Some(v) = marca(janela) {
-            let sim = self.similares(&v);
-            passou = sim >= self.limiar;
-            if !passou {
-                // 每 5 s 最多记一次（排查「为什么它听不见我」时有用，又不刷爆调试日志）
-                let avisar = self.ultimo_aviso.map_or(true, |t| t.elapsed() >= Duration::from_secs(5));
-                if avisar {
-                    self.ultimo_aviso = Some(Instant::now());
-                    crate::debug(&format!("porta: voz fora do whitelist (sim {sim:.2} < {:.2}); trocando por silencio", self.limiar));
-                }
+        let score = self.pontuar(&janela);
+        let bloquear_abaixo = (self.limiar - MARGEM_GRAY).max(0.30);
+        let bloquear = matches!(score, Some(s) if s < bloquear_abaixo);
+        if bloquear {
+            let sim = score.unwrap_or(-1.0);
+            // 每 5 s 最多记一次（排查「为什么它听不见我」时有用，又不刷爆调试日志）
+            let avisar = self.ultimo_aviso.map_or(true, |t| t.elapsed() >= Duration::from_secs(5));
+            if avisar {
+                self.ultimo_aviso = Some(Instant::now());
+                crate::debug(&format!("porta: voz claramente fora do whitelist (sim {sim:.2} < {bloquear_abaixo:.2}); trocando por silencio"));
             }
-        }
-        if passou {
-            partes(janela, saida);
-            // a sobra do buffer (até 20 ms) entra logo depois, sem perder o começo da fala
-            let resto = std::mem::take(&mut self.janela);
-            partes(&resto, saida);
-            self.estado = Estado::Autorizado;
-            self.silencio_ms = 0;
-        } else {
             let zeros = vec![0u8; janela.len()];
             partes(&zeros, saida);
             self.estado = Estado::Bloqueado;
+            self.silencio_ms = 0;
+        } else {
+            if let Some(s) = score {
+                if s < self.limiar {
+                    crate::debug(&format!("porta: similaridade {s:.2} na faixa cinza (limiar {:.2}); deixando passar", self.limiar));
+                }
+            }
+            partes(&janela, saida);
+            self.estado = Estado::Autorizado;
             self.silencio_ms = 0;
         }
     }
@@ -263,14 +273,15 @@ mod testes {
         assert!(matches!(p.estado, Estado::Idle));
     }
 
-    /// 本人说话：600 ms 窗口判定通过后原样放行，之后连续放行；静音 1.5 s 后回到待判定
+    /// 本人说话：1.0 s 窗口判定通过后原样放行，之后连续放行；静音 1.5 s 后回到待判定
     #[test]
     fn voz_do_dono_passa_inteira() {
-        let longo = tom(ALVO, 220.0); // 1,2 s 连续音，前 30 个 20 ms 包正好是一个 600 ms 窗口
-        let dono = marca(&longo[..ALVO]).expect("vetor do dono");
+        let longo = tom(ALVO, 220.0); // 1,0 s 连续音，切成 50 个 20 ms 包
+        let dono = embedding(&longo[..ALVO]).expect("vetor do dono");
         let mut p = Porta::nova(vec![dono], 0.9);
         let mut enviado: Vec<u8> = Vec::new();
-        for i in 0..30 {
+        let pacotes = ALVO / TAMANHO;
+        for i in 0..pacotes {
             for c in p.alimenta(&longo[i * TAMANHO..(i + 1) * TAMANHO]).iter() {
                 enviado.extend_from_slice(c);
             }
@@ -280,7 +291,7 @@ mod testes {
         assert_eq!(&enviado[..], &longo[..ALVO]);
         assert!(matches!(p.estado, Estado::Autorizado));
         // em Autorizado o áudio segue na hora
-        let ultimo = &longo[(30 - 1) * TAMANHO..30 * TAMANHO];
+        let ultimo = &longo[(pacotes - 1) * TAMANHO..pacotes * TAMANHO];
         let out = p.alimenta(ultimo);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0], ultimo.to_vec());
@@ -301,7 +312,7 @@ mod testes {
         let mut p = Porta::nova(vec![outro], 0.9);
         let mut enviado = 0usize;
         let mut nao_zero = 0usize;
-        for i in 0..30 {
+        for i in 0..(ALVO / TAMANHO) {
             for c in p.alimenta(&longo[i * TAMANHO..(i + 1) * TAMANHO]).iter() {
                 enviado += c.len();
                 nao_zero += c.iter().filter(|b| **b != 0).count();

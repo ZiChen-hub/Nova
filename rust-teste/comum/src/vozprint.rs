@@ -48,21 +48,69 @@ pub fn salva(lista: &[Perfil]) {
     }
 }
 
-/// 录入或更新一个人的声纹（同名覆盖，名字不区分大小写比较）
+/// 录音里的声纹模板：1.0 s 语音窗口、0.35 s 步进，最多保留 8 个（同一个人不同句子/音量的特征）。
+/// 太短的录音退回单段特征。录入保存多模板、比对取最高分，比只存一个均值稳定得多。
+pub fn modelos(pcm: &[u8]) -> Vec<Vec<f32>> {
+    const JANELA: usize = 16000; // 1.0 s a 16 kHz
+    const PASSO: usize = 5600; // 0.35 s
+    let total = pcm.len() / 2;
+    let mut out: Vec<Vec<f32>> = Vec::new();
+    if total >= JANELA {
+        let mut inicio = 0usize;
+        while inicio + JANELA <= total {
+            let w = &pcm[inicio * 2..(inicio + JANELA) * 2];
+            if rms_pcm(w) >= 0.004 {
+                if let Some(v) = embedding(w) {
+                    if v.len() == 36 {
+                        out.push(v);
+                    }
+                }
+            }
+            inicio += PASSO;
+        }
+    }
+    if out.is_empty() {
+        // 太短的录音：优先 embedding，再退回多窗质心
+        if let Some(v) = embedding(pcm).or_else(|| marca(pcm)) {
+            out.push(v);
+        }
+    }
+    if out.len() > 8 {
+        let n = out.len();
+        out = (0..8).map(|i| out[i * (n - 1) / 7].clone()).collect();
+    }
+    out
+}
+
+/// 录入或更新一个人的声纹（同名覆盖，名字不区分大小写比较），返回这个人保存的模板数
 pub fn adiciona(nome: &str, pcm: &[u8]) -> Result<usize, String> {
     let nome = nome.trim();
     if nome.is_empty() {
         return Err("名字不能为空".into());
     }
-    let Some(vetor) = marca(pcm) else {
+    let ms = modelos(pcm);
+    if ms.is_empty() {
         return Err("录音太短或没有检测到清晰的人声，请靠近麦克风连续说 2–5 秒".into());
-    };
+    }
     let mut lista = perfis();
     let baixo = nome.to_lowercase();
     lista.retain(|p| p.nome.to_lowercase() != baixo);
-    lista.push(Perfil { nome: nome.to_string(), vetor });
+    for v in &ms {
+        lista.push(Perfil { nome: nome.to_string(), vetor: v.clone() });
+    }
     salva(&lista);
-    Ok(lista.len())
+    Ok(ms.len())
+}
+
+/// 已录入的人名（去重，保持顺序）；设置页显示/删除用
+pub fn nomes() -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for p in perfis() {
+        if !v.iter().any(|x| x.eq_ignore_ascii_case(&p.nome)) {
+            v.push(p.nome);
+        }
+    }
+    v
 }
 
 pub fn remove(nome: &str) {
@@ -148,18 +196,49 @@ fn rms_pcm(pcm: &[u8]) -> f32 {
     rms_amostras(&a)
 }
 
-/// 在档案里找最像的人：(名字, 相似度)
+/// 在档案里找最像的人：(名字, 相似度)。把输入音频切成 1.0 s 窗口（0.35 s 步进），
+/// 每个窗口和每个人的所有模板比，取最高分；太短的输入退回整段特征。
 pub fn mais_proximo(pcm: &[u8], lista: &[Perfil]) -> Option<(String, f32)> {
-    let v = marca(pcm)?;
+    const JANELA: usize = 16000;
+    const PASSO: usize = 5600;
+    if lista.is_empty() {
+        return None;
+    }
+    let total = pcm.len() / 2;
+    let mut vetores: Vec<Vec<f32>> = Vec::new();
+    if total >= JANELA {
+        let mut inicio = 0usize;
+        while inicio + JANELA <= total {
+            let w = &pcm[inicio * 2..(inicio + JANELA) * 2];
+            if rms_pcm(w) >= 0.004 {
+                if let Some(v) = embedding(w) {
+                    if v.len() == 36 {
+                        vetores.push(v);
+                    }
+                }
+            }
+            inicio += PASSO;
+        }
+    }
+    if vetores.is_empty() {
+        if let Some(v) = embedding(pcm).or_else(|| marca(pcm)) {
+            vetores.push(v);
+        }
+    }
+    if vetores.is_empty() {
+        return None;
+    }
     let mut melhor: Option<(String, f32)> = None;
     for p in lista {
-        let s = similaridade(&v, &p.vetor);
-        let supera = match &melhor {
-            None => true,
-            Some((_, m)) => s > *m,
-        };
-        if supera {
-            melhor = Some((p.nome.clone(), s));
+        for v in &vetores {
+            let s = similaridade(v, &p.vetor);
+            let supera = match &melhor {
+                None => true,
+                Some((_, m)) => s > *m,
+            };
+            if supera {
+                melhor = Some((p.nome.clone(), s));
+            }
         }
     }
     melhor

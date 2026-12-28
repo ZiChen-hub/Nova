@@ -1194,11 +1194,11 @@ fn general_page(personal: bool) -> Page {
     )]));
     // Idioma do Nova (idioma=<código> no ajustes.txt): o Shell troca na hora; este app também; os outros ao abrir
     let langs: Vec<String> = idioma::MENU_ORDER.iter().map(|&l| idioma::INFO[l].native.to_string()).collect();
-    let mut lang = popup_v("Idioma", langs, || {
-        let cur = idioma::from_code(&setting("idioma", "en"));
+    let mut lang = popup_v("语言（仅支持简体中文 / English）", langs, || {
+        let cur = idioma::from_code(&setting("idioma", comum::idioma::code()));
         idioma::MENU_ORDER.iter().position(|&x| x == cur).unwrap_or(0) as i32
     }, |i| {
-        let l = idioma::MENU_ORDER[(i.max(0) as usize).min(idioma::COUNT - 1)];
+        let l = idioma::MENU_ORDER[(i.max(0) as usize).min(idioma::MENU_ORDER.len() - 1)];
         set_setting("idioma", idioma::INFO[l].code);
         idioma::set(l);
         let t = wz(&tr_pick("Ajustes do Sistema", "System Settings"));
@@ -1209,7 +1209,7 @@ fn general_page(personal: bool) -> Page {
     });
     lang.icon = 0xE774;
     lang.icon_color = C_BLUE;
-    p.groups.push(g(vec![lang, note("O Shell muda na hora. Os apps abertos (Finder, Notas, Terminal…) mudam ao serem reabertos.")], "Idioma do Nova", ""));
+    p.groups.push(g(vec![lang, note("Nova 只支持简体中文和 English 两种语言。Shell 会立即切换；已经打开的 Finder、备忘录、终端等应用在重新打开后生效。")], "语言", ""));
     p.groups.push(g0(vec![link_subpagina("Idioma e Região", "Idioma e Região", crate::w_hora::idioma_regiao, 0xE774, C_BLUE), link_subpagina("Data e Hora", "Data e Hora", crate::w_hora::data_hora, 0xE787, C_BLUE)]));
     p.groups.push(g0(vec![mais[2].clone(), mais[3].clone(), uri("Histórico de Arquivos", "control.exe /name Microsoft.FileHistory", 0xE81C, C_GREEN), uri("Transferir ou Redefinir", "ms-settings:recovery", 0xE777, C_GRAY)]));
     p.groups.extend(extra);

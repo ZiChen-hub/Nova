@@ -1387,19 +1387,19 @@ pub fn assistente_voz_rows() -> Vec<Row> {
             }
             // 本地声纹识别与白名单：只有录入的声音能触发 Jarvis/Siri（房间里的其他人、电视、音乐会被过滤）
             ia.push(toggle("声纹白名单（本地声纹）", is1("ilha_voz_whitelist", "0"), flag_set_rb("ilha_voz_whitelist"), "开启后只有已录入声纹的声音才会被识别：房间里的其他人说话、电视或音乐声会在本机被过滤掉（实时模式与非实时模式都生效）。声纹只保存在本机 %APPDATA%\\Shell\\vozprint.txt，不上传。未录入声纹或关闭开关时不过滤。"));
-            const LIMIARES: [(&str, &str); 3] = [("0.88", "严格（0.88 · 只认本人，误识最少）"), ("0.80", "标准（0.80 · 推荐）"), ("0.72", "宽松（0.72 · 感冒/换麦克风时更容易通过）")];
+            const LIMIARES: [(&str, &str); 3] = [("0.75", "严格（0.75 · 只认本人，误识最少）"), ("0.60", "标准（0.60 · 推荐，本人每次都能通过）"), ("0.45", "宽松（0.45 · 感冒/换麦克风/环境嘈杂时更稳）")];
             ia.push(popup("声纹相似度阈值", &LIMIARES.iter().map(|x| x.1).collect::<Vec<_>>(), || {
-                let v = setting("ilha_voz_whitelist_limiar", "0.80");
+                let v = setting("ilha_voz_whitelist_limiar", "0.60");
                 LIMIARES.iter().position(|x| x.0 == v).unwrap_or(1) as i32
             }, |i| set_setting("ilha_voz_whitelist_limiar", LIMIARES[(i.max(0) as usize).min(LIMIARES.len() - 1)].0)));
-            let perfis = comum::vozprint::perfis();
-            if perfis.is_empty() {
+            let nomes = comum::vozprint::nomes();
+            if nomes.is_empty() {
                 ia.push(note("还没有录入声纹。点击下方「录入新声纹」，按提示连续说 3–4 秒话即可；可以录入多个（本人、家人等）。"));
             } else {
-                ia.push(note(&format!("已录入声纹：{}。", perfis.iter().map(|p| p.nome.clone()).collect::<Vec<_>>().join("、"))));
-                for p in perfis {
-                    let nome2 = p.nome.clone();
-                    ia.push(button(&format!("声纹「{}」", p.nome), "删除", move || {
+                ia.push(note(&format!("已录入声纹：{}。", nomes.join("、"))));
+                for nome in nomes {
+                    let nome2 = nome.clone();
+                    ia.push(button(&format!("声纹「{nome}」"), "删除", move || {
                         comum::vozprint::remove(&nome2);
                         rebuild();
                     }, ""));
@@ -1467,10 +1467,10 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     rebuild();
                 }, ""));
             }
-            ia.push(note("声纹识别完全在本机运行（MFCC 特征比对），不会上传录音；它用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式下首次说话会多约 0.6 秒判定延迟；未授权的声音在实时会话中被替换为静音。若本人偶尔被误拦，把阈值调成「宽松」，或重新录入一次声纹。开启白名单后，Jarvis 朗读时你说的话会与它自己的声音混在一起，可能无法插话——等它说完再说，或关闭白名单以获得随时打断。录入或删除声纹后，已经开着的实时会话需要重新打开才生效（非实时模式立即生效）。"));
+            ia.push(note("声纹识别完全在本机运行（MFCC 特征比对，录入时一次保存多段语音模板、比对取最高分），不会上传录音；它用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式首次说话约增加 1 秒判定延迟；只有明显不像白名单里的声音才会在实时会话中被替换为静音（阈值附近默认放行，尽量不误拦本人）。如果之前录入过旧版声纹，建议删除后重新录入一次效果更稳；本人偶尔被拦可把阈值调成「宽松」。开启白名单后，Jarvis 朗读时你说的话会与它自己的声音混在一起，可能无法插话——等它说完再说，或关闭白名单以获得随时打断。录入或删除声纹后，已经开着的实时会话需要重新打开才生效（非实时模式立即生效）。"));
             ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
             ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
-            ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "选择 Claude Code 或 Codex 时，AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));
+            ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求；后台长任务可委托本机的 DSH（DeepSeek Harness）或 Trae CN 智能体执行。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));
             if setting("ilha_ia_agente", "0") == "1" {
                 ia.push(toggle("API 服务也启用 Agent 模式", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "选择 Groq、OpenAI、OpenRouter、Mistral、DeepSeek、xAI 或 LM Studio（不含 Gemini）时，AI 也可以在本机运行 PowerShell 命令。删除、覆盖、卸载或修改系统等命令只有在你于对话中确认后才会执行。小模型更容易出错，请只在信任所提请求时开启。"));
             }
@@ -1480,7 +1480,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 let v = setting("ilha_ia_perm", "completo");
                 PERMS.iter().position(|x| x.0 == v).unwrap_or(0) as i32
             }, |i| set_setting("ilha_ia_perm", PERMS[(i.max(0) as usize).min(PERMS.len() - 1)].0)));
-            ia.push(toggle("叫名字唤醒", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "说出助手名字和请求，可以连在一起说（“Jarvis，现在几点？”）或分开说。麦克风会持续开启（橙色指示点亮起）；安装 Whisper 后由它在本地识别名字。"));
+            ia.push(toggle("叫名字唤醒", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "说出助手名字和请求，可以连在一起说（“Jarvis，现在几点？”、“贾维斯，现在几点？”）或分开说。麦克风会持续开启（橙色指示点亮起）；安装 Whisper 后由它在本地自动识别中英文名字。"));
             if setting("ilha", "0") != "1" {
                 // 灵动岛开启时，该选项在灵动岛分组里
                 ia.push(toggle("灵动岛宠物", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "住在灵动岛里的小宠物：静止时眨眼、东张西望；配合语音助手会一起聆听、思考和说话。"));
@@ -1544,20 +1544,49 @@ pub fn siri_jarvis() -> Page {
         p.groups.push(g(controle, "电脑控制与安全（Siri 与 Jarvis 共用）", "Agent 模式、API 代理执行与电脑控制权限（只读 / 受限 / 完全控制）。权限同时约束 Jarvis 与 Siri。"));
     }
     // 后台任务（tarefas.rs）
-    const CLI: [&str; 4] = ["auto", "codex", "claude", "interno"];
+    const CLI: [&str; 4] = ["auto", "dsh", "trae", "interno"];
+    let dir_padrao = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("tarefas");
+    let dir_custom = setting("ilha_tarefas_dir", "");
+    let dir_atual = if dir_custom.trim().is_empty() { dir_padrao.clone() } else { std::path::PathBuf::from(dir_custom.trim()) };
+    let dir_mostrado = dir_atual.to_string_lossy().to_string();
+    let dir_para_editar = dir_mostrado.clone();
     let tarefas = vec![
         toggle("后台任务完成时通知我", is1("ilha_tarefas_aviso", "1"), flag_set("ilha_tarefas_aviso"), "长任务完成后在灵动岛弹出通知；Jarvis 还会语音播报摘要。关闭后仍会完成并保存结果，只是不打扰你。"),
-        popup("长任务委托方式", &["自动（优先 Codex，其次 Claude Code）", "仅 Codex CLI", "仅 Claude Code CLI", "仅内置代理（当前 AI 服务）"], || {
+        popup("长任务委托方式", &["自动（优先 DSH，其次 Trae CN，最后内置代理）", "DSH · DeepSeek Harness（命令行自动完成）", "Trae CN（在 Trae 智能体窗口打开任务）", "仅内置代理（当前 AI 服务）"], || {
             let v = setting("ilha_tarefas_cli", "auto");
+            // 旧设置里的 codex/claude 归到「自动」
             CLI.iter().position(|x| *x == v).unwrap_or(0) as i32
         }, |i| set_setting("ilha_tarefas_cli", CLI[(i.max(0) as usize).min(CLI.len() - 1)])),
-        button("后台任务文件夹", "打开", || {
-            let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("tarefas");
-            shell_open(&p.to_string_lossy(), None);
-        }, "所有后台任务的请求、结果与产出文件（PDF / HTML / 文档等）都保存在这里。"),
+        button("后台任务文件夹", "打开", move || {
+            let _ = std::fs::create_dir_all(&dir_atual);
+            shell_open(&dir_atual.to_string_lossy(), None);
+        }, &format!("当前位置：{dir_mostrado}")),
+        button("修改后台任务文件夹", "修改…", move || {
+            crate::ask_text(
+                "后台任务文件夹",
+                "输入新的文件夹完整路径（例如 D:\\NovaTasks）；留空则恢复默认位置。修改后新任务会保存到这里，已有任务仍留在原位置。",
+                "保存",
+                false,
+                Rc::new(|t: String| {
+                    let p = t.trim().to_string();
+                    if p.is_empty() {
+                        set_setting("ilha_tarefas_dir", "");
+                    } else {
+                        let _ = std::fs::create_dir_all(&p);
+                        set_setting("ilha_tarefas_dir", &p);
+                    }
+                    rebuild();
+                }),
+                &dir_para_editar,
+            );
+        }, "所有后台任务的请求、结果与产出文件（PDF / HTML / 文档等）都保存在这里，可以改成任意文件夹。"),
+        button("恢复默认后台任务文件夹", "恢复", || {
+            set_setting("ilha_tarefas_dir", "");
+            rebuild();
+        }, "恢复为默认位置：%LOCALAPPDATA%\\Nova\\tarefas"),
         note("书稿总结、生成 PDF / HTML、编写项目等耗时长的请求会自动转入后台队列：Jarvis / Siri 先立即回复“已转到后台”，你可以继续聊天或做别的事；完成后通知你。也可以直接说“帮我……完成后通知我”。"),
     ];
-    p.groups.push(g(tarefas, "后台任务（分身任务）", "长任务在后台由 Codex CLI、Claude Code CLI 或内置代理执行，产出文件保存在任务文件夹中。"));
+    p.groups.push(g(tarefas, "后台任务（分身任务）", "长任务在后台由 DSH（DeepSeek Harness）、Trae CN 或内置代理执行，产出文件保存在任务文件夹中（位置可修改）。"));
     // Siri 专属
     let siri_rows = vec![
         toggle("Siri 与聚焦的声音", is1("siri_sons", "0"), flag_set("siri_sons"), "打开或使用 Siri、聚焦搜索时播放提示音（存在 sons\\siri\\*.wav 时使用）。"),

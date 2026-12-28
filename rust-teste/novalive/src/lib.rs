@@ -133,6 +133,7 @@ enum Fluxo {
     Fim,
 }
 
+#[derive(Clone)]
 pub struct Handle {
     parar: Arc<AtomicBool>,
     erro: Arc<Mutex<Option<String>>>,

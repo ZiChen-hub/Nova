@@ -54,38 +54,38 @@ pub const INFO: [Info; COUNT] = [
     Info { code: "zh-tw", locale: "zh-TW", native: "繁體中文" },
     Info { code: "sk", locale: "sk-SK", native: "Slovenčina" },
 ];
-pub const MENU_ORDER: [usize; COUNT] = [EN, PT, ES, FR, DE, IT, PL, SK, RU, TR, VI, AR, JA, KO, ZH, ZHTW];
+/// Nova 只支持两种语言：简体中文与英文（安装器与设置里都只显示这两项）
+pub const MENU_ORDER: [usize; 2] = [ZH, EN];
 
 static LANG: Global<Option<usize>> = Global::new(None);
 static DICTS: Global<[Option<HashMap<&'static str, &'static str>>; COUNT]> =
     Global::new([None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None]);
 
+/// 没设置语言时按 Windows 界面语言：英文系统用英文，其余（含中文）用简体中文
+fn idioma_do_sistema() -> usize {
+    let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    if (id & 0x3FF) == 0x09 {
+        EN
+    } else {
+        ZH
+    }
+}
+
 pub fn from_code(c: &str) -> usize {
     let c = c.to_lowercase().replace('_', "-");
-    if c.len() < 2 {
+    if c.starts_with("en") {
         return EN;
     }
-    // chinês: a região/escrita decide (zh-TW/HK/MO e zh-Hant são tradicional; o resto, simplificado)
-    if c == "zh" || c.starts_with("zh-") {
-        return if c.starts_with("zh-tw") || c.starts_with("zh-hk") || c.starts_with("zh-mo") || c.starts_with("zh-hant") {
-            ZHTW
-        } else {
-            ZH
-        };
+    if c.starts_with("zh") {
+        return ZH;
     }
-    // o código mais longo que casa ganha (senão "zh-tw" cairia no "zh")
-    INFO.iter()
-        .enumerate()
-        .filter(|(_, i)| c.starts_with(i.code))
-        .max_by_key(|(_, i)| i.code.len())
-        .map(|(n, _)| n)
-        .unwrap_or(EN)
+    idioma_do_sistema()
 }
 
 fn read_file() -> usize {
     match crate::ajustes::ler_padrao().get("idioma") {
         Some(v) => from_code(v),
-        None => EN, // inglês é o padrão
+        None => idioma_do_sistema(),
     }
 }
 
@@ -109,7 +109,8 @@ pub fn rtl() -> bool {
     current() == AR
 }
 pub fn set(l: usize) {
-    *LANG.get() = Some(if l < COUNT { l } else { EN });
+    // 只保留中文和英文；其它旧值一律落到简体中文
+    *LANG.get() = Some(if l == EN { EN } else { ZH });
 }
 pub fn reload() {
     *LANG.get() = None;
@@ -326,15 +327,16 @@ mod testes {
         set(EN);
         assert_eq!(tr("Cancelar"), "Cancel");
         assert_eq!(tr("texto que não existe"), "texto que não existe");
+        // 只支持中文和英文：其它语言统一落到简体中文
         set(FR);
-        assert_ne!(tr("Cancelar"), "Cancelar");
-        set(PT);
-        assert_eq!(tr("Cancelar"), "Cancelar");
-        assert_eq!(from_code("zh-TW"), ZHTW);
-        assert_eq!(from_code("zh-Hant"), ZHTW);
+        assert_eq!(tr("Cancelar"), "取消");
+        assert_eq!(from_code("zh-TW"), ZH);
+        assert_eq!(from_code("zh-Hant"), ZH);
         assert_eq!(from_code("zh-CN"), ZH);
         assert_eq!(from_code("zh"), ZH);
-        set(ZHTW);
+        assert_eq!(from_code("en-US"), EN);
+        assert_eq!(from_code("en"), EN);
+        set(ZH);
         assert_eq!(tr("Cancelar"), "取消");
     }
 }

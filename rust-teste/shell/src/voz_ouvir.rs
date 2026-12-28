@@ -274,9 +274,15 @@ fn transcreve_whisper(wav: &[u8]) -> std::result::Result<String, String> {
 fn whisper_texto(wav: &[u8], dica: &str) -> std::result::Result<String, String> {
     let porta = whisper_abre()?;
     let t0 = agora();
-    let mut campos = vec![("temperature", "0.0".to_string()), ("response_format", "json".to_string()), ("language", idioma_whisper())];
+    // 有提示词时（正常转写）沿用 Nova 的语言；没有提示词时（唤醒词/打断检测）让 Whisper 自动识别语言，
+    // 否则中文强制模式下英文名字 "Jarvis" 会被转写成奇怪的中文/英文碎片，叫名字一直匹配不上
+    let mut campos = vec![("temperature", "0.0".to_string()), ("response_format", "json".to_string())];
     if !dica.is_empty() {
+        campos.push(("language", idioma_whisper()));
         campos.push(("prompt", dica.to_string()));
+    } else {
+        // 显式 auto：叫名字/打断检测时中文和英文名字都能正确识别
+        campos.push(("language", "auto".to_string()));
     }
     let (bd, corpo) = multipart(&campos, wav);
     let (st, r) = http_local(porta, "/inference", &format!("Content-Type: multipart/form-data; boundary={bd}\r\n"), &corpo, 30000);
@@ -512,14 +518,35 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
     if base.len() < 3 {
         return None;
     }
-    // o Whisper as vezes escreve o nome em chines (Jarvis -> 贾维斯); aceita as formas comuns
+    // o Whisper as vezes escreve o nome em chines (Jarvis -> 贾维斯/加伟斯/佳维丝…): aceita qualquer
+    // combinação fonética [贾加佳嘉家杰查甲][维伟威薇唯微为韦][斯丝思司嘶四寺] no texto
+    let limpa_resto = |resto: &str| -> String {
+        let resto = resto.trim_start_matches(|c: char| c == ',' || c == '，' || c == '.' || c == '。' || c == '，' || c == '：' || c == ':' || c == '、' || c == '!' || c == '！' || c == '?' || c == '？' || c.is_whitespace());
+        resto.trim().to_string()
+    };
     if base == "jarvis" {
-        const ALIASES: [&str; 10] = ["贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "查维斯", "佳维丝"];
+        const ALIASES: [&str; 18] = ["贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "查维斯", "佳维丝", "加伟斯", "贾威斯", "贾为斯", "杰伟斯", "加韦斯", "贾韦斯", "佳伟斯", "贾维司"];
         for al in ALIASES {
             if let Some(pos) = texto.find(al) {
-                let resto = &texto[pos + al.len()..];
-                let resto = resto.trim_start_matches(|c: char| c == ',' || c == '，' || c == '.' || c == '。' || c == '!' || c == '！' || c == '?' || c == '？' || c.is_whitespace());
-                return Some(resto.trim().to_string());
+                return Some(limpa_resto(&texto[pos + al.len()..]));
+            }
+        }
+        let chars: Vec<char> = texto.chars().collect();
+        let p1 = "贾加佳嘉家杰查甲";
+        let p2 = "维伟威薇唯微为韦";
+        let p3 = "斯丝思司嘶四寺";
+        for i in 0..chars.len().saturating_sub(2) {
+            if p1.contains(chars[i]) && p2.contains(chars[i + 1]) && p3.contains(chars[i + 2]) {
+                let resto: String = chars[i + 3..].iter().collect();
+                return Some(limpa_resto(&resto));
+            }
+        }
+    } else if base.chars().any(|c| !c.is_ascii()) {
+        // nome em chinês (ou outro não latino): procura direto no texto
+        if let Some(pos) = texto.find(nome.trim()) {
+            let inicio = pos + nome.trim().len();
+            if texto.is_char_boundary(inicio) {
+                return Some(limpa_resto(&texto[inicio..]));
             }
         }
     }
@@ -529,7 +556,7 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
     let palavras: Vec<&str> = texto.split_whitespace().collect();
     let mut perto: Option<(usize, String)> = None;
     // a palavra sozinha, ou ela juntada com a seguinte ("já revis" -> "jarevis")
-    for i in 0..palavras.len().min(6) {
+    for i in 0..palavras.len().min(10) {
         for junta in 1..=2usize {
             if i + junta > palavras.len() {
                 continue;

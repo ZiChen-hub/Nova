@@ -52,32 +52,17 @@ fn set_lang(l: usize) {
     PT.store(comum::idioma::current() == comum::idioma::PT, Ordering::Relaxed);
 }
 /// o idioma de partida: o do Nova já instalado (idioma= no ajustes.txt) ou o da interface do Windows
+/// (Nova 只支持简体中文和 English；英文系统用英文，其它系统用简体中文)
 fn lang_inicial() -> usize {
     use comum::idioma::*;
     if let Some(v) = comum::ajustes::ler_padrao().get("idioma") {
         return from_code(v);
     }
     let langid = unsafe { comum::windows::Win32::Globalization::GetUserDefaultUILanguage() };
-    // chinês: a sublíngua decide a escrita (zh-TW 0x0404, zh-HK 0x0C04, zh-MO 0x1404 = tradicional)
-    if matches!(langid, 0x0404 | 0x0C04 | 0x1404) {
-        return ZHTW;
-    }
-    let lang = langid & 0x3FF;
-    match lang {
-        0x16 => PT,
-        0x0A => ES,
-        0x0C => FR,
-        0x07 => DE,
-        0x10 => IT,
-        0x11 => JA,
-        0x04 => ZH,
-        0x12 => KO,
-        0x19 => RU,
-        0x15 => PL,
-        0x1B => SK,
-        0x1F => TR,
-        0x2A => VI,
-        _ => EN,
+    if (langid & 0x3FF) == 0x09 {
+        EN
+    } else {
+        ZH
     }
 }
 /// a pessoa passou pela tela de idioma: o instalador grava o idioma= no ajustes.txt
@@ -2621,7 +2606,7 @@ fn paint() {
             yy += 2.0;
             let cur = comum::idioma::current();
             let cw = (r_ - l - 12.0) / 2.0;
-            let linhas = comum::idioma::COUNT.div_ceil(2);
+            let linhas = comum::idioma::MENU_ORDER.len().div_ceil(2);
             for (n, &li) in comum::idioma::MENU_ORDER.iter().enumerate() {
                 let (col, row) = (n / linhas, n % linhas);
                 let x = l + col as f32 * (cw + 12.0);

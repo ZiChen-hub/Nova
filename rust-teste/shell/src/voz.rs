@@ -553,15 +553,20 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     if lista.is_empty() {
         return Ok(());
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.80").parse::<f32>().unwrap_or(0.80).clamp(0.4, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.60").parse::<f32>().unwrap_or(0.60).clamp(0.3, 0.99);
     let Some((nome, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
         return Ok(()); // 太短/没有清晰人声：不误杀简短回答
     };
+    // 与实时门控一致：只有明显低于阈值才拦截（阈值附近的声音放行，避免本人偶尔偏低被整句丢掉）
+    let bloqueio = (limiar - 0.15).max(0.30);
     if sim >= limiar {
         log!("voz: 声纹匹配「{nome}」({sim:.2})");
         Ok(())
+    } else if sim >= bloqueio {
+        log!("voz: 声纹 {sim:.2} 在阈值附近（最接近「{nome}」），放行");
+        Ok(())
     } else {
-        log!("voz: 声纹未通过（最接近「{nome}」{sim:.2} < {limiar:.2}），已忽略");
+        log!("voz: 声纹未通过（最接近「{nome}」{sim:.2} < {bloqueio:.2}），已忽略");
         Err(tr("声音不在白名单里，已忽略。可在 系统设置 > Siri 与 Jarvis > 语音输入 里录入声纹或调整阈值。"))
     }
 }
@@ -574,7 +579,7 @@ pub fn whitelist_gate() -> Option<(Vec<Vec<f32>>, f32)> {
     if lista.is_empty() {
         return None;
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.80").parse::<f32>().unwrap_or(0.80).clamp(0.4, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.60").parse::<f32>().unwrap_or(0.60).clamp(0.3, 0.99);
     Some((lista.into_iter().map(|p| p.vetor).collect(), limiar))
 }
 /// multiplica amostras de 16 bits por k (o volume)
@@ -631,6 +636,62 @@ fn sintetiza(texto: &str, nome_voz: &str) -> Result<(Vec<u8>, String)> {
     let mut b = vec![0u8; n as usize];
     rd.ReadBytes(&mut b)?;
     Ok((b, s.Voice()?.DisplayName()?.to_string()))
+}
+/// 把文字用 Windows 本机语音合成转为 16 kHz 单声道 PCM16（豆包实时模式打字输入用）
+pub fn sintetiza_pcm16k(texto: &str) -> std::result::Result<Vec<u8>, String> {
+    let (b, _) = sintetiza(texto, "").map_err(|e| format!("TTS 失败：{e}"))?;
+    let rd32 = |b: &[u8], i: usize| -> u32 {
+        if i + 4 <= b.len() {
+            u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+        } else {
+            0
+        }
+    };
+    let (mut canais, mut taxa, mut bits) = (1u16, 16000u32, 16u16);
+    let mut dados: &[u8] = &[];
+    let mut i = 12usize;
+    while i + 8 <= b.len() {
+        let id = &b[i..i + 4];
+        let sz = rd32(&b, i + 4) as usize;
+        if id == b"fmt " && i + 8 + 16 <= b.len() {
+            canais = u16::from_le_bytes([b[i + 10], b[i + 11]]);
+            taxa = rd32(&b, i + 12);
+            bits = u16::from_le_bytes([b[i + 22], b[i + 23]]);
+        } else if id == b"data" {
+            let fim = (i + 8 + sz).min(b.len());
+            dados = &b[i + 8..fim];
+            break;
+        }
+        i += 8 + sz + (sz & 1);
+    }
+    if dados.len() < 2 || bits != 16 {
+        return Err("TTS 输出不是 16 位 PCM".into());
+    }
+    let canais_n = canais.max(1) as usize;
+    let bruto: Vec<f32> = dados.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+    let mono: Vec<f32> = if canais_n == 1 {
+        bruto
+    } else {
+        bruto.chunks_exact(canais_n).map(|c| c.iter().sum::<f32>() / canais_n as f32).collect()
+    };
+    if mono.is_empty() {
+        return Err("TTS 输出为空".into());
+    }
+    let n = if taxa == 16000 {
+        mono.len()
+    } else {
+        ((mono.len() as u64 * 16000) / taxa.max(1) as u64).max(1) as usize
+    };
+    let mut pcm = Vec::with_capacity(n * 2);
+    for j in 0..n {
+        let x = j as f64 * taxa as f64 / 16000.0;
+        let i0 = (x as usize).min(mono.len().saturating_sub(1));
+        let i1 = (i0 + 1).min(mono.len().saturating_sub(1));
+        let f = (x - i0 as f64) as f32;
+        let v = ((mono[i0] * (1.0 - f) + mono[i1] * f).clamp(-1.0, 1.0) * 32767.0) as i16;
+        pcm.extend_from_slice(&v.to_le_bytes());
+    }
+    Ok(pcm)
 }
 fn fala_windows(texto: &str, nome_voz: &str, gen: i32) {
     match sintetiza(texto, nome_voz) {
@@ -1658,8 +1719,9 @@ pub fn teste_vozprint(arg: &str) -> i32 {
             return Err("名字不能为空".into());
         }
         let pcm = grava_vozprint(4)?;
-        let n = comum::vozprint::adiciona(nome, &pcm)?;
-        Ok(format!("已录入声纹「{}」，本机共保存 {n} 个声纹。", nome.trim()))
+        let _n = comum::vozprint::adiciona(nome, &pcm)?;
+        let total = comum::vozprint::nomes().len();
+        Ok(format!("已录入声纹「{}」，本机共保存 {total} 个声纹。", nome.trim()))
     })();
     let txt = match r {
         Ok(s) => s,

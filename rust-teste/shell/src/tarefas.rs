@@ -19,8 +19,12 @@ use crate::log;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
+pub fn pasta_padrao() -> PathBuf {
+    std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("tarefas")
+}
 fn base() -> PathBuf {
-    let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("tarefas");
+    let custom = crate::shell::setting("ilha_tarefas_dir", "");
+    let p = if custom.trim().is_empty() { pasta_padrao() } else { PathBuf::from(custom.trim()) };
     let _ = std::fs::create_dir_all(&p);
     p
 }
@@ -100,6 +104,16 @@ fn executa(q: &str, pasta: &Path, origem: &str) -> (String, String) {
         let pref = crate::shell::setting("ilha_tarefas_cli", "auto");
         match pref.as_str() {
             "interno" => {}
+            "dsh" => {
+                if let Some(saida) = roda_dsh(q, pasta) {
+                    return ("DSH".into(), saida);
+                }
+            }
+            "trae" => {
+                if let Some(saida) = roda_trae(q, pasta) {
+                    return ("Trae CN".into(), saida);
+                }
+            }
             "codex" => {
                 if let Some(saida) = roda_codex(q, pasta) {
                     return ("Codex".into(), saida);
@@ -111,6 +125,12 @@ fn executa(q: &str, pasta: &Path, origem: &str) -> (String, String) {
                 }
             }
             _ => {
+                if let Some(saida) = roda_dsh(q, pasta) {
+                    return ("DSH".into(), saida);
+                }
+                if let Some(saida) = roda_trae(q, pasta) {
+                    return ("Trae CN".into(), saida);
+                }
                 if let Some(saida) = roda_codex(q, pasta) {
                     return ("Codex".into(), saida);
                 }
@@ -127,7 +147,7 @@ fn executa(q: &str, pasta: &Path, origem: &str) -> (String, String) {
     );
     let (r, erro) = crate::siri::tarefa_ia(&sistema, q);
     if erro && r.is_empty() {
-        return ("agente interno".into(), "A tarefa não conseguiu terminar: o serviço de IA respondeu vazio. Tente dividir o pedido em partes ou configurar um CLI (Codex/Claude Code) nos Ajustes.".into());
+        return ("agente interno".into(), "后台任务没有完成：AI 服务返回了空结果。请把请求拆小一点，或在「Siri 与 Jarvis → 后台任务」里改用 DSH / Trae CN 智能体。".into());
     }
     let _ = origem;
     ("agente interno".into(), r)
@@ -169,18 +189,15 @@ fn prompt_cli(q: &str, pasta: &Path) -> String {
     )
 }
 
-fn roda_cli(cmdline: &str, prompt: &str, pasta: &Path, timeout_s: u64) -> Option<String> {
+fn roda_cli(cmdline: &str, prompt: &str, pasta: &Path, timeout_s: u64, envs: &[(&str, String)]) -> Option<String> {
     use std::os::windows::process::CommandExt;
     log!("tarefas: rodando CLI em {}: {}", pasta.display(), cmdline.chars().take(120).collect::<String>());
-    let mut ch = std::process::Command::new("cmd")
-        .args(["/C", cmdline])
-        .current_dir(pasta)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .ok()?;
+    let mut comando = std::process::Command::new("cmd");
+    comando.args(["/C", cmdline]).current_dir(pasta).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).creation_flags(0x0800_0000);
+    for (k, v) in envs {
+        comando.env(k, v);
+    }
+    let mut ch = comando.spawn().ok()?;
     if let Some(mut e) = ch.stdin.take() {
         let _ = e.write_all(prompt.as_bytes());
         let _ = e.flush();
@@ -243,13 +260,167 @@ fn roda_codex(q: &str, pasta: &Path) -> Option<String> {
     let exe = acha("codex")?;
     let exe_q = if exe.contains(' ') { format!("\"{exe}\"") } else { exe };
     let cmd = format!("{exe_q} --search exec --skip-git-repo-check --sandbox danger-full-access --color never --output-last-message ultima.txt -");
-    roda_cli(&cmd, &prompt_cli(q, pasta), pasta, 45 * 60)
+    roda_cli(&cmd, &prompt_cli(q, pasta), pasta, 45 * 60, &[])
 }
 
 fn roda_claude(q: &str, pasta: &Path) -> Option<String> {
     let _exe = acha("claude")?;
     let cmd = "claude --permission-mode bypassPermissions --output-format text -p".to_string();
-    roda_cli(&cmd, &prompt_cli(q, pasta), pasta, 45 * 60)
+    roda_cli(&cmd, &prompt_cli(q, pasta), pasta, 45 * 60, &[])
+}
+
+/// 找本机的 DSH（DeepSeek Harness）命令行：设置覆盖 → PATH → 常见安装位置
+fn acha_dsh() -> Option<String> {
+    let custom = crate::shell::setting("ilha_tarefas_dsh", "");
+    if !custom.trim().is_empty() && Path::new(custom.trim()).exists() {
+        return Some(custom.trim().to_string());
+    }
+    let ld = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_default();
+    let mut cands: Vec<String> = vec![
+        format!("{ld}\\Programs\\DeepSeekHarness\\resources\\runtime\\cli\\bin\\dsh.cmd"),
+        format!("{ld}\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd"),
+        format!("{ld}\\DeepSeekHarness\\resources\\runtime\\cli\\bin\\dsh.cmd"),
+        "D:\\DeepSeekH\\resources\\runtime\\cli\\bin\\dsh.cmd".into(),
+        "C:\\DeepSeekH\\resources\\runtime\\cli\\bin\\dsh.cmd".into(),
+        format!("{pf}\\DeepSeekH\\resources\\runtime\\cli\\bin\\dsh.cmd"),
+        format!("{pf}\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd"),
+    ];
+    if let Ok(out) = std::process::Command::new("cmd").args(["/C", "where dsh"]).output() {
+        if out.status.success() {
+            if let Some(l) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                let l = l.trim();
+                if !l.is_empty() {
+                    cands.insert(0, l.to_string());
+                }
+            }
+        }
+    }
+    cands.into_iter().find(|p| Path::new(p).exists())
+}
+
+/// 读取 DSH 已保存的 DeepSeek Key（只给子进程环境用，不写日志）
+fn chave_dsh() -> Option<String> {
+    if let Ok(k) = std::env::var("DEEPSEEK_API_KEY") {
+        let k = k.trim().to_string();
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    let base = std::env::var("DSH_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".dsh"));
+    let y = std::fs::read_to_string(base.join(".credentials.yaml")).ok()?;
+    for l in y.lines() {
+        let t = l.trim();
+        if let Some(rest) = t.strip_prefix("DEEPSEEK_API_KEY:") {
+            let v = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 通过 DSH 的 headless 配置执行任务（stdout 就是最终回答）
+fn roda_dsh(q: &str, pasta: &Path) -> Option<String> {
+    let exe = acha_dsh()?;
+    let prompt = prompt_cli(q, pasta);
+    let mut envs: Vec<(&str, String)> = Vec::new();
+    if let Some(k) = chave_dsh() {
+        envs.push(("DEEPSEEK_API_KEY", k));
+    }
+    let cmd = format!("\"{}\" --profile headless --permission-mode workspace-write --add-dir \"{}\" -", exe, pasta.display());
+    roda_cli(&cmd, &prompt, pasta, 45 * 60, &envs)
+}
+
+fn acha_trae() -> Option<String> {
+    let custom = crate::shell::setting("ilha_tarefas_trae", "");
+    if !custom.trim().is_empty() && Path::new(custom.trim()).exists() {
+        return Some(custom.trim().to_string());
+    }
+    let ld = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_default();
+    let mut cands: Vec<String> = vec![
+        "D:\\TraeCN\\Trae CN\\bin\\trae-cn.cmd".into(),
+        "C:\\TraeCN\\Trae CN\\bin\\trae-cn.cmd".into(),
+        format!("{ld}\\Programs\\Trae CN\\bin\\trae-cn.cmd"),
+        format!("{ld}\\Programs\\TraeCN\\bin\\trae-cn.cmd"),
+        format!("{pf}\\Trae CN\\bin\\trae-cn.cmd"),
+    ];
+    for exe in ["trae-cn", "trae"] {
+        if let Ok(out) = std::process::Command::new("cmd").args(["/C", &format!("where {exe}")]).output() {
+            if out.status.success() {
+                if let Some(l) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                    let l = l.trim();
+                    if !l.is_empty() {
+                        cands.insert(0, l.to_string());
+                    }
+                }
+            }
+        }
+    }
+    cands.into_iter().find(|p| Path::new(p).exists())
+}
+
+fn nomes_arquivos(pasta: &Path) -> std::collections::HashSet<String> {
+    std::fs::read_dir(pasta)
+        .map(|it| {
+            it.flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| !matches!(n.as_str(), "pedido.txt" | "status.txt" | "resultado.txt" | "cli-falhou.log"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Trae CN 的 chat 是图形智能体窗口（没有 headless 模式）：在任务文件夹打开智能体，然后等它生成文件
+fn roda_trae(q: &str, pasta: &Path) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let exe = acha_trae()?;
+    let prompt = prompt_cli(q, pasta);
+    log!("tarefas: abrindo Trae CN em {}", pasta.display());
+    let cmd = format!("\"{}\" chat --mode agent --new-window -", exe);
+    let mut ch = std::process::Command::new("cmd")
+        .args(["/C", &cmd])
+        .current_dir(pasta)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    if let Some(mut e) = ch.stdin.take() {
+        let _ = e.write_all(prompt.as_bytes());
+        let _ = e.flush();
+    }
+    let antes = nomes_arquivos(pasta);
+    let inicio = std::time::Instant::now();
+    let mut vistos = 0usize;
+    let mut ultimo_arquivo = std::time::Instant::now();
+    loop {
+        let atuais = nomes_arquivos(pasta);
+        let novos: Vec<&String> = atuais.iter().filter(|n| !antes.contains(*n)).collect();
+        if novos.len() != vistos {
+            vistos = novos.len();
+            ultimo_arquivo = std::time::Instant::now();
+        }
+        if vistos > 0 && ultimo_arquivo.elapsed().as_secs() >= 12 {
+            let nomes: Vec<String> = novos.iter().map(|s| s.to_string()).collect();
+            return Some(format!("Trae CN 已生成 {} 个文件：{}", nomes.len(), nomes.join(", ")));
+        }
+        if vistos == 0 {
+            let saiu = matches!(ch.try_wait(), Ok(Some(_)));
+            if saiu && inicio.elapsed().as_secs() >= 70 {
+                return Some(format!("已把任务发送到 Trae CN 的智能体窗口（任务文件夹：{}）。如果 Trae 窗口还在等待确认，请在 Trae 中点击发送/继续，生成的文件会保存在这个文件夹。", pasta.display()));
+            }
+        }
+        if inicio.elapsed().as_secs() >= 30 * 60 {
+            let _ = ch.kill();
+            return Some(format!("Trae CN 在等待时间内没有生成新文件（任务文件夹：{}）。请在 Trae 窗口中确认任务状态。", pasta.display()));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
 }
 
 /// lista as tarefas (para um futuro painel/consulta)
