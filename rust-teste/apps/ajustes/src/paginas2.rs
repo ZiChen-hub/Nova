@@ -1387,9 +1387,9 @@ pub fn assistente_voz_rows() -> Vec<Row> {
             }
             // 本地声纹识别与白名单：只有录入的声音能触发 Jarvis/Siri（房间里的其他人、电视、音乐会被过滤）
             ia.push(toggle("声纹白名单（本地声纹）", is1("ilha_voz_whitelist", "0"), flag_set_rb("ilha_voz_whitelist"), "开启后只有已录入声纹的声音才会被识别：房间里的其他人说话、电视或音乐声会在本机被过滤掉（实时模式与非实时模式都生效）。声纹只保存在本机 %APPDATA%\\Shell\\vozprint.txt，不上传。未录入声纹或关闭开关时不过滤。"));
-            const LIMIARES: [(&str, &str); 3] = [("0.92", "严格（0.92 · 只认本人，误识最少）"), ("0.86", "标准（0.86 · 推荐）"), ("0.78", "宽松（0.78 · 感冒/换麦克风时更容易通过）")];
+            const LIMIARES: [(&str, &str); 3] = [("0.88", "严格（0.88 · 只认本人，误识最少）"), ("0.80", "标准（0.80 · 推荐）"), ("0.72", "宽松（0.72 · 感冒/换麦克风时更容易通过）")];
             ia.push(popup("声纹相似度阈值", &LIMIARES.iter().map(|x| x.1).collect::<Vec<_>>(), || {
-                let v = setting("ilha_voz_whitelist_limiar", "0.86");
+                let v = setting("ilha_voz_whitelist_limiar", "0.80");
                 LIMIARES.iter().position(|x| x.0 == v).unwrap_or(1) as i32
             }, |i| set_setting("ilha_voz_whitelist_limiar", LIMIARES[(i.max(0) as usize).min(LIMIARES.len() - 1)].0)));
             let perfis = comum::vozprint::perfis();
@@ -1467,7 +1467,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     rebuild();
                 }, ""));
             }
-            ia.push(note("声纹识别完全在本机运行（MFCC 特征比对），不会上传录音；它用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式下首次说话会多约 0.6 秒判定延迟；未授权的声音在实时会话中被替换为静音。"));
+            ia.push(note("声纹识别完全在本机运行（MFCC 特征比对），不会上传录音；它用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式下首次说话会多约 0.6 秒判定延迟；未授权的声音在实时会话中被替换为静音。若本人偶尔被误拦，把阈值调成「宽松」，或重新录入一次声纹。开启白名单后，Jarvis 朗读时你说的话会与它自己的声音混在一起，可能无法插话——等它说完再说，或关闭白名单以获得随时打断。"));
             ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
             ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
             ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "选择 Claude Code 或 Codex 时，AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));

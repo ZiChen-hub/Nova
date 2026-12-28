@@ -37,7 +37,15 @@ pub fn salva(lista: &[Perfil]) {
         let nums: Vec<String> = p.vetor.iter().map(|x| format!("{x:.5}")).collect();
         t += &format!("{}\t{}\n", p.nome.replace(['\t', '\r', '\n'], " "), nums.join(","));
     }
-    let _ = std::fs::write(arquivo(), t);
+    // escrita atômica: grava num .tmp e troca o arquivo de uma vez (uma leitura concorrente nunca vê o arquivo pela metade)
+    let destino = arquivo();
+    let tmp = destino.with_extension("txt.tmp");
+    if std::fs::write(&tmp, t.as_bytes()).is_err() {
+        return;
+    }
+    if std::fs::rename(&tmp, &destino).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// 录入或更新一个人的声纹（同名覆盖，名字不区分大小写比较）
@@ -46,7 +54,7 @@ pub fn adiciona(nome: &str, pcm: &[u8]) -> Result<usize, String> {
     if nome.is_empty() {
         return Err("名字不能为空".into());
     }
-    let Some(vetor) = embedding(pcm) else {
+    let Some(vetor) = marca(pcm) else {
         return Err("录音太短或没有检测到清晰的人声，请靠近麦克风连续说 2–5 秒".into());
     };
     let mut lista = perfis();
@@ -88,9 +96,61 @@ pub fn similaridade(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+/// 一段音频的声纹：按 600 ms 窗口（半窗步进）逐段取 `embedding`，只保留有声片段，最后取归一化质心。
+/// 录入和比对都走这里，保证「整段录音」与「实时 600 ms 窗口」的特征统计一致（否则实时模式容易误拒本人）
+pub fn marca(pcm: &[u8]) -> Option<Vec<f32>> {
+    const JANELA: usize = 9600; // 600 ms a 16 kHz
+    const PASSO: usize = 4800; // 300 ms
+    let total = pcm.len() / 2;
+    if total < 3200 {
+        return None;
+    }
+    let mut soma = vec![0.0f32; 36];
+    let mut n = 0usize;
+    let mut inicio = 0usize;
+    loop {
+        let fim = (inicio + JANELA).min(total);
+        if fim - inicio >= 3200 {
+            let w = &pcm[inicio * 2..fim * 2];
+            // 音量门限（接近实时门控的 0.005）：安静窗口不参与质心（静音会被算成很低的对数能量，污染质心）
+            if rms_pcm(w) >= 0.004 {
+                if let Some(v) = embedding(w) {
+                    if v.len() == 36 {
+                        for (i, x) in v.iter().enumerate() {
+                            soma[i] += x;
+                        }
+                        n += 1;
+                    }
+                }
+            }
+        }
+        if inicio + JANELA >= total {
+            break;
+        }
+        inicio += PASSO;
+    }
+    if n == 0 {
+        return None;
+    }
+    let mut m: Vec<f32> = soma.into_iter().map(|x| x / n as f32).collect();
+    let norma = m.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norma <= 1e-9 || !norma.is_finite() {
+        return None;
+    }
+    for x in m.iter_mut() {
+        *x /= norma;
+    }
+    Some(m)
+}
+
+fn rms_pcm(pcm: &[u8]) -> f32 {
+    let a: Vec<i16> = pcm.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    rms_amostras(&a)
+}
+
 /// 在档案里找最像的人：(名字, 相似度)
 pub fn mais_proximo(pcm: &[u8], lista: &[Perfil]) -> Option<(String, f32)> {
-    let v = embedding(pcm)?;
+    let v = marca(pcm)?;
     let mut melhor: Option<(String, f32)> = None;
     for p in lista {
         let s = similaridade(&v, &p.vetor);
@@ -103,24 +163,6 @@ pub fn mais_proximo(pcm: &[u8], lista: &[Perfil]) -> Option<(String, f32)> {
         }
     }
     melhor
-}
-
-/// 白名单判定：太短/没人声的片段不拦（避免把一句简短的“行”误杀）；有人声时必须像白名单中的某个人
-pub fn passa(pcm: &[u8], lista: &[Perfil], limiar: f32) -> bool {
-    if lista.is_empty() {
-        return true;
-    }
-    let Some(v) = embedding(pcm) else {
-        return true;
-    };
-    let mut melhor = -1.0f32;
-    for p in lista {
-        let s = similaridade(&v, &p.vetor);
-        if s > melhor {
-            melhor = s;
-        }
-    }
-    melhor >= limiar
 }
 
 fn rms_amostras(a: &[i16]) -> f32 {
@@ -190,7 +232,8 @@ pub fn embedding(pcm: &[u8]) -> Option<Vec<f32>> {
     const FRAME: usize = 400; // 25 ms
     const HOP: usize = 160; // 10 ms
     const NFFT: usize = 512;
-    let mut pre = vec![0.97f32; n]; // 预加重后的信号
+    let mut pre = vec![0.0f32; n]; // 预加重后的信号
+    pre[0] = amostras[0] as f32;
     for i in 1..n {
         pre[i] = amostras[i] as f32 - 0.97 * amostras[i - 1] as f32;
     }
@@ -303,5 +346,24 @@ mod testes {
         assert_eq!(v.len(), 36);
         assert!((v.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-4);
         assert!((similaridade(&v, &v) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn marca_junta_janelas_e_ignora_silencio() {
+        // 0.5 s de silêncio + 2 s de tom + 0.5 s de silêncio: o silêncio não entra no centroide
+        let mut pcm = vec![0u8; 16000];
+        for i in 0..32000 {
+            let v = ((i as f32 * 0.12).sin() * 6000.0) as i16;
+            pcm.extend_from_slice(&v.to_le_bytes());
+        }
+        pcm.extend_from_slice(&vec![0u8; 16000]);
+        let m = marca(&pcm).expect("marca");
+        assert_eq!(m.len(), 36);
+        assert!((m.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-4);
+        // 同一段音频两次得到的向量一致（可比对）
+        let m2 = marca(&pcm).expect("marca 2");
+        assert!((similaridade(&m, &m2) - 1.0).abs() < 1e-4);
+        // 纯静音没有声纹
+        assert!(marca(&vec![0u8; 32000]).is_none());
     }
 }

@@ -381,10 +381,12 @@ pub fn ouvir(to: HWND, msg: u32) {
             return;
         }
         if !cad.is_empty() {
-            // a gravação própria e a transcrição; o Whisper já abre enquanto a pessoa fala
+            // a gravação própria e a transcrição; o Whisper já abre enquanto a pessoa fala。
+            // 开了声纹白名单时不做边说边显示：说话过程中还没法验证是谁在说，别人的话不该先上屏
+            let sem_parcial = shell::setting("ilha_voz_whitelist", "0") == "1" && !comum::vozprint::perfis().is_empty();
             whisper_prepara();
             log!("voz: ouvindo (gravação; transcrição: {})", cad.iter().map(|f| f.nome()).collect::<Vec<_>>().join(" -> "));
-            match grava(gen, to, msg, cad.contains(&Fonte::Whisper)) {
+            match grava(gen, to, msg, cad.contains(&Fonte::Whisper) && !sem_parcial) {
                 Err(()) => manda(to, msg, gen, Tipo::Erro, tr("Não deu para ouvir agora. Confira se há um microfone ligado.")),
                 Ok(pcm) if pcm.is_empty() => manda(to, msg, gen, Tipo::Final, String::new()),
                 Ok(pcm) => {
@@ -543,9 +545,6 @@ pub fn volume_voz() -> f32 {
     shell::setting("ilha_ia_volume", "100").parse::<f32>().unwrap_or(100.0).clamp(0.0, 100.0) / 100.0
 }
 /// 本地声纹白名单的设置与判定：开启后，不在白名单里的声音会被忽略（太短或没有清晰人声的片段不拦）
-pub fn whitelist_ativa() -> bool {
-    shell::setting("ilha_voz_whitelist", "0") == "1" && !comum::vozprint::perfis().is_empty()
-}
 pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     if shell::setting("ilha_voz_whitelist", "0") != "1" {
         return Ok(());
@@ -554,7 +553,7 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     if lista.is_empty() {
         return Ok(());
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.86").parse::<f32>().unwrap_or(0.86).clamp(0.4, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.80").parse::<f32>().unwrap_or(0.80).clamp(0.4, 0.99);
     let Some((nome, sim)) = comum::vozprint::mais_proximo(pcm, &lista) else {
         return Ok(()); // 太短/没有清晰人声：不误杀简短回答
     };
@@ -563,7 +562,7 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
         Ok(())
     } else {
         log!("voz: 声纹未通过（最接近「{nome}」{sim:.2} < {limiar:.2}），已忽略");
-        Err(format!("声音不在白名单里（最接近「{nome}」，相似度 {sim:.2} < {limiar:.2}），已忽略。可在 设置 > Siri 与 Jarvis > 语音输入 里录入声纹或调整阈值。"))
+        Err(tr("声音不在白名单里，已忽略。可在 系统设置 > Siri 与 Jarvis > 语音输入 里录入声纹或调整阈值。"))
     }
 }
 /// 实时声纹门控：从 shell 设置生成给 nova_live 用的（声纹向量列表，阈值）；未开启或没有档案时为 None
@@ -575,7 +574,7 @@ pub fn whitelist_gate() -> Option<(Vec<Vec<f32>>, f32)> {
     if lista.is_empty() {
         return None;
     }
-    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.86").parse::<f32>().unwrap_or(0.86).clamp(0.4, 0.99);
+    let limiar = shell::setting("ilha_voz_whitelist_limiar", "0.80").parse::<f32>().unwrap_or(0.80).clamp(0.4, 0.99);
     Some((lista.into_iter().map(|p| p.vetor).collect(), limiar))
 }
 /// multiplica amostras de 16 bits por k (o volume)
@@ -1591,10 +1590,6 @@ pub fn palavra_parar() {
     *PAL_PEDIDO.lock().unwrap() = None;
     PAL_GEN.fetch_add(1, Ordering::SeqCst);
 }
-/// 叫名字唤醒是否还占着麦克风（实时会话/声纹录音开始前要等它释放）
-pub fn palavra_ocupada() -> bool {
-    PAL_ATIVA.load(Ordering::SeqCst)
-}
 /// 等叫名字唤醒释放麦克风，最多 `ms` 毫秒
 pub fn palavra_espera(ms: u64) -> bool {
     let t0 = agora();
@@ -1670,10 +1665,11 @@ pub fn teste_vozprint(arg: &str) -> i32 {
         Ok(s) => s,
         Err(e) => format!("录入失败：{e}"),
     };
+    let ok = !txt.starts_with("录入失败");
     if !saida.is_empty() {
         let _ = std::fs::write(saida, &txt);
     }
-    0
+    if ok { 0 } else { 1 }
 }
 fn escuta_palavra(to: isize, msg: u32, nome: &str, gen: i32) -> Result<u32> {
     let tag = idioma_de_gramatica();

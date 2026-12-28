@@ -40,8 +40,10 @@ fn tocador_slot() -> &'static Mutex<Option<Tocador>> {
     TOCADOR.get_or_init(|| Mutex::new(None))
 }
 
-/// 6 buffers de ~100 ms a 24 kHz: aguenta o jitter da rede sem estourar a fila (e sem atrasar a fala)
+/// buffers de ~100 ms a 24 kHz: aguenta o jitter da rede sem estourar a fila (e sem atrasar a fala)
 const BUF: usize = 4800;
+/// no máximo ~1,2 s de áudio na fila: mais que isso a voz do modelo ficaria atrasada em relação à conversa
+const MAX_FILA: usize = 12;
 
 fn toca(rx: Receiver<Cmd>, taxa_pedida: Arc<AtomicU32>, vivo: Arc<AtomicBool>) {
     unsafe {
@@ -102,7 +104,7 @@ fn toca(rx: Receiver<Cmd>, taxa_pedida: Arc<AtomicU32>, vivo: Arc<AtomicBool>) {
                 let _ = waveOutUnprepareHeader(aparelho, c.as_mut(), tam);
             }
             // escreve em blocos de até 100 ms enquanto houver som e espaço na fila
-            while pendente.len() >= 640 && fila.len() < 64 {
+            while pendente.len() >= 640 && fila.len() < MAX_FILA {
                 let n = (BUF.min(pendente.len())) & !1;
                 if n < 2 {
                     break;
@@ -336,9 +338,8 @@ fn especula_parcial(t: &str) {
     crate::visao::registra_acao(&format!("live sayhand: abriu {nome} por previsão ({pedido})"));
 }
 
-/// 用户在实时模式中接管鼠标/键盘后暂停自动操作，直到用户再次开口/发文字或说“继续”
+/// 用户在实时模式中接管鼠标/键盘后暂停自动操作，直到用户再次开口/发文字（新指令）或说“继续”
 static INTERVENCAO: AtomicBool = AtomicBool::new(false);
-static ULTIMO_AUDIO_MS: AtomicU64 = AtomicU64::new(0);
 static REPETIDA: OnceLock<Mutex<(String, u32)>> = OnceLock::new();
 fn repetida_slot() -> &'static Mutex<(String, u32)> {
     REPETIDA.get_or_init(|| Mutex::new((String::new(), 0)))
@@ -349,8 +350,13 @@ fn repetida_reset() {
         g.1 = 0;
     }
 }
-fn agora_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+/// 只对“点击/输入”这类动作做重复拦截：连续滚动、暂停是合法的重复
+fn repetivel_bloqueavel(args: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(args) else { return false };
+    if v.get("steps").is_some() {
+        return false; // 批量计划每次内容不同，交给它自己走
+    }
+    matches!(v.get("action").and_then(|a| a.as_str()).unwrap_or(""), "click" | "double_click" | "right_click" | "middle_click" | "type" | "paste")
 }
 
 /// o cérebro do modo ao vivo: as ferramentas são as mesmas do modo agente (Nova Drive + visão); o texto e o áudio vão
@@ -391,13 +397,12 @@ impl Brain for Cerebro {
             return;
         }
         crate::log!("live[{}]: ouviu: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(120).collect::<String>());
+        // 用户又开口了（新的一轮指令）：解除接管暂停；若手仍按在鼠标键盘上，下一次 act 会立刻重新暂停
         if INTERVENCAO.load(Ordering::SeqCst) {
             let low = t.to_lowercase();
             let retomar = ["继续", "接着", "可以了", "好了", "continue", "resume", "go on"].iter().any(|k| t.contains(k) || low.contains(k));
-            if retomar || agora_ms().saturating_sub(ULTIMO_AUDIO_MS.load(Ordering::SeqCst)) > 1200 {
-                INTERVENCAO.store(false, Ordering::SeqCst);
-                crate::log!("live: 用户重新发出指令，恢复自动操作");
-            }
+            INTERVENCAO.store(false, Ordering::SeqCst);
+            crate::log!("live: 收到新的语音指令（{}），恢复自动操作", if retomar { "说继续" } else { "新指令" });
         }
         if self.alvo == Alvo::Jarvis {
             especula_parcial(&t);
@@ -421,8 +426,8 @@ impl Brain for Cerebro {
                 crate::log!("live: 用户接管了鼠标/键盘，暂停自动操作");
                 return "USER_TOOK_OVER: the user is using the mouse or keyboard right now. Do not click or type. Stop immediately, tell the user in one short sentence that you paused, and wait for their next instruction (they may say 继续 to let you continue).".into();
             }
-            // 防止模型反复点同一处：连续 3 次完全相同的 act 直接拦下
-            {
+            // 防止模型反复点同一处：连续 3 次完全相同的点击/输入直接拦下
+            if repetivel_bloqueavel(args) {
                 let chave = format!("{nome}:{args}");
                 let mut g = repetida_slot().lock().unwrap();
                 if g.0 == chave {
@@ -431,7 +436,7 @@ impl Brain for Cerebro {
                         let n = g.1;
                         drop(g);
                         crate::log!("live: 相同操作连续 {n} 次，阻止继续重复");
-                        return format!("REPEATED {n} TIMES: this exact action already ran and changed nothing. STOP repeating it. Call see or read to inspect the screen again, then try a different target, coordinates or strategy; if still stuck, tell the user briefly what is blocking you.");
+                        return format!("REPEATED {n} TIMES: this exact action already ran. STOP repeating it. Call see or read to inspect the screen again, then try a different target, coordinates or strategy; if still stuck, tell the user briefly what is blocking you.");
                     }
                 } else {
                     *g = (chave, 1);
@@ -483,7 +488,6 @@ impl Brain for Cerebro {
     fn audio(&self, pcm: &[u8], taxa: u32) {
         // a Siri não toca a voz do modelo: só o texto no painel
         if self.atual() && self.alvo == Alvo::Jarvis {
-            ULTIMO_AUDIO_MS.store(agora_ms(), Ordering::SeqCst);
             toca_pcm(pcm, taxa);
         }
     }
@@ -837,12 +841,14 @@ pub fn teste(saida: &str) -> i32 {
     let (arquivo, quer_audio) = saida.split_once('|').map(|(a, b)| (a, b == "audio")).unwrap_or((saida, false));
     let prov_txt = crate::shell::setting("ilha_live_provedor", "gemini");
     let chave = comum::siri::le_chave_live_de(&prov_txt);
+    let modelo = live_valor(&prov_txt, "ilha_live_modelo", modelo_padrao(&prov_txt), modelo_combina);
+    let voz = live_valor(&prov_txt, "ilha_live_voz", voz_padrao(&prov_txt), voz_combina);
     let mut t = format!(
         "ligado={} provedor={} modelo={} voz={} fps={} workspace={} chave={}\n",
         ligado(),
         prov_txt,
-        crate::shell::setting("ilha_live_modelo", modelo_padrao(&prov_txt)),
-        crate::shell::setting("ilha_live_voz", voz_padrao(&prov_txt)),
+        modelo,
+        voz,
         crate::shell::setting("ilha_live_fps", "1"),
         crate::shell::setting("ilha_live_workspace", ""),
         if chave.trim().is_empty() { "ausente" } else { "presente" }

@@ -45,10 +45,11 @@ pub fn ligado() -> bool {
     crate::shell::setting("ilha_ia_agente_drive", "1") == "1"
 }
 
-/// 用户是否刚接管了鼠标/键盘（点击、按住，或按了两次 Esc 停止自动操作）
+/// 用户是否刚接管了鼠标/键盘（点击、按住）。
+/// 注意：不包含 `parado()`（两次 Esc 的停止状态在 `religar` 之前一直是 true，算进来会让实时模式永久锁死）
 pub fn usuario_assumiu() -> bool {
     let m = motor();
-    m.pausado() || m.parado() || nova_drive::hooks::pessoa_segurando()
+    m.pausado() || nova_drive::hooks::pessoa_segurando()
 }
 
 /// o Jarvis recebe as ferramentas drive_*
