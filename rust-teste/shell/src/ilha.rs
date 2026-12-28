@@ -11408,6 +11408,19 @@ pub fn live_ouvido_definir(t: &str) {
     if !a.live {
         return;
     }
+    let mut ouv = format!("你：{}", t.trim());
+    if ouv.chars().count() > 100 {
+        ouv = format!("{}…", ouv.chars().take(100).collect::<String>());
+    }
+    // 模型的转写常常晚于回答开始：这时只更新“你：”那一行，绝不把已回答的内容清掉
+    if !a.live_ouvindo && !a.resp.trim().is_empty() {
+        a.ouvido = ouv;
+        if !s().running {
+            paint();
+        }
+        start_frames();
+        return;
+    }
     if !a.live_ouvindo {
         a.live_ouvindo = true;
         a.resp.clear();
@@ -11418,10 +11431,6 @@ pub fn live_ouvido_definir(t: &str) {
         a.fase = IaFase::Ouvindo;
         a.fase_at = anim::now();
         a.ouvido.clear();
-    }
-    let mut ouv = format!("你：{}", t.trim());
-    if ouv.chars().count() > 100 {
-        ouv = format!("{}…", ouv.chars().take(100).collect::<String>());
     }
     a.ouvido = ouv;
     if !s().running {

@@ -1900,6 +1900,19 @@ pub fn live_ouvido_definir(t: &str) {
     if !st.open || !st.live {
         return;
     }
+    let mut q = t.trim().to_string();
+    if q.chars().count() > 2000 {
+        q = q.chars().take(2000).collect();
+    }
+    // 模型的转写常常晚于回答开始：这时只更新“你：”那一行，绝不把已经开始/完成的回答清掉
+    if !st.live_ouvindo && !st.a.trim().is_empty() {
+        st.q = q;
+        paint();
+        if !st.wnd.0.is_null() {
+            ui::frame_clock(st.wnd, WM_SIRI_FRAME, true);
+        }
+        return;
+    }
     if !st.live_ouvindo {
         st.live_ouvindo = true;
         st.a.clear();
@@ -1912,10 +1925,6 @@ pub fn live_ouvido_definir(t: &str) {
         unsafe {
             let _ = KillTimer(st.wnd, T_CURSOR);
         }
-    }
-    let mut q = t.trim().to_string();
-    if q.chars().count() > 2000 {
-        q = q.chars().take(2000).collect();
     }
     st.q = q;
     paint();

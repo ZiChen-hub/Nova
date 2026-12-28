@@ -252,8 +252,7 @@ impl Motor {
                     return Err(format!("nothing named {texto} on screen"));
                 }
                 let no = &todos[0];
-                let cx = no.x + no.largura / 2;
-                let cy = no.y + no.altura / 2;
+                let _ = no;
                 let r = uia::ativar(h, &texto, 0, 1)?;
                 Ok(if todos.len() > 1 { format!("{r}; note: {} controls match \"{texto}\" (the first one was used, use index to pick another)", todos.len()) } else { r })
             }
