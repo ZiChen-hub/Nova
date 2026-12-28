@@ -125,17 +125,22 @@ fn executa(q: &str, pasta: &Path, origem: &str) -> (String, String) {
                 }
             }
             _ => {
-                if let Some(saida) = roda_dsh(q, pasta) {
-                    return ("DSH".into(), saida);
-                }
-                if let Some(saida) = roda_trae(q, pasta) {
-                    return ("Trae CN".into(), saida);
-                }
-                if let Some(saida) = roda_codex(q, pasta) {
-                    return ("Codex".into(), saida);
-                }
-                if let Some(saida) = roda_claude(q, pasta) {
-                    return ("Claude Code".into(), saida);
+                // 本机装了 DSH 就用 DSH（失败后不自动弹 Trae 窗口）；没有 DSH 才看 Trae / 旧 CLI
+                if acha_dsh().is_some() {
+                    if let Some(saida) = roda_dsh(q, pasta) {
+                        return ("DSH".into(), saida);
+                    }
+                } else if acha_trae().is_some() {
+                    if let Some(saida) = roda_trae(q, pasta) {
+                        return ("Trae CN".into(), saida);
+                    }
+                } else {
+                    if let Some(saida) = roda_codex(q, pasta) {
+                        return ("Codex".into(), saida);
+                    }
+                    if let Some(saida) = roda_claude(q, pasta) {
+                        return ("Claude Code".into(), saida);
+                    }
                 }
             }
         }
@@ -321,16 +326,83 @@ fn chave_dsh() -> Option<String> {
     None
 }
 
-/// 通过 DSH 的 headless 配置执行任务（stdout 就是最终回答）
+/// 通过 DSH 的 headless 配置执行任务（stdout 就是最终回答）。
+/// 直接启动 DeepSeek Harness.exe（ELECTRON_RUN_AS_NODE=1）运行 cli.js，避免 cmd /C 的引号转义问题
 fn roda_dsh(q: &str, pasta: &Path) -> Option<String> {
-    let exe = acha_dsh()?;
-    let prompt = prompt_cli(q, pasta);
-    let mut envs: Vec<(&str, String)> = Vec::new();
-    if let Some(k) = chave_dsh() {
-        envs.push(("DEEPSEEK_API_KEY", k));
+    use std::os::windows::process::CommandExt;
+    let dsh = acha_dsh()?;
+    // acha_dsh 指向 <raiz>\resources\runtime\cli\bin\dsh.cmd；上溯 5 级就是安装根目录
+    let mut raiz = PathBuf::from(&dsh);
+    for _ in 0..5 {
+        raiz = raiz.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     }
-    let cmd = format!("\"{}\" --profile headless --permission-mode workspace-write --add-dir \"{}\" -", exe, pasta.display());
-    roda_cli(&cmd, &prompt, pasta, 45 * 60, &envs)
+    let exe = raiz.join("DeepSeek Harness.exe");
+    let cli = raiz.join("resources").join("app.asar").join("dsh").join("node_modules").join("@deepseek-ai").join("dsh-desktop-host").join("lib").join("cli.js");
+    let prompt = prompt_cli(q, pasta);
+    if !exe.exists() || !cli.exists() {
+        log!("tarefas: DSH encontrado em {dsh}, mas o executável/CLI não foi localizado");
+        return None;
+    }
+    log!("tarefas: rodando DSH headless em {}", pasta.display());
+    let mut comando = std::process::Command::new(&exe);
+    comando
+        .arg("--expose-internals")
+        .arg(&cli)
+        .args(["--profile", "headless", "--permission-mode", "workspace-write", "--add-dir", &pasta.to_string_lossy(), "-"])
+        .current_dir(pasta)
+        .env("ELECTRON_RUN_AS_NODE", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(0x0800_0000);
+    if let Some(k) = chave_dsh() {
+        comando.env("DEEPSEEK_API_KEY", k);
+    }
+    let mut ch = comando.spawn().ok()?;
+    if let Some(mut e) = ch.stdin.take() {
+        let _ = e.write_all(prompt.as_bytes());
+        let _ = e.flush();
+    }
+    let (mut so, mut se) = (ch.stdout.take()?, ch.stderr.take()?);
+    let t_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let fim = std::time::Instant::now() + std::time::Duration::from_secs(45 * 60);
+    let mut ok = false;
+    loop {
+        match ch.try_wait() {
+            Ok(Some(st)) => {
+                ok = st.success();
+                break;
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        if std::time::Instant::now() >= fim {
+            log!("tarefas: DSH passou do tempo; encerrando");
+            let _ = ch.kill();
+            let _ = ch.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let out = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).to_string();
+    let err = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).to_string();
+    let r = out.trim().to_string();
+    if r.is_empty() {
+        if !ok {
+            log!("tarefas: DSH falhou: {}", err.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+        }
+        return None;
+    }
+    Some(r)
 }
 
 fn acha_trae() -> Option<String> {
