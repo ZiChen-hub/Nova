@@ -589,6 +589,16 @@ fn parse_marca(v: &serde_json::Value, base: &Estilo) -> std::result::Result<Marc
         mh = rh;
     }
 
+    // Set-of-Mark：模型用 target_id=N 指向 see/zoom 图上编号框 #N，直接取整屏真实框（比估坐标准）
+    let mut resolvido = false;
+    if let Some(s) = crate::drive::som_de_args(v, &["target_id", "element_id", "som_id"]) {
+        mx = s.x as f32;
+        my = s.y as f32;
+        mw = s.w as f32;
+        mh = s.h as f32;
+        resolvido = true;
+    }
+
     // 语义定位：模型把目标名放在 target（或旧格式的 text）里时，在真实屏幕上找，绝不直接相信模型猜的坐标。
     let mut alvo: Option<String> = target_field.clone();
     if alvo.is_none() && !e_texto && !e_grade && !texto.is_empty() {
@@ -598,22 +608,23 @@ fn parse_marca(v: &serde_json::Value, base: &Estilo) -> std::result::Result<Marc
             alvo = Some(texto.clone());
         }
     }
-    let mut resolvido = false;
-    if let Some(a) = &alvo {
-        match crate::drive::caixa_por_texto(a) {
-            Some((bx, by, bw, bh, _src)) => {
-                mx = bx as f32;
-                my = by as f32;
-                mw = bw as f32;
-                mh = bh as f32;
-                resolvido = true;
-            }
-            None => {
-                if target_field.is_some() {
-                    return Err(format!("target '{a}' not found on screen; call see/zoom/find first or pass exact coordinates from see"));
+    if !resolvido {
+        if let Some(a) = &alvo {
+            match crate::drive::caixa_por_texto(a) {
+                Some((bx, by, bw, bh, _src)) => {
+                    mx = bx as f32;
+                    my = by as f32;
+                    mw = bw as f32;
+                    mh = bh as f32;
+                    resolvido = true;
                 }
-                if e_linha && to_x.is_none() && to_y.is_none() && (mw <= 1.0 || mh <= 1.0) {
-                    return Err(format!("could not locate '{a}' on screen; call see/zoom/find first or pass target='visible text'"));
+                None => {
+                    if target_field.is_some() {
+                        return Err(format!("target '{a}' not found on screen; call see/zoom/find first or pass exact coordinates from see"));
+                    }
+                    if e_linha && to_x.is_none() && to_y.is_none() && (mw <= 1.0 || mh <= 1.0) {
+                        return Err(format!("could not locate '{a}' on screen; call see/zoom/find first or pass target='visible text'"));
+                    }
                 }
             }
         }
@@ -754,6 +765,7 @@ pub(crate) fn regras_para_prompt() -> &'static str {
      - Desktop shortcuts (微信, QQ, Chrome, folders...): the target is the WHOLE shortcut = icon above + name below. Mark with target='<name>' — it resolves to the whole icon+label box automatically (also use the 'whole box' printed by find/see for desktop shortcuts). NEVER mark only the name text line, and NEVER mark a different icon below/above it. If you pass x,y,w,h for a desktop icon, the box must cover the icon AND its label.\n\
      - NEVER use words from Nova's own chat/panel/dialog as the annotation target or coordinates. Nova's Siri/Jarvis windows are excluded from see/find OCR on purpose; do not copy coordinates from your own conversation text.\n\
      - If you are not 100% sure where something is: call find(target) or see/zoom first, use the returned whole-screen pixel box, and check that the target name matches the user's intent (e.g. '微信' client on the desktop, not the word '微信' in a sentence). Do not guess coordinates from memory or from the downscaled image.\n\
+     - Set-of-Mark: drive_see/drive_zoom draw numbered colored boxes (#N) on the picture and list them as \"#N [kind] \"text\" box x,y w×h\". Pass target_id=N to drive_act (click/double_click/right_click/move/hover/drag) or drive_mark to act on the EXACT whole-screen box of that element — this is the most reliable way to click/annotate icons, buttons and text; prefer target_id over estimated x,y.\n\
      - Coordinate system/grid request ('画坐标系/画网格/坐标轴/按像素画网格'): call mark with type='grid' (or type='axes' for axes only), e.g. {\"type\":\"grid\",\"step\":100,\"labels\":true}. The grid is anchored at the top-left (origin 0,0), +X to the right, +Y downward, with axes arrows and pixel coordinate labels. A 1-pixel grid over a 2880x1800 screen would be millions of lines and cannot be rendered; the tool automatically widens the step and reports the real step. For finer local grids pass region=[x,y,w,h] with a smaller step. Never answer a grid request with just two crossing lines.\n\
      - Cross-app file moving: drag the file with mouse (drive_act action=drag, with from/to or from_target/to_target, optional copy=true for Ctrl-copy or move=true for Shift-move). For example: open Explorer at the source, drag the file icon from its whole row/icon box to the target app window/chat area; wait/hover briefly before release. Do not use PowerShell to copy/move when the user asked to drag it between apps."
 }

@@ -192,7 +192,88 @@ fn agora_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<f32>>, f32)>, mudo_ate: Option<Arc<AtomicU64>>) -> Result<(), String> {
+/// 自适应回声门限的插话检测：Jarvis 播报期间（mudo_ate 未过）仍分析原始麦克风能量；
+/// 稳态回声被当作底噪（EMA），只有明显比回声更大、持续约 220 ms 的人声才判定为“用户插话”，
+/// 此时放行真实音频让服务端 VAD 立刻打断 Jarvis；否则仍发送等长静音防止自激回声。
+struct PortaBarge {
+    eco: f32,
+    fala_ms: u32,
+    mudo_antes: bool,
+    ativo: bool,
+    anunciado: bool,
+}
+impl PortaBarge {
+    fn nova() -> Self {
+        PortaBarge { eco: 0.0, fala_ms: 0, mudo_antes: false, ativo: false, anunciado: false }
+    }
+    fn rms(chunk: &[u8]) -> f32 {
+        if chunk.len() < 2 {
+            return 0.0;
+        }
+        let n = chunk.len() / 2;
+        let mut s = 0.0f64;
+        for i in 0..n {
+            let x = i16::from_le_bytes([chunk[i * 2], chunk[i * 2 + 1]]) as f64;
+            s += x * x;
+        }
+        (s / n as f64).sqrt() as f32 / 32768.0
+    }
+    /// 返回 true = 检测到用户压过播放声说话，应当放行原始音频（触发服务端打断）
+    fn alimenta(&mut self, chunk: &[u8], mudo: bool, permitido: bool) -> bool {
+        if !mudo {
+            self.mudo_antes = false;
+            self.ativo = false;
+            self.fala_ms = 0;
+            self.eco = 0.0;
+            self.anunciado = false;
+            return false;
+        }
+        if !permitido {
+            return false;
+        }
+        let r = Self::rms(chunk);
+        if !self.mudo_antes {
+            // 刚进入播报：头 100 ms 用当前电平初始化回声底噪
+            self.mudo_antes = true;
+            self.eco = r;
+            self.fala_ms = 0;
+            self.ativo = false;
+            self.anunciado = false;
+            return false;
+        }
+        if self.ativo {
+            // 已经开始插话：持续放行，直到播报结束或安静很久
+            if r < 0.015 {
+                self.fala_ms = self.fala_ms.saturating_sub(40);
+                if self.fala_ms == 0 {
+                    self.ativo = false;
+                }
+            } else {
+                self.fala_ms = self.fala_ms.saturating_add(20).min(600);
+            }
+            return self.ativo;
+        }
+        // 跟踪回声/环境底噪（缓慢上升，避免被用户说话带高）
+        self.eco = if r < self.eco { self.eco * 0.92 + r * 0.08 } else { self.eco * 0.985 + r * 0.015 };
+        let lim = (self.eco * 2.2).max(0.045);
+        if r > lim {
+            self.fala_ms = self.fala_ms.saturating_add(20);
+            if self.fala_ms >= 220 {
+                self.ativo = true;
+                if !self.anunciado {
+                    self.anunciado = true;
+                    crate::aviso(&format!("barge-in: 检测到用户压过播放声说话（rms {r:.3}, 回声底噪 {:.3}）", self.eco));
+                }
+                return true;
+            }
+        } else {
+            self.fala_ms = self.fala_ms.saturating_sub(30);
+        }
+        false
+    }
+}
+
+pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<f32>>, f32)>, mudo_ate: Option<Arc<AtomicU64>>, barge_in: bool) -> Result<(), String> {
     let (aviso, espera) = std::sync::mpsc::channel::<Result<(), String>>();
     std::thread::spawn(move || unsafe {
         let fmt = WAVEFORMATEX {
@@ -235,6 +316,7 @@ pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<
         }
         let _ = aviso.send(Ok(()));
         let mut porta = gate.map(|(refs, limiar)| Porta::nova(refs, limiar));
+        let mut barge = PortaBarge::nova();
 
         'fora: loop {
             if parar.load(Ordering::SeqCst) {
@@ -252,11 +334,17 @@ pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, gate: Option<(Vec<Vec<
                     // 半双工：助手正在播报（或注入本地语音）时，把麦克风采集的片段换成等长静音，
                     // 避免扬声器回声被服务端当成用户说话（自我打断 + 重复回答）
                     let mudo = mudo_ate.as_ref().is_some_and(|a| agora_ms() < a.load(Ordering::SeqCst));
-                    if mudo {
+                    let interrompe = barge.alimenta(&pedaco, mudo, barge_in);
+                    if mudo && !interrompe {
                         if let Some(p) = porta.as_mut() {
                             p.reset();
                         }
                         if tx.send(Fluxo::Audio(vec![0u8; pedaco.len()])).is_err() {
+                            break 'fora;
+                        }
+                    } else if mudo && interrompe {
+                        // 用户压过播放声说话：绕过静音/声纹门控直接送真实音频，让服务端立刻打断 Jarvis
+                        if tx.send(Fluxo::Audio(pedaco)).is_err() {
                             break 'fora;
                         }
                     } else if let Some(p) = porta.as_mut() {
@@ -302,6 +390,37 @@ mod testes {
             v.extend_from_slice(&x.to_le_bytes());
         }
         v
+    }
+
+    fn tom_com(amostras: usize, amp: f32) -> Vec<u8> {
+        let mut v = Vec::with_capacity(amostras * 2);
+        for i in 0..amostras {
+            let x = ((i as f32 * 220.0 * std::f32::consts::TAU / 16000.0).sin() * amp) as i16;
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v
+    }
+
+    /// 插话打断：稳态回声不触发；用户用明显更大的音量持续说话约 220ms 才触发，播报结束后复位
+    #[test]
+    fn barge_in_so_com_voz_mais_forte_que_eco() {
+        let eco = tom_com(320, 500.0); // 回声水平
+        let voz = tom_com(320, 6000.0); // 用户压过播放声
+        let mut b = PortaBarge::nova();
+        assert!(!b.alimenta(&eco, true, true)); // 进入播报，初始化回声
+        for _ in 0..8 {
+            assert!(!b.alimenta(&eco, true, true), "回声不应误触发打断");
+        }
+        let mut disparou = false;
+        for _ in 0..20 {
+            if b.alimenta(&voz, true, true) {
+                disparou = true;
+                break;
+            }
+        }
+        assert!(disparou, "持续大于回声音量的说话应触发插话打断");
+        assert!(!b.alimenta(&voz, false, true), "不在播报时应复位");
+        assert!(!b.alimenta(&eco, true, false), "设置关闭时不放行");
     }
 
     /// 安静时不攒窗口：立刻返回等长静音（保持 20 ms 的实时节奏）

@@ -490,7 +490,7 @@ pub fn inteligencia() -> Page {
         ));
         r.push(popup(
             "实时服务商",
-            &["Gemini Live（Google · 需要代理）", "通义千问 Qwen-Omni-Realtime（阿里云百炼 · 国内直连）", "豆包实时（火山引擎 · 国内直连）", "OpenAI Realtime（暂未接入）"],
+            &["Gemini Live（Google · 需要代理）", "通义千问 Qwen-Omni-Realtime（阿里云百炼 · 国内直连）", "豆包实时（火山引擎 · 国内直连）", "OpenAI Realtime（需外网）"],
             move || match setting("ilha_live_provedor", "gemini").to_lowercase().as_str() {
                 "qwen" | "dashscope" | "aliyun" | "bailian" => 1,
                 "doubao" | "volc" | "volcengine" | "seeduplex" => 2,
@@ -530,6 +530,7 @@ pub fn inteligencia() -> Page {
         let (modelo_def, voz_def) = match prov.as_str() {
             "qwen" | "dashscope" | "aliyun" | "bailian" => ("qwen3.5-omni-flash-realtime", "Tina"),
             "doubao" | "volc" | "volcengine" | "seeduplex" => ("Doubao-Seed-Realtime-1.0", "zh_female_vv_uranus_bigtts"),
+            "openai" => ("gpt-4o-realtime-preview", "alloy"),
             _ => ("gemini-2.0-flash-exp", "Puck"),
         };
         let cod = live_cod(&prov);
@@ -566,6 +567,21 @@ pub fn inteligencia() -> Page {
         } else if prov == "doubao" || prov == "volc" || prov == "volcengine" || prov == "seeduplex" {
             r.push(note("豆包实时：Doubao-Seed-Realtime-1.0 支持音频 + 文字流式输出、Function Calling；想只用语音时把模型改为 1.2.6.1（Seeduplex）。若提示 requested resource not granted，说明火山引擎账号还未开通对应语音服务，请到豆包语音控制台开通/授权。"));
         }
+        r.push(toggle(
+            "实时模式可插话打断（实验性）",
+            is1("ilha_live_barge_in", "1"),
+            flag_set("ilha_live_barge_in"),
+            "开启后 Jarvis 播报时你提高音量说话会立即打断它并听你说；用自适应回声门限区分人声和扬声器回声，外放音量很大时可能误触发。关闭后播报期间完全静音麦克风（半双工防回声）。",
+        ));
+        r.push(slider(
+            "实时单次会话最长时长（分钟，0 = 不限）",
+            0.0,
+            120.0,
+            || num("ilha_live_max_min", "30"),
+            |v| set_setting("ilha_live_max_min", &format!("{v:.0}")),
+            "0",
+            "120",
+        ));
         r.push(note("开启总开关后，实时模型同时接管 Siri 与 Jarvis：Jarvis 播放模型音频 + 字幕，Siri 只显示文字（静音）。关闭总开关后，两者语音输入用各自 ASR，Jarvis 用下方独立的 TTS 引擎与音色。"));
         r.push(button("测试实时连接", "开始测试", || {
             let exe = comum::install_dir().join("bin").join("NovaShell.exe");

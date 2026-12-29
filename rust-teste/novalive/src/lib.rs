@@ -1,4 +1,4 @@
-//! O modo em tempo real do Jarvis ("Live"): o microfone e a tela vao em fluxo continuo para um modelo
+﻿//! O modo em tempo real do Jarvis ("Live"): o microfone e a tela vao em fluxo continuo para um modelo
 //! de tempo real (Gemini Live; OpenAI Realtime entra pela mesma interface) e as acoes que ele pede sao
 //! executadas na hora. Nada aqui roda sozinho: sem chave, sem modelo escolhido ou sem a opcao ligada,
 //! `iniciar` devolve erro e o Jarvis segue no modo de ferramentas normal.
@@ -114,6 +114,8 @@ pub struct Config {
     /// 半双工麦克风静音截止时间（Unix 毫秒）：助手播报/注入语音期间把麦克风改成等长静音，
     /// 避免扬声器回声被服务端当成用户新指令（导致自我打断、重复回答）
     pub mudo_ate: Option<Arc<AtomicU64>>,
+    /// 实验性可插话打断：播报期间用自适应回声门限检测用户压过播放声说话，触发服务端打断
+    pub barge_in: bool,
 }
 
 impl Config {
@@ -251,9 +253,6 @@ fn dica_de_erro(prov: Provedor, e: &str) -> String {
 /// abre a sessao de tempo real. Devolve erro se faltar chave, se a conexao falhar ou se o setup for
 /// recusado (assim o Jarvis sabe que deve continuar no modo normal).
 pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
-    if cfg.provedor == Provedor::OpenAi {
-        return Err("OpenAI Realtime is not wired yet: choose Gemini Live, Qwen-Omni or Doubao in Settings > Siri & Jarvis > Realtime".into());
-    }
     if cfg.chave.trim().is_empty() {
         return Err("no API key for the realtime mode: paste one in Settings > Siri & Jarvis > Realtime".into());
     }
@@ -278,7 +277,12 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
                 ws.enviar_texto(&cfg.setup())?;
                 le_setup(&ws, &|t| t.contains("session.created"), Duration::from_secs(20)).map(|_| ())
             }
-            Provedor::OpenAi => Err("not wired".into()),
+            Provedor::OpenAi => {
+                // OpenAI Realtime: o servidor manda session.created ao conectar; depois do session.update responde session.updated
+                le_setup(&ws, &|t| t.contains("session.created") || t.contains("session.updated"), Duration::from_secs(20)).map_err(|e| format!("no session.created: {e}"))?;
+                ws.enviar_texto(&cfg.setup())?;
+                le_setup(&ws, &|t| t.contains("session.updated"), Duration::from_secs(20)).map(|_| ())
+            }
         }
     };
     if let Err(e) = prepara() {
@@ -295,7 +299,7 @@ pub fn iniciar(cfg: Config, brain: Arc<dyn Brain>) -> Result<Handle, String> {
     {
         let tx = tx.clone();
         let parar = parar.clone();
-        match audio::iniciar(tx, parar.clone(), cfg.gate_voz.clone(), cfg.mudo_ate.clone()) {
+        match audio::iniciar(tx, parar.clone(), cfg.gate_voz.clone(), cfg.mudo_ate.clone(), cfg.barge_in) {
             Ok(()) => {}
             Err(e) => {
                 let _ = ws.fechar();
@@ -655,7 +659,7 @@ mod testes {
 
     #[test]
     fn sem_chave_nao_abre() {
-        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None };
+        let cfg = Config { provedor: Provedor::Gemini, chave: String::new(), modelo: "m".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None, barge_in: false };
         struct B;
         impl Brain for B {
             fn texto(&self, _t: &str) {}

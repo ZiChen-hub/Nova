@@ -129,6 +129,19 @@ fn booleano(v: &serde_json::Value, chave: &str, padrao: bool) -> bool {
     v.get(chave).and_then(|x| x.as_bool()).unwrap_or(padrao)
 }
 
+/// 解析 Set-of-Mark 的 target_id / element_id / som_id / id（#N 或 N），返回最近一次 see/zoom 的元素
+pub(crate) fn som_de_args(v: &serde_json::Value, chaves: &[&str]) -> Option<crate::visao::SomItem> {
+    for k in chaves {
+        if let Some(id) = v.get(*k) {
+            let n = id.as_u64().map(|x| x as u32).or_else(|| id.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok()));
+            if let Some(s) = n.and_then(crate::visao::elemento_som) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
 fn janela(v: &serde_json::Value) -> isize {
     match texto(v, "window").as_deref() {
         None | Some("foreground") | Some("screen") | Some("") => 0,
@@ -559,11 +572,34 @@ pub fn executar(tool: &str, args: &str) -> String {
             let acao = texto(&v, "action").unwrap_or_default();
             let idx = indice(&v);
             let acao = match acao.as_str() {
+                // 剪贴板读写工具（工具生态）：读取用户剪贴板文本 / 写入文本
+                "clipboard_get" | "read_clipboard" => {
+                    let t = comum::clipboard_get_text(Default::default()).unwrap_or_default();
+                    let out = format!("clipboard ({} chars): {}", t.chars().count(), t.chars().take(4000).collect::<String>());
+                    crate::permissoes::auditar(tool, args, &out);
+                    return out;
+                }
+                "clipboard_set" | "write_clipboard" | "copy_text" => {
+                    let t = texto(&v, "text").unwrap_or_default();
+                    if t.is_empty() {
+                        return "ERROR: clipboard_set needs text".into();
+                    }
+                    let ok = comum::clipboard_set_text(Default::default(), &t);
+                    let out = if ok { format!("clipboard set ({} chars)", t.chars().count()) } else { "ERROR: could not write the clipboard".to_string() };
+                    crate::permissoes::auditar(tool, args, &out);
+                    return out;
+                }
                 // por texto: a UI Automation primeiro (InvokePattern, sem mexer no ponteiro); se ela não vê o texto
                 // (canvas, jogo, Electron, UI desenhada), o OCR acha a caixa e o clique vai no centro dela
                 "click" | "double_click" => {
                     let duplo = acao == "double_click";
-                    if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                    if let Some(s) = som_de_args(&v, &["target_id", "element_id", "som_id", "id"]) {
+                        let (x, y) = (s.x + s.w / 2, s.y + s.h / 2);
+                        if let Err(e) = confirma_risco_ocr(&s.texto, x, y) {
+                            return e;
+                        }
+                        if duplo { Acao::DuploClick { x, y } } else { Acao::Click { x, y } }
+                    } else if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
                         if duplo { Acao::DuploClick { x, y } } else { Acao::Click { x, y } }
                     } else if let Some(t) = alvo_texto(&v) {
                         if uia_tem(h, &t) {
@@ -584,7 +620,9 @@ pub fn executar(tool: &str, args: &str) -> String {
                     }
                 }
                 "right_click" | "middle_click" | "move" | "hover" => {
-                    let (x, y) = if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
+                    let (x, y) = if let Some(s) = som_de_args(&v, &["target_id", "element_id", "som_id", "id"]) {
+                        (s.x + s.w / 2, s.y + s.h / 2)
+                    } else if let (Some(x), Some(y)) = (numero(&v, "x"), numero(&v, "y")) {
                         (x, y)
                     } else if let Some(t) = alvo_texto(&v) {
                         match centro_de(h, &t, idx) {
@@ -666,6 +704,10 @@ pub fn executar(tool: &str, args: &str) -> String {
                 "drag" => {
                     // 跨应用文件搬运：支持坐标 from/to、x,y,to_x,to_y，或按屏幕文字/控件名 from_target/to_target
                     let ponto = |k_x: &str, k_y: &str, arr: &str, alvo_keys: &[&str]| -> Option<(i32, i32)> {
+                        let ids: &[&str] = if arr == "from" { &["from_id", "source_id", "from_target_id"] } else { &["to_id", "dest_id", "to_target_id"] };
+                        if let Some(s) = som_de_args(&v, ids) {
+                            return Some((s.x + s.w / 2, s.y + s.h / 2));
+                        }
                         if let (Some(x), Some(y)) = (numero(&v, k_x), numero(&v, k_y)) {
                             return Some((x, y));
                         }
@@ -762,7 +804,7 @@ pub fn executar(tool: &str, args: &str) -> String {
                 outro => return format!("ERROR: unknown action {outro}"),
             };
             // hover e pausa não mexem na tela: não vale gastar uma leitura neles
-            let olhar_depois = !matches!(acao, Acao::Pausa { .. } | Acao::Hover { .. });
+            let olhar_depois = !matches!(acao, Acao::Pausa { .. } | Acao::Hover { .. } | Acao::Mover { .. });
             // 自绘指针显示目标位置 + 滚动时让已有标注跟着内容移动（SayHand track）
             match &acao {
                 Acao::Click { x, y } | Acao::DuploClick { x, y } | Acao::BotaoDireito { x, y } | Acao::MeioClick { x, y } | Acao::Mover { x, y } | Acao::Hover { x, y } => {
@@ -789,6 +831,7 @@ pub fn executar(tool: &str, args: &str) -> String {
                 }
                 _ => {}
             }
+            let antes_tela = if olhar_depois && booleano(&v, "observe", true) { crate::visao::impressao_tela() } else { None };
             let mut saida = match m.fazer(h, acao) {
                 Ok(msg) => msg,
                 Err(e) => format!("ERROR: {e}"),
@@ -818,6 +861,16 @@ pub fn executar(tool: &str, args: &str) -> String {
                 if !obs.is_empty() {
                     saida.push_str("\n---\n");
                     saida.push_str(&obs);
+                }
+                // 动作前后屏幕指纹对比：动作没有引起任何变化时明确提示模型（避免盲点/重复盲试）
+                if let Some(a) = antes_tela {
+                    if let Some(b) = crate::visao::impressao_tela() {
+                        if a == b && verif.is_empty() {
+                            saida.push_str("\nverify=no_visible_change (screen fingerprint is identical before and after; if a change was expected, inspect with drive_see/drive_zoom or try another approach instead of repeating this exact call)");
+                        } else if a != b && verif.is_empty() {
+                            saida.push_str("\nverify=screen_changed (visible change detected)");
+                        }
+                    }
                 }
             }
             if !verif.is_empty() {

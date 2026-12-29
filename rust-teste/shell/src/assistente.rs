@@ -42,6 +42,16 @@ pub struct Rotina {
     pub gatilho: String,
     pub acao: String,
 }
+/// 结构化长期记忆条目：区分事实/偏好/长期指令/习惯/联系人，可带标签与过期日期，便于检索、遗忘与隐私控制
+#[derive(Clone, Default, Debug)]
+pub struct Memoria {
+    pub texto: String,
+    pub tipo: String,
+    pub criado: String,
+    pub expira: String,
+    pub tags: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Dados {
     lido: bool,
@@ -49,6 +59,7 @@ pub struct Dados {
     pub lembretes: Vec<Lembrete>,
     pub habitos: Vec<Habito>,
     pub memoria: Vec<String>,
+    pub memorias: Vec<Memoria>,
     pub rotinas: Vec<Rotina>,
     /// apps e pedidos que a pessoa mais usa (aprendido sozinho: nome, vezes)
     pub uso: Vec<(String, i32)>,
@@ -202,6 +213,18 @@ fn carrega(d: &mut Dados) {
             }
             ("H", n) if n >= 2 => d.habitos.push(Habito { nome: c[1].into(), dias: c.get(2).map(|x| x.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default() }),
             ("M", n) if n >= 2 => d.memoria.push(c[1].into()),
+            ("E", n) if n >= 4 => {
+                let tags: Vec<String> = c.get(5).map(|x| x.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+                if !c[1].trim().is_empty() {
+                    d.memorias.push(Memoria {
+                        texto: c[1].to_string(),
+                        tipo: if c[2].trim().is_empty() { "fact".into() } else { c[2].trim().to_lowercase() },
+                        criado: c[3].to_string(),
+                        expira: c.get(4).map(|s| s.to_string()).unwrap_or_default(),
+                        tags,
+                    });
+                }
+            }
             ("R", n) if n >= 3 => d.rotinas.push(Rotina { gatilho: c[1].into(), acao: c[2].into() }),
             ("U", n) if n >= 3 => {
                 let vezes = c[1].trim().parse::<i32>().unwrap_or(1).max(1);
@@ -244,16 +267,100 @@ pub fn lembrar(texto: &str) -> String {
     format!("已记住：{t}")
 }
 
-/// 删除记忆里包含某段文字的条目
+/// 结构化长期记忆（drive_remember / @remember 带类别时使用）：按类型/标签/过期日保存，自动去重
+pub fn lembrar_estruturado(texto: &str, tipo: &str, tags: &str, expira: &str) -> String {
+    let t = limpo(texto).trim_start_matches('@').trim().to_string();
+    if t.is_empty() {
+        return "ERROR: remember needs text".into();
+    }
+    let tipo_norm = match minusculo(tipo).trim() {
+        "preference" | "preferencia" | "偏好" => "preference",
+        "instruction" | "instrucao" | "rule" | "指令" | "长期指令" => "instruction",
+        "habit" | "habito" | "习惯" => "habit",
+        "contact" | "contato" | "联系人" | "person" => "contact",
+        "task_note" | "episode" => "episode",
+        _ => "fact",
+    };
+    let exp = limpo(expira);
+    let exp_valida = if exp.len() >= 10 && exp.as_bytes()[4] == b'-' && exp.as_bytes()[7] == b'-' { exp.chars().take(10).collect::<String>() } else { String::new() };
+    let tag_list: Vec<String> = tags.split([',', '，', ';', ' ']).map(|s| limpo(s)).filter(|s| !s.is_empty()).take(12).collect();
+    let d = dados();
+    let ja = d.memorias.iter().any(|m| mem_norm(&m.texto) == mem_norm(&t)) || d.memoria.iter().any(|m| mem_norm(m.trim_start_matches(MARCA_AUTO)) == mem_norm(&t));
+    if !ja {
+        d.memorias.push(Memoria { texto: t.clone(), tipo: tipo_norm.to_string(), criado: hoje(), expira: exp_valida.clone(), tags: tag_list });
+        if d.memorias.len() > 150 {
+            d.memorias.remove(0);
+        }
+        salva();
+    }
+    format!("已记住（{}）：{}{}", tipo_norm, t, if exp_valida.is_empty() { String::new() } else { format!("（有效期至 {exp_valida}）") })
+}
+
+/// 供工具调用（drive_remember / live remember）统一解析：支持 action=list|search、kind/tipo、tags、expires
+pub fn lembrar_de_args(args: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    let acao = v.get("action").and_then(|x| x.as_str()).unwrap_or("add").to_lowercase();
+    if matches!(acao.as_str(), "list" | "search" | "all" | "listar" | "buscar") {
+        let q = v.get("query").or_else(|| v.get("text")).and_then(|x| x.as_str()).unwrap_or("");
+        return memorias_relatorio(q);
+    }
+    let texto = v.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+    let tipo = v.get("kind").or_else(|| v.get("type")).or_else(|| v.get("tipo")).and_then(|x| x.as_str()).unwrap_or("fact");
+    let tags = v.get("tags").map(|t| match t {
+        serde_json::Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","),
+        serde_json::Value::String(s) => s.clone(),
+        _ => String::new(),
+    }).unwrap_or_default();
+    let expira = v.get("expires").or_else(|| v.get("expiry")).or_else(|| v.get("expira")).and_then(|x| x.as_str()).unwrap_or("");
+    if v.get("kind").is_some() || v.get("type").is_some() || v.get("tags").is_some() || v.get("expires").is_some() || v.get("expiry").is_some() {
+        return lembrar_estruturado(texto, tipo, &tags, expira);
+    }
+    lembrar(texto)
+}
+
+/// 列出/搜索结构化长期记忆（drive_remember action=list/search 使用）
+pub fn memorias_relatorio(consulta: &str) -> String {
+    let q = minusculo(&limpo(consulta));
+    let d = dados();
+    let h = hoje();
+    let mut out = String::new();
+    for (i, m) in d.memorias.iter().enumerate() {
+        if !m.expira.is_empty() && m.expira.as_str() < h.as_str() {
+            continue;
+        }
+        let linha = format!("{} {} [{}] {}{}", i + 1, m.texto, m.tipo, if m.expira.is_empty() { String::new() } else { format!(" (expires {})", m.expira) }, if m.tags.is_empty() { String::new() } else { format!(" #{}", m.tags.join(" #")) });
+        if q.is_empty() || minusculo(&linha).contains(&q) {
+            out += &format!("{linha}\n");
+        }
+    }
+    for (i, m) in d.memoria.iter().enumerate() {
+        let linha = format!("{} {}{}", i + 1, m.trim_start_matches(MARCA_AUTO), if m.starts_with(MARCA_AUTO) { " [auto]" } else { "" });
+        if !q.is_empty() && !minusculo(&linha).contains(&q) {
+            continue;
+        }
+        if q.is_empty() || minusculo(&linha).contains(&q) {
+            out += &format!("{linha}\n");
+        }
+    }
+    if out.is_empty() {
+        "no memories found".into()
+    } else {
+        out
+    }
+}
+
+/// 删除记忆里包含某段文字的条目（同时清理结构化与自动学习记忆）
 pub fn esquecer(alvo: &str) -> String {
     let a = alvo.trim();
     if a.is_empty() {
         return "ERROR: forget needs text".into();
     }
     let d = dados();
-    let antes = d.memoria.len();
-    d.memoria.retain(|m| !m.to_lowercase().contains(&a.to_lowercase()));
-    if d.memoria.len() < antes {
+    let antes = d.memoria.len() + d.memorias.len();
+    let low = a.to_lowercase();
+    d.memoria.retain(|m| !m.to_lowercase().contains(&low));
+    d.memorias.retain(|m| !m.texto.to_lowercase().contains(&low));
+    if d.memoria.len() + d.memorias.len() < antes {
         salva();
         format!("已忘记包含「{a}」的记忆")
     } else {
@@ -278,6 +385,9 @@ pub fn salva() {
     }
     for x in &d.memoria {
         t += &format!("M\t{}\n", limpo(x));
+    }
+    for m in &d.memorias {
+        t += &format!("E\t{}\t{}\t{}\t{}\t{}\n", limpo(&m.texto), limpo(&m.tipo), limpo(&m.criado), limpo(&m.expira), limpo(&m.tags.join(",")));
     }
     for x in &d.rotinas {
         t += &format!("R\t{}\t{}\n", limpo(&x.gatilho), limpo(&x.acao));
@@ -335,6 +445,18 @@ pub fn contexto() -> String {
         s += "\nLearned over time about the user from past conversations (preferences, habits and style — adapt to them naturally in every reply; never recite this list and never say you read notes):";
         for m in aprendidos.iter().take(60) {
             s += &format!("\n- {}", m.trim_start_matches("[auto] "));
+        }
+    }
+    if !d.memorias.is_empty() {
+        let h = hoje();
+        let validas: Vec<&Memoria> = d.memorias.iter().filter(|m| m.expira.is_empty() || m.expira.as_str() >= h.as_str()).collect();
+        if !validas.is_empty() {
+            s += "\nStructured long-term memory (typed facts/preferences/instructions; obey instructions and preferences, use facts for context; use drive_forget to remove):";
+            for m in validas.iter().take(80) {
+                let tags = if m.tags.is_empty() { String::new() } else { format!(" [{}]", m.tags.join(", ")) };
+                let exp = if m.expira.is_empty() { String::new() } else { format!(" (expires {})", m.expira) };
+                s += &format!("\n- [{}] {}{}{}", m.tipo, m.texto, tags, exp);
+            }
         }
     }
     if !d.uso.is_empty() {

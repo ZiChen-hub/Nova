@@ -44,6 +44,18 @@ Nova 是把 Windows 11 的桌面交互替换成 macOS 风格的个人自用项�
 
 > 说明：以上修改均基于 WacOS 原有代码与许可进行；原项目的完整历史仍保留在 Git 记录与 `LICENSE` 中。本 README 会在每次发布新版本后按实际版本状态同步重写。
 
+## 最新版本（v11.25）亮点
+
+- **Set-of-Mark 屏幕元素编号**：`drive_see` / `drive_zoom` 在截图上绘制彩色 #N 编号框并列出整屏真实框；模型优先通过 `target_id=N` 点击/悬停/拖拽/标注，不再凭空估坐标。
+- **动作后验证闭环**：动作前后比较屏幕指纹（32×18 灰度哈希），没有可见变化时明确返回 `verify=no_visible_change` 提示换策略；重复 3 次相同失败调用自动拦截并要求重新规划；上下文过长时自动裁剪早期步骤。
+- **实时模式可插话打断（实验性）**：播报期间按自适应回声门限区分人声与扬声器回声，用户提高音量说话约 220 ms 即可打断并让 Jarvis 听你说；设置里可关闭恢复完全半双工。
+- **实时会话稳定性**：网络类断线稳定运行 15 秒后自动重连（最多 2 次）；单次会话最长时长默认 30 分钟可调；屏幕画面改为变化驱动发送（每 4 秒心跳一帧），减少 token 与带宽。
+- **OpenAI Realtime**：实时全双工新增 OpenAI Realtime 协议接入（需外网与对应 API Key）。
+- **结构化长期记忆**：记忆按 fact / preference / instruction / habit / contact / episode 分类，可带标签与过期日期；支持 `drive_remember action=list|search` 查询与过期过滤。
+- **环境上下文感知**：每轮请求自动带上本地时间、前台窗口、剪贴板内容（标记为不可信数据）以及声纹白名单确认的说话人姓名。
+- **唤醒与语音更稳**：名字唤醒期间保持 Whisper 预热、失败快速重试，短促/轻声名字继续二次复听；语音合成与识别链路增加预加载与自动降级。
+- **工具与国际化**：`drive_act` 新增 `clipboard_get` / `clipboard_set`；新增设置项均补齐中英文；新增回归测试脚本 `tools\testar.ps1`。
+
 ## 桌面环境
 
 - 菜单栏、Dock、Finder、Spotlight、控制中心、通知中心、Mission Control、Launchpad、灵动岛、窗口标题栏注入。
@@ -60,20 +72,21 @@ Finder、系统设置、Safari、备忘录、日历、提醒事项、音乐、�
 
 - **快捷键**：`Win+J` 聆听（再按一次取消）；`Win+Shift+J` 直接用键盘提问，`Enter` 发送、`Esc` 关闭。
 - **大脑服务**：DeepSeek、OpenAI、Gemini、通义千问、豆包、Groq、OpenRouter、Mistral、xAI、LM Studio 等；Key 用 DPAPI 加密保存在当前 Windows 账户，不进仓库、不进安装包。
-- **实时全双工（Realtime）**：Gemini Live、通义千问 Qwen-Omni-Realtime（阿里云百炼）、豆包实时（火山引擎）。麦克风与屏幕持续送入模型，模型边说边调用工具操作电脑，字幕与其他输出同步显示。
+- **实时全双工（Realtime）**：Gemini Live、通义千问 Qwen-Omni-Realtime（阿里云百炼）、豆包实时（火山引擎）、OpenAI Realtime（需外网）。麦克风与屏幕持续送入模型，模型边说边调用工具操作电脑，字幕与其他输出同步显示；支持网络断线自动重连、单次会话最长时长保护（默认 30 分钟，可在设置调整）、变化驱动的屏幕帧发送，以及实验性的「提高音量插话打断」。
 - **语音输出**：Edge Neural（免费、自然）、Azure 神经语音、OpenAI、ElevenLabs、Fish Audio、Gemini、Qwen3 TTS、Piper（190+ 本地音色，可在线试听下载）、Windows 本地语音；失败时自动降级，不会卡住回答。
 - **语音识别**：本机 Whisper（Base / Small / Turbo，有 NVIDIA 显卡时走 CUDA）、Groq 云端、Qwen3-ASR；按可用性自动切换。
 - **叫名字唤醒**：说「Jarvis」「贾维斯」等常见音译即可；使用设置中选择的麦克风，短促轻声的呼叫会带提示词二次复听，减少“有时能叫醒、有时不能”。
 - **连续对话与打断**：回答后继续聆听；你开口说话时它会立即停下听你讲。
 - **声纹白名单**：本机运行的 CAM++ 神经网络声纹（192 维，ONNX Runtime 推理）。同一人可在不同语调/语速下多次录入并追加样本，录入时自动生成音高与语速增强模板、过滤稳态噪声，因此感冒、压低声音或换麦克风后仍能通过；实时模式首次判定约 0.8 秒，可疑时延长复核。
 - **自定义指令**：告诉它你的身份、偏好与回答风格，随每轮请求发送给所选服务商。
+- **结构化长期记忆**：区分事实、偏好、长期指令、习惯、联系人、任务片段等类别，可带标签与过期日期；支持搜索、遗忘与过期自动忽略；每轮对话附带当前时间、前台窗口、剪贴板（标记为不可信数据）与声纹确认的说话人。
 
 ## Nova Drive：电脑操控
 
 Jarvis 的“手和眼睛”，工具按用途分组：
 
-- **感知**：`drive_state`、`drive_windows`、`drive_tree`、`drive_find`、`drive_see`、`drive_zoom`、`drive_screenshot`、`drive_recall`。
-- **动作**：`drive_act`（点击、真实打字含中文、组合键、滚轮、拖拽）、`drive_wait`、`drive_resume`。
+- **感知**：`drive_state`、`drive_windows`、`drive_tree`、`drive_find`、`drive_see`、`drive_zoom`、`drive_screenshot`、`drive_recall`。其中 `drive_see` / `drive_zoom` 会在截图上绘制 **Set-of-Mark** 彩色编号框 `#N` 并返回整屏对应框，模型可直接用 `target_id=N` 精确操作。
+- **动作**：`drive_act`（点击、真实打字含中文、组合键、滚轮、拖拽、`target_id` 定位、`clipboard_get` / `clipboard_set`）、`drive_wait`、`drive_resume`。每次动作前后比对屏幕指纹，返回 `verify=screen_changed` 或 `verify=no_visible_change`，失败自动要求模型重新规划；连续 3 次完全相同的无效调用会被拦截。
 - **记忆与任务**：`drive_remember`、`drive_forget`、`drive_note`、`drive_task`、`drive_watch`、`drive_macro`。
 - **标注**：`drive_mark`、`drive_clear_marks`。
 - **脚本**：`run_powershell`（可执行本机 PowerShell 命令）。

@@ -1,4 +1,4 @@
-//! Qwen-Omni-Realtime (阿里云百炼) e Doubao Seeduplex (火山引擎): o protocolo Realtime deles em JSON puro sobre
+﻿//! Qwen-Omni-Realtime (阿里云百炼) e Doubao Seeduplex (火山引擎): o protocolo Realtime deles em JSON puro sobre
 //! WebSocket (o mesmo espirito do OpenAI Realtime). A entrada e audio PCM16 a 16 kHz (e a tela como JPEG quando o
 //! servico aceita imagem); a saida chega em pedacos de audio PCM16 a 24 kHz (Base64) e em texto/legendas, com as
 //! chamadas de funcao executadas pelo mesma interface Brain do Gemini Live.
@@ -83,6 +83,23 @@ pub fn setup(cfg: &Config) -> String {
                 session["video"] = json!({"frame_format": "JPEG", "frame_rate": "2"});
             }
             json!({"type": "session.create", "session": session}).to_string()
+        }
+        Provedor::OpenAi => {
+            let voz = if cfg.voz.trim().is_empty() { "alloy" } else { cfg.voz.trim() };
+            let modelo = if cfg.modelo.trim().is_empty() { "gpt-4o-realtime-preview" } else { cfg.modelo.trim() };
+            let session = json!({
+                "type": "realtime",
+                "model": modelo,
+                "instructions": sistema(cfg),
+                "voice": voz,
+                "modalities": ["audio", "text"],
+                "input_audio_format": "pcm16",
+                "output_audio_format": "pcm16",
+                "input_audio_transcription": {"model": "whisper-1"},
+                "turn_detection": {"type": "server_vad", "threshold": 0.5, "silence_duration_ms": 600},
+                "tools": ferramentas_doubao()
+            });
+            json!({"type": "session.update", "session": session}).to_string()
         }
         _ => {
             let voz = if cfg.voz.trim().is_empty() { "Tina" } else { cfg.voz.trim() };
@@ -607,7 +624,7 @@ mod testes {
     }
 
     fn cfg(p: Provedor, modelo: &str) -> Config {
-        Config { provedor: p, chave: "k".into(), modelo: modelo.into(), fps: 1, sistema: "oi".into(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None }
+        Config { provedor: p, chave: "k".into(), modelo: modelo.into(), fps: 1, sistema: "oi".into(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None, barge_in: false }
     }
 
     #[test]
@@ -634,8 +651,8 @@ mod testes {
         assert_eq!(v2["session"]["model"], "1.3.0.0");
         assert_eq!(v2["session"]["video"]["frame_format"], "JPEG");
         assert_eq!(v2["session"]["video"]["frame_rate"], "2");
-        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "Doubao-Seed-Realtime-1.0".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None }.url().ends_with("/api/v3/realtime"));
-        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "1.2.6.1".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None }.url().ends_with("/api/v3/duplex/realtime/dialogue"));
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "Doubao-Seed-Realtime-1.0".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None, barge_in: false }.url().ends_with("/api/v3/realtime"));
+        assert!(crate::Config { provedor: Provedor::Doubao, chave: "k".into(), modelo: "1.2.6.1".into(), fps: 1, sistema: String::new(), voz: String::new(), workspace: String::new(), gate_voz: None, mudo_ate: None, barge_in: false }.url().ends_with("/api/v3/duplex/realtime/dialogue"));
     }
 
     #[test]

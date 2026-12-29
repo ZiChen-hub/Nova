@@ -722,16 +722,21 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
         return 1000; // volta pelo reconhecimento do Windows (palavra_pelo_whisper)
     }
     NA_ESCUTA.with(|e| e.set(true));
+    // 预加载/拉起 Whisper 服务：原来失败直接等 30 秒，刚好造成“有时能唤醒、有时叫不应”
+    std::thread::spawn(|| {
+        let _ = whisper_abre();
+    });
     if whisper_abre().is_err() {
-        return 30000;
+        log!("voz: Whisper 未就绪，1.5 秒后重试（模型加载中或服务刚退出）");
+        return 1500;
     }
     unsafe {
         let wf = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: 16000, nAvgBytesPerSec: 32000, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
         let mut wi = HWAVEIN::default();
         // 用用户在设置里选择的麦克风（之前固定 WAVE_MAPPER，换麦克风后可能听不到或听错）
         if waveInOpen(Some(&mut wi), comum::microfone::selecionado(), &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
-            log!("voz: o microfone não abriu para esperar o nome");
-            return 30000;
+            log!("voz: o microfone não abriu para esperar o nome; tentando de novo em 2 s");
+            return 2000;
         }
         const N: usize = 8;
         const B: usize = 3200; // 100 ms
@@ -771,11 +776,13 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             hd[idx].dwFlags &= !WHDR_DONE;
             waveInAddBuffer(wi, &mut hd[idx], tam);
             idx = (idx + 1) % N;
-            // 10 min sem uso de verdade: o Whisper fecha e a escuta do nome passa para o reconhecimento do Windows
+            // 唤醒监听期间保持 Whisper 热加载：每 45 秒刷新一次使用时间，避免 30 分钟看门狗把它杀掉后
+            // 第一次叫名字要重新加载模型而漏听；同时继续兼容旧的空闲切换检查
             if agora() - toque > 5000 {
                 toque = agora();
+                WSERV_USO.store(agora(), Ordering::SeqCst);
                 if whisper_ocioso() {
-                    log!("voz: 10 min sem usar o assistente: a escuta do nome passa para o reconhecimento do Windows");
+                    log!("voz: Whisper 进入空闲状态，切换到备用识别");
                     ocioso = true;
                     break;
                 }

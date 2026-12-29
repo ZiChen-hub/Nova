@@ -544,6 +544,16 @@ include!("voz_edge.rs");
 pub fn volume_voz() -> f32 {
     shell::setting("ilha_ia_volume", "100").parse::<f32>().unwrap_or(100.0).clamp(0.0, 100.0) / 100.0
 }
+/// 最近一次通过声纹白名单的说话人名字（供 AI 知道“是谁在说话”，只信任白名单匹配）
+static ULTIMO_ORADOR: Mutex<String> = Mutex::new(String::new());
+pub fn ultimo_orador() -> String {
+    ULTIMO_ORADOR.lock().map(|g| g.clone()).unwrap_or_default()
+}
+fn define_orador(nome: &str) {
+    if let Ok(mut g) = ULTIMO_ORADOR.lock() {
+        *g = nome.trim().to_string();
+    }
+}
 /// 本地声纹白名单的设置与判定：开启后，不在白名单里的声音会被忽略（太短或没有清晰人声的片段不拦）
 pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     if shell::setting("ilha_voz_whitelist", "0") != "1" {
@@ -566,12 +576,15 @@ pub fn whitelist_confere(pcm: &[u8]) -> std::result::Result<(), String> {
     let bloqueio = if neural { (limiar - 0.10).max(0.36) } else { (limiar - 0.15).max(0.20) };
     if sim >= limiar {
         log!("voz: 声纹匹配「{nome}」({sim:.2})");
+        define_orador(&nome);
         Ok(())
     } else if sim >= bloqueio {
         log!("voz: 声纹 {sim:.2} 在阈值附近（最接近「{nome}」），放行");
+        define_orador(&nome);
         Ok(())
     } else {
         log!("voz: 声纹未通过（最接近「{nome}」{sim:.2} < {bloqueio:.2}），已忽略");
+        define_orador("");
         Err(tr("声音不在白名单里，已忽略。可在 系统设置 > Siri 与 Jarvis > 语音输入 里录入声纹或调整阈值。"))
     }
 }

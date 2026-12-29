@@ -14,8 +14,33 @@ use comum::windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCRE
 
 use crate::Fluxo;
 
-/// pega o monitor principal e devolve (jpeg, largura, altura)
-pub fn capturar() -> Result<(Vec<u8>, u32, u32), String> {
+/// 画面粗指纹（24x14 亮度网格）：实时会话中只在画面明显变化时才发送新帧，省 token 与带宽
+fn assinatura(pixels: &[u8], w: u32, h: u32) -> Vec<u8> {
+    const GW: u32 = 24;
+    const GH: u32 = 14;
+    let mut sig = vec![0u8; (GW * GH) as usize];
+    for gy in 0..GH {
+        let sy = ((gy as u64 * h as u64) / GH as u64) as usize;
+        for gx in 0..GW {
+            let sx = ((gx as u64 * w as u64) / GW as u64) as usize;
+            let i = ((sy * w as usize + sx) * 3) as usize;
+            if i + 2 < pixels.len() {
+                sig[(gy * GW + gx) as usize] = ((pixels[i] as u32 * 3 + pixels[i + 1] as u32 * 6 + pixels[i + 2] as u32) / 10) as u8;
+            }
+        }
+    }
+    sig
+}
+
+fn quadro_mudou(antes: &[u8], depois: &[u8]) -> bool {
+    if antes.len() != depois.len() || antes.is_empty() {
+        return true;
+    }
+    let diff = antes.iter().zip(depois.iter()).filter(|(a, b)| (**a as i32 - **b as i32).abs() >= 10).count();
+    diff >= 4
+}
+
+fn capturar_interno() -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
     unsafe {
         let tela = GetDC(None);
         if tela.0.is_null() {
@@ -77,9 +102,16 @@ pub fn capturar() -> Result<(Vec<u8>, u32, u32), String> {
         DeleteObject(HGDIOBJ(bmp.0));
         DeleteDC(memoria);
         ReleaseDC(None, tela);
+        let sig = assinatura(&pixels, lw, lh);
         let jpeg = jpeg_de(&pixels, lw, lh)?;
-        Ok((jpeg, lw, lh))
+        Ok((jpeg, lw, lh, sig))
     }
+}
+
+/// pega o monitor principal e devolve (jpeg, largura, altura)
+pub fn capturar() -> Result<(Vec<u8>, u32, u32), String> {
+    let (j, w, h, _) = capturar_interno()?;
+    Ok((j, w, h))
 }
 
 fn jpeg_de(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
@@ -116,12 +148,40 @@ fn jpeg_de(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
   }
 }
 
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn assinatura_e_mudanca_detectam_alteracao_de_tela() {
+        // 24x14 像素画面，前 6 个采样点变化 -> 超过 4 个格子阈值，应当发送新帧
+        let w = 24u32;
+        let h = 14u32;
+        let mut a = vec![20u8; (w * h * 3) as usize];
+        let mut b = a.clone();
+        for px in b.iter_mut().take(6 * 3) {
+            *px = 200;
+        }
+        let sa = assinatura(&a, w, h);
+        let sb = assinatura(&b, w, h);
+        assert_eq!(sa.len(), 24 * 14);
+        assert!(quadro_mudou(&sa, &sb), "明显画面变化应触发新帧");
+        assert!(!quadro_mudou(&sa, &sa), "未变化不应重复发送");
+        for px in a.iter_mut().take(3) {
+            *px = 24;
+        }
+        assert!(!quadro_mudou(&sa, &assinatura(&a, w, h)), "极小噪声不应触发新帧");
+    }
+}
+
 /// um fio que manda um quadro a cada 1/fps segundos ate `parar`
 pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, fps: u32) {
     let intervalo = Duration::from_millis(1000 / fps.clamp(1, 4) as u64);
     std::thread::spawn(move || {
         unsafe { let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); }
         let mut ultimo: Option<std::time::Instant> = None;
+        let mut ultimo_sig: Vec<u8> = Vec::new();
+        let mut ultimo_envio: Option<std::time::Instant> = None;
         while !parar.load(Ordering::SeqCst) {
             if let Some(t) = ultimo {
                 if t.elapsed() < intervalo {
@@ -130,9 +190,15 @@ pub fn iniciar(tx: Sender<Fluxo>, parar: Arc<AtomicBool>, fps: u32) {
                 }
             }
             ultimo = Some(std::time::Instant::now());
-            if let Ok((jpeg, _, _)) = capturar() {
-                if tx.send(Fluxo::Quadro(jpeg)).is_err() {
-                    return;
+            if let Ok((jpeg, _, _, sig)) = capturar_interno() {
+                // 变化驱动：画面没明显变化时跳过发送；最多 4 秒发一帧心跳，保证模型知道当前画面
+                let heartbeat = ultimo_envio.map_or(true, |t| t.elapsed() >= Duration::from_secs(4));
+                if heartbeat || quadro_mudou(&ultimo_sig, &sig) {
+                    if tx.send(Fluxo::Quadro(jpeg)).is_err() {
+                        return;
+                    }
+                    ultimo_sig = sig;
+                    ultimo_envio = Some(std::time::Instant::now());
                 }
             }
             std::thread::sleep(Duration::from_millis(30));
