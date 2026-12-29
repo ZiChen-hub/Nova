@@ -35,6 +35,7 @@ $itens = @(
     'NovaPhotoBooth|Photo Booth|Photo Booth.png',
     'NovaTimeMachine|Time Machine|Time Machine.png',
     'NovaTitleBars|Nova Title Bars|',
+    'NovaRegistro|Records|',
     'NovaSetup|Nova Setup|repo:docs\logo-256.png',
     'NovaWindow|Nova Window Frames|',
     'NovaWindow32|Nova Window Frames (32-bit)|',

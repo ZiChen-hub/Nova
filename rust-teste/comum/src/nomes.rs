@@ -27,6 +27,7 @@ pub const EXE_MUSIC: &str = "NovaMusic.exe";
 pub const EXE_QUICKTIME: &str = "NovaQuickTime.exe";
 pub const EXE_FORCEQUIT: &str = "NovaForceQuit.exe";
 pub const EXE_TITLEBARS: &str = "NovaTitleBars.exe";
+pub const EXE_RECORDS: &str = "NovaRegistro.exe";
 pub const DLL_WINDOW: &str = "NovaWindow.dll";
 pub const DLL_WINDOW32: &str = "NovaWindow32.dll";
 pub const DLL_GANCHO: &str = "NovaGancho.dll";

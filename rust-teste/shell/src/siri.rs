@@ -1939,6 +1939,9 @@ pub fn live_turno_fim() {
     if !st.open || !st.live {
         return;
     }
+    let resposta = st.a.clone();
+    let erro = st.erro;
+    crate::registro_live::termina(Some(&resposta), erro, false);
     st.live_ouvindo = false;
     st.busy = false;
     st.answer_at = -1.0e9;
@@ -1976,6 +1979,7 @@ pub fn perguntar_com(q: &str, teste: bool) {
         return;
     }
     crate::ilha_live::registra_pedido(q);
+    crate::registro_live::define_quem("siri");
     // 本地停止/取消词（SayHand 风格）：取消正在执行的旧步骤，不再当成新问题发给模型
     {
         let limpo: String = q.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
@@ -2002,6 +2006,9 @@ pub fn perguntar_com(q: &str, teste: bool) {
     // pedido longo/complexo: manda para a fila de tarefas em segundo plano e responde na hora
     if !teste && crate::tarefas::deve_background(q) {
         let r = crate::tarefas::inicia(q.to_string(), "siri");
+        crate::registro_live::comeca("siri", "后台任务", q);
+        crate::registro_live::tarefa(&q.chars().take(80).collect::<String>());
+        crate::registro_live::termina(Some(&r), false, false);
         st.q = q.to_string();
         st.a = r;
         st.busy = false;
@@ -2097,6 +2104,7 @@ pub fn perguntar_com(q: &str, teste: bool) {
     prompt += q;
     let sistema = sr::com_instrucoes(&format!("{} {}", crate::ilha::sistema_unificado("Siri", q, true), contexto()));
     crate::visao::tocar_atividade();
+    crate::registro_live::comeca("siri", "非实时", q);
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -2115,6 +2123,7 @@ pub fn perguntar_com(q: &str, teste: bool) {
             }
         };
         let r = pergunta_cb(&prompt, num, Some(&sistema), Some(&cb));
+        crate::registro_live::termina(Some(&r.0), r.1, false);
         let b = Box::into_raw(Box::new(r));
         unsafe {
             if PostMessageW(HWND(to as *mut _), WM_SIRI_FIM, WPARAM(num as usize), LPARAM(b as isize)).is_err() {

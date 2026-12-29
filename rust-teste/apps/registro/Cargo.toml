@@ -1,0 +1,14 @@
+[package]
+name = "nova-registro"
+version = "0.1.0"
+edition = "2021"
+description = "记录面板：Jarvis 与 Siri 的对话、回答、工具调用链与后台任务（读取 registro-ia.jsonl）"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "NovaRegistro"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "nova-comum", path = "../../comum" }

@@ -1792,6 +1792,51 @@ fn anotacoes_rows() -> Vec<Row> {
     r
 }
 
+fn registro_rows() -> Vec<Row> {
+    let mut r = Vec::new();
+    r.push(toggle(
+        "记录 Jarvis 与 Siri 的对话与调用",
+        is1("ilha_registro", "1"),
+        flag_set("ilha_registro"),
+        "关掉后不再写入新记录（已有记录保留，仍可在「记录」里查看与删除）。",
+    ));
+    r.push(slider(
+        "保留天数（0 = 永久保留）",
+        0.0,
+        365.0,
+        || num("ilha_registro_dias", "90"),
+        |v| set_setting("ilha_registro_dias", &format!("{v:.0}")),
+        "0",
+        "365",
+    ));
+    r.push(toggle(
+        "记录工具参数与 PowerShell 命令（原样）",
+        is1("ilha_registro_cmd", "1"),
+        flag_set("ilha_registro_cmd"),
+        "开着时完整记录工具入参与命令，便于复盘；关掉只记工具名与返回，命令内容不落盘。",
+    ));
+    r.push(toggle(
+        "记录截图文件路径",
+        is1("ilha_registro_shot", "1"),
+        flag_set("ilha_registro_shot"),
+        "只记路径，不复制图片；在「记录」里点路径即可用图片查看器打开。",
+    ));
+    r.push(button("打开「记录」", "打开", || {
+        let exe = format!("{}\\NovaRegistro.exe", bin_dir());
+        if !shell_open(&exe, None) {
+            app2d::message_box("找不到 NovaRegistro.exe（请重新安装或更新 Nova）。", "Nova", MB_OK | MB_ICONERROR);
+        }
+    }, "查看全部记录：可筛选、搜索、单条/多条删除、清空、导出 Markdown。"));
+    r.push(button("清空全部记录", "清空…", || {
+        if app2d::message_box("清空所有对话与调用记录？此操作无法撤销。", "清空记录", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
+            let _ = comum::registro::limpa();
+            rebuild();
+        }
+    }, "相当于在「记录」面板里点“清空”，立即删除 registro-ia.jsonl。"));
+    r.push(note("记录保存在 %APPDATA%\\Shell\\registro-ia.jsonl（一轮一行，追加写）。默认保留 90 天，启动时与每 6 小时自动清理一次过期记录。"));
+    r
+}
+
 /// a página própria "Siri 与 Jarvis": cérebro/modelo/realtime (comuns) + Jarvis (voz, ASR, wake, agente) + Siri
 pub fn siri_jarvis() -> Page {
     let mut p = Page::default();
@@ -1861,6 +1906,7 @@ pub fn siri_jarvis() -> Page {
     ];
     p.groups.push(g(tarefas, "后台任务（分身任务）", "长任务在后台由 DSH（DeepSeek Harness）、Trae CN 或内置代理执行，产出文件保存在任务文件夹中（位置可修改）。"));
     p.groups.push(g(anotacoes_rows(), "标注（屏幕圈画 / 文字提示）", "自定义 Jarvis 与 Siri 在屏幕上画圈、方框、箭头、下划线和文字标签的外观；对话中可临时覆盖，只对本次标注生效。"));
+    p.groups.push(g(registro_rows(), "记录（对话与调用）", "把 Jarvis 与 Siri 每一轮的问句、回答、工具调用（参数与返回）、截图路径和后台任务记到本地文件，随时在「记录」里查看、筛选、删除或导出。"));
     // Siri 专属
     let siri_rows = vec![
         toggle("Siri 与聚焦的声音", is1("siri_sons", "0"), flag_set("siri_sons"), "打开或使用 Siri、聚焦搜索时播放提示音（存在 sons\\siri\\*.wav 时使用）。"),

@@ -927,6 +927,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-registro"
+version = "0.1.0"
+dependencies = [
+ "nova-comum",
+]
+
+[[package]]
 name = "nova-relogio"
 version = "0.1.0"
 dependencies = [

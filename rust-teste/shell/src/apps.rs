@@ -361,6 +361,7 @@ pub fn our_name(exe: &str) -> String {
         ("novaquicktime.exe", "QuickTime Player", "QuickTime Player"),
         ("novaforcequit.exe", "Forçar Encerrar Aplicativos", "Force Quit Applications"),
         ("novaarchiveutility.exe", "Utilitário de Arquivamento", "Archive Utility"),
+        ("novaregistro.exe", "记录", "Records"),
     ];
     NAMES.iter().find(|n| n.0 == f).map(|n| tr_pick(n.1, n.2)).unwrap_or_default()
 }

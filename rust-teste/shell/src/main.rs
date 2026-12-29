@@ -58,6 +58,7 @@ mod ilha_live; // o modo ao vivo (Gemini Live): microfone e tela em fluxo contí
 mod permissoes; // os níveis de permissão do assistente (só leitura / limitado / completo) e a auditoria do que ele fez
 mod macros; // macros: gravar uma sequência de ações na tela e repeti-la depois com um nome
 mod remoto; // a ponte do celular: página na rede local (com token) para mandar frases ao Jarvis
+mod registro_live; // 记录 Jarvis/Siri 每一轮：问句、回答、工具调用链、截图路径、后台任务
 mod tarefas; // tarefas em segundo plano ("Jarvis que se divide"): pedidos longos rodam em background, com Codex/Claude Code ou o agente interno
 mod isla_bridge;
 mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
@@ -171,6 +172,7 @@ fn instala_panico() {
 fn main() {
     instala_panico();
     comum::sf_simbolos::set_log(|s| shell::log_linha(s));
+    registro_live::inicia(); // 记录保留 90 天后清理（设置可改）
     if let Some(p) = std::env::args().find_map(|a| a.strip_prefix("--folha-simbolos=").map(|s| s.to_string())) {
         std::process::exit(if comum::simbolo_vetor::folha(&p).is_ok() { 0 } else { 1 });
     }

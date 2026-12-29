@@ -713,6 +713,7 @@ impl Brain for Cerebro {
             g.1 = Instant::now();
         }
         crate::log!("live[{}]: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(180).collect::<String>());
+        crate::registro_live::resposta(&t);
         let alvo = self.alvo;
         na_ui(move || match alvo {
             Alvo::Jarvis => crate::ilha::live_caption(&t),
@@ -752,6 +753,8 @@ impl Brain for Cerebro {
             }
         }
         crate::log!("live[{}]: ouviu: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(120).collect::<String>());
+        let quem = if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" };
+        crate::registro_live::comeca_fala(quem, "实时", &t, 4000);
         guarda_pedido_utter(&t, !nova_fala);
         let full = ultimo_pedido_utter().lock().map(|g| g.clone()).unwrap_or_else(|_| t.clone());
         self.processa_fala(&t, &full, false);
@@ -783,6 +786,8 @@ impl Brain for Cerebro {
             }
         }
         crate::log!("live[{}]: ouviu: {}", if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, t.chars().take(120).collect::<String>());
+        let quem = if self.alvo == Alvo::Jarvis { "jarvis" } else { "siri" };
+        crate::registro_live::comeca_fala(quem, "实时", &t, 4000);
         guarda_pedido_utter(&t, false);
         self.processa_fala(&t, &t, true);
     }
@@ -888,6 +893,7 @@ impl Brain for Cerebro {
     fn ferramenta(&self, nome: &str, args: &str) -> String {
         inicia_token();
         crate::visao::tocar_atividade();
+        let registro_t0 = Instant::now();
         if cancelado() {
             return "CANCELLED: the user said stop/cancel before this action. Do nothing and wait for their next instruction.".into();
         }
@@ -971,6 +977,9 @@ impl Brain for Cerebro {
         };
         crate::log!("live: ferramenta {nome} ({} letras na saída)", saida.chars().count());
         crate::visao::registra_acao(&format!("live {nome} {} -> {}", args.chars().take(80).collect::<String>(), saida.chars().take(120).collect::<String>()));
+        let dur = registro_t0.elapsed().as_millis() as u64;
+        let ok = !saida.trim_start().starts_with("ERROR") && !saida.trim_start().starts_with("CANCELLED") && !saida.trim_start().starts_with("USER_TOOK_OVER");
+        crate::registro_live::passo(nome, args, &saida, ok, dur);
         saida
     }
 
@@ -1489,6 +1498,7 @@ pub fn pede_texto(alvo: Alvo, t: &str) {
     }
     repetida_reset();
     crate::drive::retomar(); // 打字也是新的授权：清掉之前两次 Esc 的停止状态
+    crate::registro_live::comeca(if alvo == Alvo::Jarvis { "jarvis" } else { "siri" }, "实时", &t);
     let doubao = provedor_doubao();
     if let Some(s) = sessao_slot().lock().unwrap().as_ref() {
         if s.alvo == alvo {

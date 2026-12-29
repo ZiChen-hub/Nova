@@ -359,6 +359,13 @@ pub(crate) fn ag_cancelado() -> bool {
 fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str, q: &str, num: i32, cb: Option<&dyn Fn(&str)>) -> (String, bool) {
     AG_NUM_MEU.with(|c| c.set(num));
     crate::ilha_live::registra_pedido(q);
+    // 记录本轮（调用方通常已经开了一轮；后台任务等没开的这里补上），并补上真实的服务商/模型
+    let aberto = crate::registro_live::aberto();
+    if !aberto {
+        let quem = if num == 0 { "siri".to_string() } else { crate::registro_live::quem_atual() };
+        crate::registro_live::comeca(&quem, "非实时", q);
+    }
+    crate::registro_live::meta(pv.nome, modelo);
     // num == 0: tarefa em segundo plano (não é cancelada pela próxima pergunta da conversa)
     let cancel = move || (num != 0 && NUM.load(Ordering::SeqCst) != num) || crate::ilha_live::cancelado() || (num != 0 && AG_NUM_MEU.with(|c| c.get() != num));
     // com um callback de streaming, pede a resposta em pedaços (SSE) nos serviços compatíveis com a OpenAI
@@ -501,10 +508,14 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             (stream_txt, ch)
         } else {
             let Some(j) = jv_le(&r.corpo) else {
-                return (tr("O serviço respondeu sem texto."), true);
+                let f = (tr("O serviço respondeu sem texto."), true);
+                crate::registro_live::termina(Some(&f.0), true, false);
+                return f;
             };
             let Some(msg) = j.campo("choices").and_then(|c| if let Jv::Lista(v) = c { v.first() } else { None }).and_then(|c| c.campo("message")) else {
-                return (tr("O serviço respondeu sem texto."), true);
+                let f = (tr("O serviço respondeu sem texto."), true);
+                crate::registro_live::termina(Some(&f.0), true, false);
+                return f;
             };
             let t = msg.campo("content").and_then(|c| c.texto()).unwrap_or("").to_string();
             let ch: Vec<(String, String, String)> = match msg.campo("tool_calls") {
@@ -522,14 +533,19 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
         };
         if chamadas.is_empty() {
             if texto.trim().is_empty() {
-                return (tr("O serviço respondeu sem texto."), true);
+                let f = (tr("O serviço respondeu sem texto."), true);
+                crate::registro_live::termina(Some(&f.0), true, false);
+                return f;
             }
-            return (limpa(&texto), false);
+            let f = (limpa(&texto), false);
+            crate::registro_live::termina(Some(&f.0), false, false);
+            return f;
         }
         // a mensagem do assistente com os pedidos, como veio
         let tc: Vec<String> = chamadas.iter().map(|(id, nome, args)| format!("{{\"id\":{},\"type\":\"function\",\"function\":{{\"name\":{},\"arguments\":{}}}}}", sr::jstr(id), sr::jstr(nome), sr::jstr(args))).collect();
         msgs.push(format!("{{\"role\":\"assistant\",\"content\":{},\"tool_calls\":[{}]}}", if texto.is_empty() { "null".to_string() } else { sr::jstr(&texto) }, tc.join(",")));
         for (id, nome, args) in &chamadas {
+            let ponto = std::time::Instant::now();
             let a = jv_le(args);
             let cmd = a.as_ref().and_then(|a| a.campo("command")).and_then(|c| c.texto()).unwrap_or("").to_string();
             let confirmado = matches!(a.as_ref().and_then(|a| a.campo("user_confirmed")), Some(Jv::Bool(true)));
@@ -623,6 +639,7 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 || saida.contains("verify=failed");
             falhas = if ruim { falhas + 1 } else { 0 };
             crate::visao::registra_acao(&format!("{nome} {} -> {}", args.chars().take(90).collect::<String>(), saida.chars().take(110).collect::<String>()));
+            crate::registro_live::passo(nome, args, &saida, !ruim, ponto.elapsed().as_millis() as u64);
             msgs.push(format!("{{\"role\":\"tool\",\"tool_call_id\":{},\"content\":{}}}", sr::jstr(id), sr::jstr(&saida)));
             if let Some((b64, lw, lh)) = imagem {
                 if pode_imagem {
@@ -642,7 +659,9 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             falhas = 0;
         }
     }
-    (tr("O serviço respondeu sem texto."), true)
+    let fim = (tr("O serviço respondeu sem texto."), true);
+    crate::registro_live::termina(Some(&fim.0), true, false);
+    fim
 }
 
 #[cfg(test)]

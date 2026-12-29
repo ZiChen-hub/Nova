@@ -28,6 +28,7 @@ pub mod ctxmenu;
 pub mod cursor;
 pub mod dica; // a dica dos controles dos apps, mostrada pelo Shell (a do rust-glass em vidro)
 pub mod microfone; // 麦克风选择与电平检测（设置页 & 语音输入共用）
+pub mod registro; // Jarvis/Siri 的对话与调用记录（Shell 写入，记录面板读取）
 pub mod modernos; // comandos do menu moderno do Windows 11 (issue #559)
 pub mod liquido; // as interações e os materiais do rust-glass (molas, lente, toque, surgir)
 pub mod liquido_gpu; // o vidro do rust-glass pela GPU (glass.wgsl em HLSL)

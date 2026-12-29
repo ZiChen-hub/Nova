@@ -4294,6 +4294,7 @@ fn ia_pergunta(q: String) {
     }
     crate::ilha_live::registra_pedido(&q);
     // 本地停止/取消词（SayHand 风格）：立即取消正在执行的非实时工具步骤，不再把它当新问题发给模型
+    crate::registro_live::define_quem("jarvis");
     let limpo: String = q.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     let base = limpo.trim_end_matches(|c| matches!(c, '吧' | '啊' | '呀' | '了'));
     if ["停", "停下", "停止", "别动", "算", "算了", "取消", "不用", "不要", "不对", "stop", "cancel"].contains(&base) || limpo == "算了" || limpo == "不要了" {
@@ -4315,6 +4316,9 @@ fn ia_pergunta(q: String) {
     // de tarefas em segundo plano e já responde que está trabalhando
     if crate::tarefas::deve_background(&q) {
         let r = crate::tarefas::inicia(q.clone(), "jarvis");
+        crate::registro_live::comeca("jarvis", "后台任务", &q);
+        crate::registro_live::tarefa(&q.chars().take(80).collect::<String>());
+        crate::registro_live::termina(Some(&r), false, false);
         ia().ouvido = q;
         ia_resposta(r, false, false);
         return;
@@ -4372,7 +4376,9 @@ fn ia_pergunta(q: String) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
+        crate::registro_live::comeca("jarvis", "非实时", &q);
         let (r, erro) = crate::siri::pergunta_ilha(&sistema, &prompt);
+        crate::registro_live::termina(Some(&r), erro, false);
         let mut f = IaFim { texto: r.clone(), bruto: r, erro, acoes: Vec::new() };
         if !erro {
             ia_separa(&mut f);
@@ -11466,6 +11472,9 @@ pub fn live_turno_fim() {
     if !a.live {
         return;
     }
+    let resposta = a.resp.clone();
+    let erro = a.erro;
+    crate::registro_live::termina(Some(&resposta), erro, false);
     a.live_ouvindo = false;
     if a.resp.is_empty() {
         a.ouvido = "实时会话中".to_string();
