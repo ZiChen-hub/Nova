@@ -11,14 +11,12 @@ use comum::app2d::{self, *};
 use comum::registro::{Chamada, Passo};
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Graphics::Gdi::ScreenToClient;
+use comum::windows::Win32::Graphics::Gdi::{HDC, ScreenToClient};
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
-const SB: f32 = 232.0; // 侧栏宽
 const TOOL: f32 = 56.0; // 顶部工具条高
-const LIST: f32 = 396.0; // 列表宽
 const ROW: f32 = 68.0; // 列表行高
 const PAD: f32 = 16.0;
 
@@ -40,7 +38,6 @@ const D_HOJE: u8 = 1;
 const D_7: u8 = 2;
 const D_30: u8 = 3;
 
-const H_NENHUM: u8 = 0;
 const H_LINHA: u8 = 1;
 const H_QUEM: u8 = 2;
 const H_MODO: u8 = 3;
@@ -57,6 +54,29 @@ struct Hit {
     a: u32,
     b: u64,
     r: RectF,
+}
+
+/// 按窗口大小算出的布局（小屏也放得下：侧栏/列表按比例收窄、项高收紧）
+#[derive(Clone, Copy)]
+struct Lay {
+    sb: f32,
+    list: f32,
+    item: f32,
+    item_gap: f32,
+    top: f32,
+    compact: bool,
+    /// 侧栏放不下时只显示 3 组（调用者 / 模式 / 时间），状态筛选收进工具条
+    sem_status: bool,
+}
+
+fn lay(w: f32, h: f32) -> Lay {
+    let compact = w < 960.0;
+    let sb = if compact { (w * 0.27).clamp(176.0, 216.0) } else { 232.0 };
+    let list = if compact { (w * 0.34).clamp(240.0, 330.0) } else { 396.0 };
+    let item = if h < 640.0 { 23.0 } else { 26.0 };
+    let item_gap = item + 1.0;
+    let top = if h < 560.0 { 44.0 } else { 62.0 };
+    Lay { sb, list, item, item_gap, top, compact, sem_status: h < 560.0 }
 }
 
 struct St {
@@ -170,12 +190,24 @@ fn medir(t: &str, f: &IDWriteTextFormat, largura: f32) -> f32 {
             }
         }
     }
-    13.0 * 1.45
+    19.0
+}
+
+fn passos_txt(n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else if n == 1 {
+        tr_pick(" · 1 步", " · 1 step")
+    } else {
+        tr_pick(&format!(" · {n} 步"), &format!(" · {n} steps"))
+    }
 }
 
 fn recarrega() {
     let st = a();
     st.todos = comum::registro::le();
+    // 后台任务收尾、上一轮补写都会让追加顺序和时间不完全一致，按时间排一次更稳
+    st.todos.sort_by_key(|c| c.ts_ms);
     refaz();
     st.scroll_l = 0.0;
     st.scroll_d = 0.0;
@@ -231,7 +263,7 @@ fn refaz() {
             quem_ok && modo_ok && st_ok && tempo_ok && texto_bate(c, &st.busca)
         })
         .collect();
-    v.reverse(); // 最新的在上面
+    v.reverse();
     st.vis = v;
     if st.sel.is_some_and(|i| !st.vis.contains(&i)) {
         st.sel = None;
@@ -296,7 +328,7 @@ fn exporta() {
 
 // ---------------------------------------------------------------- 小部件
 
-fn pill(r: RectF, rotulo: &str, ativo: bool, escuro: bool, hot: bool, f: &IDWriteTextFormat) {
+fn pill(r: RectF, rotulo: &str, ativo: bool, escuro: bool, hot: bool, tam: f32, f: &IDWriteTextFormat) {
     let base = if ativo {
         if escuro {
             rgb(255, 255, 255, 0.16)
@@ -313,7 +345,8 @@ fn pill(r: RectF, rotulo: &str, ativo: bool, escuro: bool, hot: bool, f: &IDWrit
         rgb(0, 0, 0, 0.0)
     };
     fill(r, base, 7.0);
-    text(rotulo, f, rf(r.left + 10.0, r.top + 4.5, r.right - 6.0, r.bottom - 2.0), if ativo { tinta(escuro, 0.95) } else { tinta(escuro, 0.62) });
+    let dy = (tam - 14.0) / 2.0;
+    text(rotulo, f, rf(r.left + 10.0, r.top + dy + 1.0, r.right - 6.0, r.bottom - dy), if ativo { tinta(escuro, 0.95) } else { tinta(escuro, 0.62) });
 }
 
 fn badge(r: RectF, cor: Cor, rotulo: &str, f: &IDWriteTextFormat) {
@@ -362,23 +395,44 @@ fn paint() {
     st.hits.clear();
     clear(fundo(escuro));
 
+    let st_w;
+    let st_h;
+    let k2 = sc();
+    {
+        // 每帧按客户区/当前 DPI 重新算逻辑尺寸：窗口在 200% 的高分屏上创建后 DPI 会变，
+        // 只在 WM_SIZE 里算一次会用错比例，界面被放大一倍。
+        let mut r = RECT::default();
+        let k = k2.max(1.0);
+        unsafe {
+            let _ = GetClientRect(app2d::wnd(), &mut r);
+        }
+        st_w = ((r.right - r.left) as f32 / k).max(200.0);
+        st_h = ((r.bottom - r.top) as f32 / k).max(160.0);
+        st.w = st_w;
+        st.h = st_h;
+    }
+    let l = lay(st_w, st_h);
+
     let f = fmt_wa(12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     let f_b = fmt_wa(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     let f_grp = fmt_wa(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     let f_titulo = fmt_wa(17.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     let f_mini = fmt_wa(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     let f_bg = fmt_wa(10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    let f_chip = fmt_wa(if l.compact { 11.5 } else { 12.5 }, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
 
     // ---------- 侧栏
-    fill(rf(0.0, 0.0, SB, st.h), sidebar_color(), 0.0);
-    text(&tr_pick("记录", "Records"), &f_titulo, rf(PAD, 16.0, SB - PAD, 42.0), tinta(escuro, 0.92));
-    text(
-        &tr_pick("Jarvis 与 Siri 的对话与操作", "Jarvis & Siri conversations"),
-        &fmt_wa(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
-        rf(PAD, 40.0, SB - PAD, 56.0),
-        tinta(escuro, 0.42),
-    );
-    let mut y = 62.0;
+    fill(rf(0.0, 0.0, l.sb, st_h), sidebar_color(), 0.0);
+    text(&tr_pick("记录", "Records"), &f_titulo, rf(PAD, 14.0, l.sb - PAD, 40.0), tinta(escuro, 0.92));
+    if !l.compact {
+        text(
+            &tr_pick("Jarvis 与 Siri 的对话与操作", "Jarvis & Siri conversations"),
+            &fmt_wa(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
+            rf(PAD, 38.0, l.sb - PAD, 54.0),
+            tinta(escuro, 0.42),
+        );
+    }
+    let mut y = l.top;
     let itens_quem: [(String, u8); 3] = [(tr_pick("全部", "All"), QUEM_TODOS), ("Jarvis".into(), QUEM_JARVIS), ("Siri".into(), QUEM_SIRI)];
     let itens_modo: [(String, u8); 4] = [
         (tr_pick("全部", "All"), MODO_TODOS),
@@ -388,88 +442,94 @@ fn paint() {
     ];
     let itens_status: [(String, u8); 3] = [
         (tr_pick("全部", "All"), ST_TODOS),
-        (tr_pick("仅失败", "Failed only"), ST_ERRO),
-        (tr_pick("仅取消", "Cancelled only"), ST_CANCEL),
+        (tr_pick("仅失败", "Failed"), ST_ERRO),
+        (tr_pick("仅取消", "Cancelled"), ST_CANCEL),
     ];
     let itens_dias: [(String, u8); 4] = [
         (tr_pick("全部", "All"), D_TODOS),
         (tr_pick("今天", "Today"), D_HOJE),
-        (tr_pick("近 7 天", "Last 7 days"), D_7),
-        (tr_pick("近 30 天", "Last 30 days"), D_30),
+        (tr_pick("近 7 天", "7 days"), D_7),
+        (tr_pick("近 30 天", "30 days"), D_30),
     ];
     {
-        let grupos: [(&str, &[(String, u8)], u8, u8); 4] = [
+        let grupos: [(&str, &[(String, u8)], u8, u8); 3] = [
             (&tr_pick("调用者", "Caller"), &itens_quem, st.quem, H_QUEM),
             (&tr_pick("模式", "Mode"), &itens_modo, st.modo, H_MODO),
-            (&tr_pick("状态", "Status"), &itens_status, st.status, H_STATUS),
             (&tr_pick("时间", "Time"), &itens_dias, st.dias, H_DIAS),
         ];
         for (titulo, itens, atual, tipo) in grupos {
-            text(titulo, &f_grp, rf(PAD, y, SB - PAD, y + 15.0), tinta(escuro, 0.40));
-            y += 18.0;
+            text(titulo, &f_grp, rf(PAD, y, l.sb - PAD, y + 14.0), tinta(escuro, 0.40));
+            y += 17.0;
             for (rot, val) in itens {
-                let r = rf(10.0, y, SB - 10.0, y + 26.0);
-                pill(r, rot, atual == *val, escuro, eh_hot(st, tipo, *val as u32), &f);
+                let r = rf(10.0, y, l.sb - 10.0, y + l.item);
+                pill(r, rot, atual == *val, escuro, eh_hot(st, tipo, *val as u32), l.item, &f_chip);
                 st.hits.push(Hit { k: tipo, a: *val as u32, b: 0, r });
-                y += 28.0;
+                y += l.item_gap;
             }
-            y += 10.0;
+            y += 6.0;
+        }
+        // 状态放最后：窗口够高才显示（小屏时用工具条里的“失败/取消”按钮）
+        if !l.sem_status {
+            text(&tr_pick("状态", "Status"), &f_grp, rf(PAD, y, l.sb - PAD, y + 14.0), tinta(escuro, 0.40));
+            y += 17.0;
+            for (rot, val) in itens_status {
+                let r = rf(10.0, y, l.sb - 10.0, y + l.item);
+                pill(r, &rot, st.status == val, escuro, eh_hot(st, H_STATUS, val as u32), l.item, &f_chip);
+                st.hits.push(Hit { k: H_STATUS, a: val as u32, b: 0, r });
+                y += l.item_gap;
+            }
         }
     }
-    let total = st.todos.len();
-    let mostrando = st.vis.len();
-    text(
-        &tr_pick(&format!("共 {total} 条 · 显示 {mostrando} 条"), &format!("{total} total · {mostrando} shown")),
-        &f_mini,
-        rf(PAD, st.h - 30.0, SB - PAD, st.h - 10.0),
-        tinta(escuro, 0.45),
-    );
+    if y < st_h - 26.0 {
+        text(
+            &tr_pick(&format!("共 {} 条 · 显示 {} 条", st.todos.len(), st.vis.len()), &format!("{} total · {} shown", st.todos.len(), st.vis.len())),
+            &f_mini,
+            rf(PAD, st_h - 26.0, l.sb - PAD, st_h - 8.0),
+            tinta(escuro, 0.45),
+        );
+    }
 
     // ---------- 顶部工具条
-    fill(rf(SB, 0.0, st.w, TOOL), if escuro { rgb(255, 255, 255, 0.03) } else { rgb(255, 255, 255, 0.62) }, 0.0);
-    let br_rect = rf(SB + 14.0, 12.0, SB + LIST - 12.0, 44.0);
+    fill(rf(l.sb, 0.0, st_w, TOOL), if escuro { rgb(255, 255, 255, 0.03) } else { rgb(255, 255, 255, 0.62) }, 0.0);
+    let br_rect = rf(l.sb + 12.0, 12.0, l.sb + l.list - 10.0, 44.0);
     if escuro {
         fill(br_rect, rgb(255, 255, 255, 0.07), 9.0);
     } else {
         fill(br_rect, rgb(255, 255, 255, 0.92), 9.0);
     }
     stroke_rect(br_rect, tinta(escuro, 0.10), 9.0, 1.0);
-    icon_search(pt(br_rect.left + 16.0, (br_rect.top + br_rect.bottom) / 2.0), tinta(escuro, 0.45), 12.0);
+    icon_search(pt(br_rect.left + 15.0, (br_rect.top + br_rect.bottom) / 2.0), tinta(escuro, 0.45), 1.1);
     let vazio = st.busca.is_empty();
     let busca_txt = if vazio {
-        tr_pick("搜索问句、回答、工具或命令", "Search requests, answers, tools, commands")
+        tr_pick("搜索…", "Search…")
     } else {
         st.busca.clone()
     };
-    text(&busca_txt, &f, rf(br_rect.left + 32.0, br_rect.top + 7.0, br_rect.right - 10.0, br_rect.bottom - 4.0), if vazio { tinta(escuro, 0.36) } else { tinta(escuro, 0.88) });
+    text(&busca_txt, &f, rf(br_rect.left + 30.0, br_rect.top + 7.0, br_rect.right - 8.0, br_rect.bottom - 4.0), if vazio { tinta(escuro, 0.36) } else { tinta(escuro, 0.88) });
     st.hits.push(Hit { k: H_BUSCAR, a: 0, b: 0, r: br_rect });
 
-    let mut bx = st.w - 10.0;
-    let larguras = [
-        (tr_pick("清空", "Clear"), 3u8),
-        (tr_pick("删除", "Delete"), 2),
-        (tr_pick("导出", "Export"), 1),
-        (tr_pick("刷新", "Refresh"), 0),
-    ];
-    for (rot, id) in larguras {
-        let wdt = text_w(&f_b, &rot) + 22.0;
+    let mut bx = st_w - 10.0;
+    let botoes = [(tr_pick("清空", "Clear"), 3u8), (tr_pick("删除", "Delete"), 2), (tr_pick("导出", "Export"), 1), (tr_pick("刷新", "Refresh"), 0)];
+    for (rot, id) in botoes {
+        let wdt = text_w(&f_b, &rot) + 20.0;
         let r = rf(bx - wdt, 12.0, bx, 44.0);
+        if r.left < l.sb + l.list + 4.0 {
+            break; // 窗口太窄：先保留左侧的搜索
+        }
         botao(st, r, &rot, id, escuro, &f_b);
         bx = r.left - 8.0;
     }
 
     // ---------- 列表
-    let lr = rf(SB, TOOL, SB + LIST, st.h);
-    fill(lr, if escuro { rgb(0, 0, 0, 0.10) } else { rgb(255, 255, 255, 0.45) }, 0.0);
-    let altura_lista = st.h - TOOL - 8.0;
+    fill(rf(l.sb, TOOL, l.sb + l.list, st_h), if escuro { rgb(0, 0, 0, 0.10) } else { rgb(255, 255, 255, 0.45) }, 0.0);
+    let area_lista = st_h - TOOL - 8.0;
     let total_h = st.vis.len() as f32 * ROW;
-    let max_l = (total_h - altura_lista).max(0.0);
-    st.scroll_l = st.scroll_l.clamp(0.0, max_l);
-    push_clip(rf(SB, TOOL, SB + LIST, st.h));
+    st.scroll_l = st.scroll_l.clamp(0.0, (total_h - area_lista).max(0.0));
+    push_clip(rf(l.sb, TOOL, l.sb + l.list, st_h));
     let mut yy = TOOL + 6.0 - st.scroll_l;
     for idx in st.vis.clone() {
-        let r = rf(SB + 6.0, yy, SB + LIST - 6.0, yy + ROW - 6.0);
-        if r.bottom >= TOOL && r.top <= st.h {
+        let r = rf(l.sb + 6.0, yy, l.sb + l.list - 6.0, yy + ROW - 6.0);
+        if r.bottom >= TOOL && r.top <= st_h {
             let c = &st.todos[idx];
             let atual = st.sel == Some(idx);
             let marcado = st.multi.contains(&c.id);
@@ -486,34 +546,39 @@ fn paint() {
             let wq = text_w(&f_bg, nome_quem) + 13.0;
             badge(rf(bx2, r.top + 6.0, bx2 + wq, r.top + 22.0), cor, nome_quem, &f_bg);
             bx2 += wq + 5.0;
-            let (rotulo_estado, cor_estado) = if c.erro() {
-                (tr_pick("失败", "Failed"), cor_erro())
-            } else if c.cancelada() {
-                (tr_pick("取消", "Cancelled"), cor_cancel())
-            } else {
-                (String::new(), cor_ok())
-            };
-            if !rotulo_estado.is_empty() {
-                let wr = text_w(&f_bg, &rotulo_estado) + 13.0;
-                badge(rf(bx2, r.top + 6.0, bx2 + wr, r.top + 22.0), cor_estado, &rotulo_estado, &f_bg);
-                bx2 += wr + 5.0;
+            if c.erro() || c.cancelada() {
+                let (rot, cc) = if c.erro() { (tr_pick("失败", "Failed"), cor_erro()) } else { (tr_pick("取消", "Cancelled"), cor_cancel()) };
+                let wr = text_w(&f_bg, &rot) + 13.0;
+                if bx2 + wr < r.right - 8.0 {
+                    badge(rf(bx2, r.top + 6.0, bx2 + wr, r.top + 22.0), cc, &rot, &f_bg);
+                    bx2 += wr + 5.0;
+                }
             }
             if c.eh_tarefa() {
                 let rot = tr_pick("任务", "Task");
                 let wr = text_w(&f_bg, &rot) + 13.0;
-                badge(rf(bx2, r.top + 6.0, bx2 + wr, r.top + 22.0), cor_ok(), &rot, &f_bg);
+                if bx2 + wr < r.right - 8.0 {
+                    badge(rf(bx2, r.top + 6.0, bx2 + wr, r.top + 22.0), cor_ok(), &rot, &f_bg);
+                }
             }
             if c.voz() {
                 text(tr_pick("语音", "voice").as_str(), &f_bg, rf(r.right - 34.0, r.top + 7.0, r.right - 8.0, r.top + 21.0), tinta(escuro, 0.42));
             }
             let f_res = fmt_wa(12.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
             text(&c.resumo(46), &f_res, rf(r.left + 18.0, r.top + 26.0, r.right - 10.0, r.top + 44.0), tinta(escuro, 0.86));
-            let stp = if c.passos.is_empty() { String::new() } else { tr_pick(&format!(" · {} 步", c.passos.len()), &format!(" · {} steps", c.passos.len())) };
             let meta = format!(
                 "{} · {}{} · {:.1}s",
                 if c.modo.is_empty() { "-" } else { c.modo.as_str() },
-                if c.modelo.is_empty() { if c.provedor.is_empty() { "-" } else { c.provedor.as_str() } } else { c.modelo.as_str() },
-                stp,
+                if c.modelo.is_empty() {
+                    if c.provedor.is_empty() {
+                        "-"
+                    } else {
+                        c.provedor.as_str()
+                    }
+                } else {
+                    c.modelo.as_str()
+                },
+                passos_txt(c.passos.len()),
                 c.dur_ms as f32 / 1000.0
             );
             text(&meta, &fmt_wa(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING), rf(r.left + 18.0, r.top + 45.0, r.right - 10.0, r.top + 61.0), tinta(escuro, 0.42));
@@ -526,21 +591,21 @@ fn paint() {
         text(
             &tr_pick("还没有记录（和 Jarvis / Siri 说句话就会出现在这里）", "No records yet — talk to Jarvis or Siri"),
             &fmt_wa(12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
-            rf(SB + 24.0, TOOL + 40.0, SB + LIST - 24.0, TOOL + 90.0),
+            rf(l.sb + 16.0, TOOL + 40.0, l.sb + l.list - 16.0, TOOL + 96.0),
             tinta(escuro, 0.4),
         );
     }
-    fill(rf(SB + LIST, TOOL, SB + LIST + 1.0, st.h), tinta(escuro, 0.08), 0.0);
+    fill(rf(l.sb + l.list, TOOL, l.sb + l.list + 1.0, st_h), tinta(escuro, 0.08), 0.0);
 
     // ---------- 详情
-    let dr = rf(SB + LIST + 1.0, TOOL, st.w, st.h);
+    let dr = rf(l.sb + l.list + 1.0, TOOL, st_w, st_h);
     if let Some(idx) = st.sel {
         paint_detalhe(dr, idx, escuro, st, &f_b);
     } else {
         text(
             &tr_pick("选择左边的一条记录查看详情", "Select a record to see the details"),
             &fmt_wa(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
-            rf(dr.left + 40.0, dr.top + 120.0, dr.right - 40.0, dr.top + 170.0),
+            rf(dr.left + 30.0, dr.top + 110.0, dr.right - 30.0, dr.top + 160.0),
             tinta(escuro, 0.4),
         );
     }
@@ -549,7 +614,7 @@ fn paint() {
     if let (msg, Some(t0)) = st.aviso.clone() {
         if t0.elapsed().as_secs_f32() < 2.6 {
             let wdt = text_w(&f_b, &msg) + 30.0;
-            let r = rf((st.w - wdt) / 2.0, st.h - 54.0, (st.w + wdt) / 2.0, st.h - 22.0);
+            let r = rf((st_w - wdt) / 2.0, st_h - 52.0, (st_w + wdt) / 2.0, st_h - 20.0);
             fill(r, if escuro { rgb(58, 58, 62, 0.97) } else { rgb(28, 28, 30, 0.94) }, 10.0);
             text(&msg, &f_b, rf(r.left + 15.0, r.top + 7.0, r.right - 12.0, r.bottom - 3.0), rgb(255, 255, 255, 0.95));
             invalidate();
@@ -561,20 +626,20 @@ fn paint() {
 
 fn paint_detalhe(dr: RectF, idx: usize, escuro: bool, st: &mut St, f_b: &IDWriteTextFormat) {
     let c = st.todos[idx].clone();
-    let largura = dr.right - dr.left - 56.0;
-    let x0 = dr.left + 26.0;
+    let largura = (dr.right - dr.left - 52.0).max(120.0);
+    let x0 = dr.left + 24.0;
 
-    // 右上角“复制全文”，一直固定
     let rot = tr_pick("复制全文", "Copy all");
     let wdt = text_w(f_b, &rot) + 22.0;
-    let rb = rf(dr.right - wdt - 18.0, dr.top + 10.0, dr.right - 18.0, dr.top + 34.0);
+    let rb = rf(dr.right - wdt - 16.0, dr.top + 10.0, dr.right - 16.0, dr.top + 34.0);
     let hb = eh_hot(st, H_BOTAO, 9);
     fill(rb, if hb { rgb(255, 255, 255, 0.17) } else if escuro { rgb(255, 255, 255, 0.08) } else { rgb(0, 0, 0, 0.05) }, 8.0);
     text(&rot, f_b, rf(rb.left + 11.0, rb.top + 5.5, rb.right - 8.0, rb.bottom - 3.0), tinta(escuro, 0.75));
     st.hits.push(Hit { k: H_BOTAO, a: 9, b: 0, r: rb });
 
-    push_clip(rf(dr.left, dr.top + 40.0, dr.right, dr.bottom));
-    let mut y = dr.top + 18.0 - st.scroll_d;
+    // 头部（复制按钮）固定，正文从它下面开始滚动——问句必须落在裁剪区内，否则会被裁掉
+    push_clip(rf(dr.left, dr.top + 42.0, dr.right, dr.bottom));
+    let mut y = dr.top + 46.0 - st.scroll_d;
 
     let f_q = fmt_full(16.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true, None);
     let h_q = medir(&c.pedido, &f_q, largura);
@@ -587,14 +652,13 @@ fn paint_detalhe(dr: RectF, idx: usize, escuro: bool, st: &mut St, f_b: &IDWrite
     let nome_quem = if c.quem == "jarvis" { "Jarvis" } else { "Siri" };
     let wq = text_w(&f_bg, nome_quem) + 14.0;
     badge(rf(x0, y, x0 + wq, y + 18.0), cor, nome_quem, &f_bg);
-    let stp = if c.passos.is_empty() { String::new() } else { tr_pick(&format!(" · {} 步工具调用", c.passos.len()), &format!(" · {} tool calls", c.passos.len())) };
     let meta = format!(
         "{} · {}{} · {:.1}s{}{}",
         if c.modo.is_empty() { "-" } else { c.modo.as_str() },
         if c.provedor.is_empty() { "-" } else { c.provedor.as_str() },
         if c.modelo.is_empty() { String::new() } else { format!(" / {}", c.modelo) },
         c.dur_ms as f32 / 1000.0,
-        stp,
+        passos_txt(c.passos.len()),
         if c.voz() { tr_pick(" · 语音", " · voice") } else { String::new() }
     );
     text(&meta, &f_meta, rf(x0 + wq + 8.0, y + 1.0, dr.right - 20.0, y + 17.0), tinta(escuro, 0.5));
@@ -620,7 +684,7 @@ fn paint_detalhe(dr: RectF, idx: usize, escuro: bool, st: &mut St, f_b: &IDWrite
 
     if !c.passos.is_empty() {
         let f_sec = fmt_wa(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
-        text(&tr_pick("调用链", "Tool calls"), &f_sec, rf(x0, y, x0 + largura, y + 18.0), tinta(escuro, 0.55));
+        text(&tr_pick("调用链（点一步看参数与返回）", "Tool calls (click a step)"), &f_sec, rf(x0, y, x0 + largura, y + 18.0), tinta(escuro, 0.55));
         y += 22.0;
         for (i, p) in c.passos.iter().enumerate() {
             let chave = (c.id << 8) | (i as u64 & 0xff);
@@ -647,12 +711,12 @@ fn paint_detalhe(dr: RectF, idx: usize, escuro: bool, st: &mut St, f_b: &IDWrite
     }
 
     let total = (y + st.scroll_d) - dr.top + 40.0;
-    let visivel = dr.bottom - dr.top - 44.0;
+    let visivel = dr.bottom - dr.top - 46.0;
     let max_s = (total - visivel).max(0.0);
     st.scroll_d = st.scroll_d.clamp(0.0, max_s);
     if max_s > 1.0 {
         let hgt = (visivel * visivel / total).max(30.0);
-        let pos = dr.top + 44.0 + (visivel - hgt) * (st.scroll_d / max_s);
+        let pos = dr.top + 46.0 + (visivel - hgt) * (st.scroll_d / max_s);
         fill(rf(dr.right - 7.0, pos, dr.right - 3.0, pos + hgt), tinta(escuro, 0.18), 2.0);
     }
     pop_clip();
@@ -669,8 +733,10 @@ fn paint_passo(x0: f32, y: f32, largura: f32, p: &Passo, i: usize, aberto: bool,
         fill(cab, if hot { cartao(escuro) } else { rgb(0, 0, 0, 0.028) }, 7.0);
     }
     let linha = format!("{} {} · {} ms", if p.ok { "●" } else { "✕" }, p.nome, p.dur_ms);
-    text(&linha, &f_nome, rf(x0 + 4.0, y + 5.0, x0 + 250.0, y + 21.0), if p.ok { tinta(escuro, 0.82) } else { cor_erro() });
-    text(&format!("+{} ms", p.t_ms), &f_meta, rf(x0 + 250.0, y + 6.0, x0 + 330.0, y + 20.0), tinta(escuro, 0.38));
+    text(&linha, &f_nome, rf(x0 + 4.0, y + 5.0, x0 + largura - 110.0, y + 21.0), if p.ok { tinta(escuro, 0.82) } else { cor_erro() });
+    // 相对时间靠右，窄窗口也不会被裁掉
+    let f_dir = fmt_wa(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    text(&format!("+{} ms", p.t_ms), &f_dir, rf(x0 + largura - 108.0, y + 6.0, x0 + largura - 20.0, y + 20.0), tinta(escuro, 0.38));
     text(if aberto { "▾" } else { "▸" }, &f_meta, rf(x0 + largura - 14.0, y + 5.0, x0 + largura + 4.0, y + 21.0), tinta(escuro, 0.4));
     st.hits.push(Hit { k: H_PASSO, a: i as u32, b: chave, r: cab });
     let mut yy = y + 28.0;
@@ -749,8 +815,9 @@ fn ao_clicar(x: f32, y: f32) {
         }
         H_BUSCAR => {
             let atual = a().busca.clone();
-            field_open(h.r, &atual, 12.5, false, |t: String, _k: i32| {
-                a().busca = t;
+            field_open(h.r, &atual, 12.5, false, |t: String, k: i32| {
+                let st = a();
+                st.busca = if k == VK_ESCAPE.0 as i32 { String::new() } else { t };
                 refaz();
                 invalidate();
             });
@@ -764,12 +831,14 @@ fn ao_clicar(x: f32, y: f32) {
                 if let Some(idx) = a().sel {
                     let c = a().todos[idx].clone();
                     let txt = format!(
-                        "{} · {} · {} / {}\n\n你：{}\n\n回复：{}\n",
+                        "{} · {} · {} / {}\n\n{}：{}\n\n{}：{}\n",
                         comum::registro::data_hora(c.ts_ms),
                         if c.quem == "jarvis" { "Jarvis" } else { "Siri" },
                         c.provedor,
                         c.modelo,
+                        tr_pick("你", "You"),
                         c.pedido,
+                        tr_pick("回复", "Reply"),
                         c.resposta
                     );
                     let _ = clipboard_set_text(app2d::wnd(), &txt);
@@ -800,17 +869,50 @@ fn ao_clicar(x: f32, y: f32) {
     }
 }
 
+fn tamanho_inicial() -> (i32, i32) {
+    // 只是“想要的逻辑尺寸”；每帧布局按客户区/当前 DPI 重新计算（见 paint），
+    // 所以在 150% / 200% 的屏幕上比例也是对的。
+    (1160, 740)
+}
+
 extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let k = sc();
         match m {
             WM_PAINT => return wm_paint(h, paint),
             WM_ERASEBKGND => return LRESULT(1),
-            WM_SIZE => on_size(l),
+            WM_SIZE => {
+                on_size(l);
+            }
             WM_DPICHANGED => on_dpi(w_, l),
             WM_SETTINGCHANGE => {
                 update_family();
                 invalidate();
+            }
+            WM_CTLCOLOREDIT => return field_colors(HDC(w_.0 as *mut _), if dark() { colorref(30, 30, 30) } else { colorref(255, 255, 255) }),
+            // WM_APP + 77: o campo de busca perdeu o foco (commit + fecha)
+            32_845 => {
+                let fh = app2d::s().field.h;
+                if !fh.0.is_null() && GetFocus() != fh {
+                    field_close();
+                }
+                return LRESULT(0);
+            }
+            // 搜索框边打边筛（EN_CHANGE 从子 EDIT 冒上来）
+            WM_COMMAND => {
+                let fh = app2d::s().field.h;
+                if !fh.0.is_null() && l.0 == fh.0 as isize && hiword(w_.0 as usize) == 0x0300 {
+                    let mut buf = [0u16; 512];
+                    let n = GetWindowTextW(fh, &mut buf).max(0) as usize;
+                    let t = String::from_utf16_lossy(&buf[..n]);
+                    let st = a();
+                    if st.busca != t {
+                        st.busca = t;
+                        refaz();
+                        invalidate();
+                    }
+                }
+                return LRESULT(0);
             }
             WM_MOUSEMOVE => {
                 let (x, y) = (get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k);
@@ -831,15 +933,15 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let mut p = POINT::default();
                 let _ = GetCursorPos(&mut p);
                 let _ = ScreenToClient(h, &mut p);
-                let (mx, my) = (p.x as f32 / k, p.y as f32 / k);
+                let mx = p.x as f32 / k;
                 let d = wheel_delta(w_);
                 let st = a();
-                if mx >= SB && mx <= SB + LIST {
+                let l2 = lay(st.w, st.h);
+                if mx >= l2.sb && mx <= l2.sb + l2.list {
                     st.scroll_l -= d * 0.9;
                     let total = st.vis.len() as f32 * ROW;
                     st.scroll_l = st.scroll_l.clamp(0.0, (total - (st.h - TOOL - 8.0)).max(0.0));
-                } else if mx > SB + LIST {
-                    let _ = my;
+                } else if mx > l2.sb + l2.list {
                     st.scroll_d = (st.scroll_d - d * 0.9).max(0.0);
                 }
                 invalidate();
@@ -875,7 +977,13 @@ fn main() {
     }
     *A.get() = Some(St::default());
     recarrega();
-    let Some(h) = create_main("NovaRegistroJanela", &tr_pick("记录", "Records"), proc_, 1180, 760) else { std::process::exit(1) };
+    let (w0, h0) = tamanho_inicial();
+    {
+        let st = a();
+        st.w = w0 as f32;
+        st.h = h0 as f32;
+    }
+    let Some(h) = create_main("NovaRegistroJanela", &tr_pick("记录", "Records"), proc_, w0, h0) else { std::process::exit(1) };
     show(h, SW_SHOWNORMAL);
     std::process::exit(app2d::run());
 }

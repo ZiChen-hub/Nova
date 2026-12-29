@@ -103,7 +103,12 @@ fn unesc(s: &str) -> String {
             Some('n') => o.push('\n'),
             Some('e') => o.push(SEP_LISTA),
             Some('f') => o.push(SEP_PASSO),
-            Some(x) => o.push(x),
+            Some('\\') => o.push('\\'),
+            // 不认识的转义原样保留（手写或旧文件里的单个反斜杠路径不该被吃掉）
+            Some(x) => {
+                o.push('\\');
+                o.push(x);
+            }
             None => o.push('\\'),
         }
     }

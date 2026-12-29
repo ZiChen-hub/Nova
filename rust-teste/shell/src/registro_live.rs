@@ -207,6 +207,15 @@ pub fn tarefa(nome: &str) {
     }
 }
 
+/// 记录 id：用开始时间，但保证进程内严格递增（同一毫秒里的两轮不会撞 id，删一条不会带走另一条）
+static ULTIMO_ID: Mutex<u64> = Mutex::new(0);
+fn proximo_id(ts: u64) -> u64 {
+    let mut g = ULTIMO_ID.lock().unwrap_or_else(|e| e.into_inner());
+    let v = if ts > *g { ts } else { *g + 1 };
+    *g = v;
+    v
+}
+
 /// 结束并写入；`resposta_final` 给定时用它，否则用攒下来的文本
 pub fn termina(resposta_final: Option<&str>, erro: bool, cancelado: bool) {
     let t = trava().take();
@@ -226,7 +235,7 @@ pub fn termina(resposta_final: Option<&str>, erro: bool, cancelado: bool) {
         flags |= FLAG_TAREFA;
     }
     let c = Chamada {
-        id: t.ts_ms,
+        id: proximo_id(t.ts_ms),
         ts_ms: t.ts_ms,
         quem: t.quem,
         modo: t.modo,
