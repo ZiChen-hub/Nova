@@ -42,6 +42,70 @@ pub(crate) struct Ver {
     pub texto: String,
     /// JPEG em base64, largura e altura (para modelos com visão)
     pub imagem: Option<(String, u32, u32)>,
+    /// JPEG cru (para mandar de volta numa sessão ao vivo)
+    pub jpeg: Vec<u8>,
+    /// 给视觉模型的图片说明（含整屏坐标映射：图上的点 (u,v) 在整屏的哪里）
+    pub legenda: String,
+}
+
+impl Ver {
+    fn erro(texto: String) -> Ver {
+        Ver { texto, imagem: None, jpeg: Vec::new(), legenda: String::new() }
+    }
+}
+
+/// 区域视觉输入（SayHand crops 思路）：把屏幕上一块区域单独截成一张（按需放大的）图，连同“图上像素 ↔ 整屏像素”
+/// 的换算说明一起交给视觉模型。整屏截图会被模型服务压小，小字/图标看不清；区域单独发一张就看得清。
+pub(crate) struct VistaRegiao {
+    /// 屏幕像素矩形（实际截到的区域，已裁到虚拟桌面内）
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// 发出去的图片像素尺寸（放大后或缩到 1280 宽以内）
+    pub lw: u32,
+    pub lh: u32,
+    /// 放大倍数（整数，1 = 原样）
+    pub k: u32,
+    pub jpeg: Vec<u8>,
+    /// OCR 行（边框已经换算回整屏像素）
+    pub linhas: Vec<OcrLinha>,
+    /// 点击没效果时的按下点：提醒模型图中心就是刚才按的位置
+    pub foco: Option<(i32, i32)>,
+}
+
+impl VistaRegiao {
+    /// 图上 (u, v) → 整屏像素。不管放大/缩小了多少，这个公式都把图上的位置换回整屏坐标。
+    pub fn para_tela(&self, u: f32, v: f32) -> (f32, f32) {
+        let a = self.w as f32 / self.lw.max(1) as f32;
+        let b = self.h as f32 / self.lh.max(1) as f32;
+        (self.x as f32 + u * a, self.y as f32 + v * b)
+    }
+
+    /// 给模型的换算说明：图上是哪块屏幕区域、图上的点对应整屏哪里、答案永远按整屏坐标算
+    pub fn mapeamento(&self) -> String {
+        let a = self.w as f32 / self.lw.max(1) as f32;
+        let b = self.h as f32 / self.lh.max(1) as f32;
+        format!(
+            "it shows the screen area x={}, y={}, w={}, h={} (whole-screen pixels); the point (u, v) on this picture is screen ({:.1} + {:.3} * u, {:.1} + {:.3} * v). x and y in your answers always count on the WHOLE screen.",
+            self.x, self.y, self.w, self.h, self.x as f32, a, self.y as f32, b
+        )
+    }
+
+    /// 随图片一起发给视觉模型的说明文字
+    pub fn legenda(&self, origem: &str) -> String {
+        let foco = match self.foco {
+            Some((fx, fy)) => format!(" The center of this picture is the point you pressed, screen ({fx}, {fy}); check whether it did what you wanted."),
+            None => String::new(),
+        };
+        format!(
+            "Enlarged picture from {origem} ({}x{} pixels, zoom {}x): {}{foco} OCR boxes in the tool result are already in whole-screen pixels.",
+            self.lw,
+            self.lh,
+            self.k,
+            self.mapeamento()
+        )
+    }
 }
 
 struct Bruta {
@@ -443,6 +507,81 @@ fn olhar(regiao: Option<(i32, i32, i32, i32)>, max_w: u32, com_ocr: bool) -> Res
     let bgr = para_bgr24(&red, lw, lh);
     let jpeg = jpeg_wic(&bgr, lw, lh)?;
     Ok(Olhada { bruta, linhas, jpeg, lw, lh })
+}
+
+/// 区域视觉输入：截一块屏幕区域，按需放大（最多 3 倍，SayHand crops 的 ZOOM = 3），在放大的图上做 OCR 再把框换算回
+/// 整屏像素；图片缩到 1280 宽以内再编码成 JPEG。放大后小字/图标看得清，坐标仍然按整屏算。
+pub(crate) fn vista_da_regiao(regiao: (i32, i32, i32, i32)) -> Result<VistaRegiao, String> {
+    garante_com();
+    let bruta = captura_bruta(Some(regiao))?;
+    let (bw, bh) = (bruta.w, bruta.h);
+    if bw == 0 || bh == 0 {
+        return Err("empty region".into());
+    }
+    // 尽量放大到看得清，但不让图超过 1600x1200（再大只是多花 token），最多 3 倍
+    let mut k = 1u32;
+    while k < 3 && bw * (k + 1) <= 1600 && bh * (k + 1) <= 1200 {
+        k += 1;
+    }
+    let up = if k > 1 { ampliar(&bruta.px, bw, bh, k) } else { bruta.px.clone() };
+    let (uw, uh) = (bw * k, bh * k);
+    let mut linhas = ocr_bgra(&up, uw, uh, 0, 0);
+    for l in linhas.iter_mut() {
+        l.x = bruta.x + l.x / k as i32;
+        l.y = bruta.y + l.y / k as i32;
+        l.w = (l.w / k as i32).max(1);
+        l.h = (l.h / k as i32).max(1);
+        for p in l.palavras.iter_mut() {
+            p.x = bruta.x + p.x / k as i32;
+            p.y = bruta.y + p.y / k as i32;
+            p.w = (p.w / k as i32).max(1);
+            p.h = (p.h / k as i32).max(1);
+        }
+    }
+    let (red, lw, lh) = reduzir(&up, uw, uh, 1280);
+    let bgr = para_bgr24(&red, lw, lh);
+    let jpeg = jpeg_wic(&bgr, lw, lh)?;
+    Ok(VistaRegiao { x: bruta.x, y: bruta.y, w: bw as i32, h: bh as i32, lw, lh, k, jpeg, linhas, foco: None })
+}
+
+/// 点击没有效果时再看一眼按下的位置（SayHand show_press）：以 (x, y) 为中心截一块约 480x270（按系统缩放）的图并放大
+pub(crate) fn vista_imprensa(x: i32, y: i32) -> Option<VistaRegiao> {
+    let esc = unsafe { comum::windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
+    let esc = esc.clamp(1.0, 3.0);
+    let (rw, rh) = ((480.0 * esc).round() as i32, (270.0 * esc).round() as i32);
+    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let x0 = (x - rw / 2).clamp(0, (sw - rw).max(0));
+    let y0 = (y - rh / 2).clamp(0, (sh - rh).max(0));
+    let mut v = vista_da_regiao((x0, y0, rw, rh)).ok()?;
+    v.foco = Some((x, y));
+    Some(v)
+}
+
+/// 从工具参数（drive_act / act）里取出这次点击的屏幕坐标：x,y 或 target/text（用屏幕上的文字框中心）
+pub(crate) fn ponto_do_clique(args: &str) -> Option<(i32, i32)> {
+    let v: serde_json::Value = serde_json::from_str(args).ok()?;
+    fn de_um(v: &serde_json::Value) -> Option<(i32, i32)> {
+        if let (Some(x), Some(y)) = (v.get("x").and_then(|x| x.as_i64()), v.get("y").and_then(|x| x.as_i64())) {
+            return Some((x as i32, y as i32));
+        }
+        let alvo = v.get("target").or_else(|| v.get("text")).and_then(|x| x.as_str())?.trim();
+        if alvo.is_empty() {
+            return None;
+        }
+        let (x, y, w, h, _) = crate::drive::caixa_por_texto(alvo)?;
+        Some((x + w / 2, y + h / 2))
+    }
+    if let Some(p) = de_um(&v) {
+        return Some(p);
+    }
+    if let Some(steps) = v.get("steps").and_then(|s| s.as_array()) {
+        for s in steps.iter().rev() {
+            if let Some(p) = de_um(s) {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 // ---- System 1: o mapa de texto da tela (OCR) para achar/clicar por texto e ver o resultado de uma ação
@@ -1264,7 +1403,7 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
     let com_ocr = v.get("ocr").and_then(|x| x.as_bool()).unwrap_or(true);
     let o = match olhar(regiao, max_w, com_ocr) {
         Ok(o) => o,
-        Err(e) => return Ver { texto: format!("ERROR: could not capture the screen: {e}"), imagem: None },
+        Err(e) => return Ver::erro(format!("ERROR: could not capture the screen: {e}")),
     };
     let (fg, proc_, mx, my) = frente();
     let caminho = pasta_visao().join("ultima.jpg");
@@ -1345,7 +1484,20 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
             }
         }
     }
-    Ver { texto: t, imagem }
+    let legenda = format!(
+        "Picture from drive_see ({}x{} pixels) showing the screen area x={}, y={}, w={}, h={}. The point (u, v) on this picture is screen ({:.1} + {:.3} * u, {:.1} + {:.3} * v). x and y in your answers always count on the WHOLE screen. OCR boxes in the tool result are already in whole-screen pixels.",
+        o.lw,
+        o.lh,
+        o.bruta.x,
+        o.bruta.y,
+        o.bruta.w,
+        o.bruta.h,
+        o.bruta.x as f32,
+        o.bruta.w as f32 / o.lw.max(1) as f32,
+        o.bruta.y as f32,
+        o.bruta.h as f32 / o.lh.max(1) as f32
+    );
+    Ver { texto: t, imagem, jpeg: o.jpeg, legenda }
 }
 
 fn png_wic(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
@@ -2147,7 +2299,8 @@ pub(crate) fn ferramenta_watch(args: &str) -> String {
     s
 }
 
-/// 放大查看某个区域（小按钮/小字）：裁剪 → 2–4 倍放大 → OCR（框换算回屏幕坐标）+ JPEG 图像
+/// 区域视觉输入：放大查看某个区域（小按钮/小字）。把这块区域单独截成放大图（3 倍以内）连同换算说明交给视觉模型，
+/// OCR 框已经换算回整屏像素；坐标永远按整屏算（SayHand look_closer / crops 思路）。
 pub(crate) fn ferramenta_zoom(args: &str) -> Ver {
     tocar_atividade();
     marca_olhar();
@@ -2162,73 +2315,47 @@ pub(crate) fn ferramenta_zoom(args: &str) -> Ver {
             .or_else(|| v.get("window").and_then(|x| x.as_str()).filter(|t| t.eq_ignore_ascii_case("foreground")).and_then(|_| rect_da_janela(None))),
     };
     let Some(regiao) = regiao else {
-        return Ver { texto: "ERROR: zoom needs region=[x,y,w,h] or window=<title>".into(), imagem: None };
+        return Ver::erro("ERROR: zoom needs region=[x,y,w,h] or window=<title>".into());
     };
-    let bruta = match captura_bruta(Some(regiao)) {
-        Ok(b) => b,
-        Err(e) => return Ver { texto: format!("ERROR: could not capture the region: {e}"), imagem: None },
-    };
-    let (bw, bh) = (bruta.w, bruta.h);
-    let mut k = 2u32;
-    while bw * k < 1200 && k < 4 {
-        k += 1;
-    }
-    while (bw * k > 2400 || bh * k > 2400) && k > 1 {
-        k -= 1;
-    }
-    let up = if k > 1 { ampliar(&bruta.px, bw, bh, k) } else { bruta.px.clone() };
-    let (uw, uh) = (bw * k, bh * k);
-    let mut linhas = ocr_bgra(&up, uw, uh, 0, 0);
-    for l in linhas.iter_mut() {
-        l.x = bruta.x + l.x / k as i32;
-        l.y = bruta.y + l.y / k as i32;
-        l.w = (l.w / k as i32).max(1);
-        l.h = (l.h / k as i32).max(1);
-        for p in l.palavras.iter_mut() {
-            p.x = bruta.x + p.x / k as i32;
-            p.y = bruta.y + p.y / k as i32;
-            p.w = (p.w / k as i32).max(1);
-            p.h = (p.h / k as i32).max(1);
-        }
-    }
-    let (red, lw, lh) = reduzir(&up, uw, uh, 1280);
-    let bgr = para_bgr24(&red, lw, lh);
-    let jpeg = match jpeg_wic(&bgr, lw, lh) {
-        Ok(j) => j,
-        Err(e) => return Ver { texto: format!("ERROR: could not encode the zoomed screenshot: {e}"), imagem: None },
+    let vista = match vista_da_regiao(regiao) {
+        Ok(v) => v,
+        Err(e) => return Ver::erro(format!("ERROR: could not capture the region: {e}")),
     };
     let caminho = pasta_visao().join("zoom.jpg");
-    let _ = std::fs::write(&caminho, &jpeg);
+    let _ = std::fs::write(&caminho, &vista.jpeg);
     let (fg, proc_, mx, my) = frente();
     let mut t = format!(
         "zoom region={},{},{}x{} ({}x enlarged) screenshot={} image={}x{} foreground=\"{}\" ({}) cursor={},{}\n",
-        bruta.x,
-        bruta.y,
-        bw,
-        bh,
-        k,
+        vista.x,
+        vista.y,
+        vista.w,
+        vista.h,
+        vista.k,
         caminho.to_string_lossy(),
-        lw,
-        lh,
+        vista.lw,
+        vista.lh,
         fg,
         proc_,
         mx,
         my
     );
-    if linhas.is_empty() {
-        t.push_str("OCR: no text recognized in this region (use the zoomed image if you have vision, or see/read)\n");
+    t.push_str(&format!("Picture mapping: {}\n", vista.mapeamento()));
+    if vista.linhas.is_empty() {
+        t.push_str("OCR: no text recognized in this region (use the enlarged picture if you have vision, or see/read)\n");
     } else {
         t.push_str("OCR lines (screen pixels x,y,w,h; click center = x+w/2, y+h/2; word boxes are more precise for small buttons):\n");
-        for l in linhas.iter().take(120) {
+        for l in vista.linhas.iter().take(120) {
             t.push_str(&format!("[{},{}, {},{}] {}\n", l.x, l.y, l.w, l.h, espera(&l.texto)));
-            if linhas.len() <= 12 && l.palavras.len() > 1 {
+            if vista.linhas.len() <= 12 && l.palavras.len() > 1 {
                 let ws: Vec<String> = l.palavras.iter().map(|p| format!("\"{}\" {},{} {}x{}", p.texto, p.x, p.y, p.w, p.h)).collect();
                 t.push_str(&format!("  words: {}\n", ws.join(" | ")));
             }
         }
     }
-    registra_acao(&format!("drive_zoom {},{},{}x{} lines={}", bruta.x, bruta.y, bw, bh, linhas.len()));
-    Ver { texto: t, imagem: Some((base64(&jpeg), lw, lh)) }
+    registra_acao(&format!("drive_zoom {},{},{}x{} lines={}", vista.x, vista.y, vista.w, vista.h, vista.linhas.len()));
+    let legenda = vista.legenda("drive_zoom");
+    let imagem = Some((base64(&vista.jpeg), vista.lw, vista.lh));
+    Ver { texto: t, imagem, jpeg: vista.jpeg, legenda }
 }
 
 /// ferramenta drive_recall: o que passou na tela e o que o assistente fez (com index, devolve o OCR inteiro de uma
@@ -2374,6 +2501,39 @@ pub(crate) fn teste(saida: &str) -> i32 {
     if ok { 0 } else { 1 }
 }
 
+/// --teste-regiao=<arquivo>[|x,y,w,h]：自检「区域视觉输入」（SayHand crops 思路）——截一块屏幕区域、放大、OCR、
+/// 生成 JPEG 与坐标换算说明，并校验“图上的点 → 整屏像素”公式；图片另存为同名 .jpg
+pub(crate) fn teste_regiao(saida: &str) -> i32 {
+    let (arquivo, reg_txt) = saida.split_once('|').unwrap_or((saida, ""));
+    let reg: Vec<i32> = reg_txt.split(',').filter_map(|x| x.trim().parse::<i32>().ok()).collect();
+    let (rx, ry, rw, rh) = if reg.len() == 4 {
+        (reg[0], reg[1], reg[2], reg[3])
+    } else {
+        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        ((sw - 640) / 2, (sh - 360) / 2, 640, 360)
+    };
+    let v = ferramenta_zoom(&format!("{{\"region\":[{rx},{ry},{rw},{rh}]}}"));
+    let mut out = format!("zoom_text:\n{}\n---\nlegenda:\n{}\n---\n", v.texto, v.legenda);
+    let ok_img = v.imagem.is_some() && !v.jpeg.is_empty();
+    if let Some((_, lw, lh)) = &v.imagem {
+        let vista = VistaRegiao { x: rx, y: ry, w: rw, h: rh, lw: *lw, lh: *lh, k: 0, jpeg: Vec::new(), linhas: Vec::new(), foco: None };
+        let (x1, y1) = vista.para_tela(*lw as f32, *lh as f32);
+        let (ex, ey) = ((rx + rw) as f32, (ry + rh) as f32);
+        out.push_str(&format!(
+            "image={}x{} jpeg_bytes={} map_bottom_right=({x1:.1},{y1:.1}) expected=({ex:.1},{ey:.1}) ok={}\n",
+            lw,
+            lh,
+            v.jpeg.len(),
+            (x1 - ex).abs() < 1.5 && (y1 - ey).abs() < 1.5
+        ));
+    } else {
+        out.push_str("ERROR: no image produced\n");
+    }
+    let _ = std::fs::write(arquivo, &out);
+    let _ = std::fs::write(std::path::Path::new(arquivo).with_extension("jpg"), &v.jpeg);
+    if ok_img { 0 } else { 1 }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -2382,6 +2542,23 @@ mod testes {
         assert_eq!(base64(b"hello"), "aGVsbG8=");
         assert_eq!(base64(b""), "");
         assert_eq!(base64(b"abc"), "YWJj");
+    }
+    #[test]
+    fn vista_da_regiao_mapeia_imagem_para_a_tela_inteira() {
+        // 区域 (100,50) 800x400，放大 2 倍成 1600x800（没缩小）：图上 (200,100) 就是屏幕 (100 + 0.5*200, 50 + 0.5*100) = (200,100)
+        let v = VistaRegiao { x: 100, y: 50, w: 800, h: 400, lw: 1600, lh: 800, k: 2, jpeg: Vec::new(), linhas: Vec::new(), foco: None };
+        assert_eq!(v.para_tela(200.0, 100.0), (200.0, 100.0));
+        assert_eq!(v.para_tela(0.0, 0.0), (100.0, 50.0));
+        assert_eq!(v.para_tela(1600.0, 800.0), (900.0, 450.0));
+        let m = v.mapeamento();
+        assert!(m.contains("x=100") && m.contains("w=800"), "{m}");
+        assert!(m.contains("0.500") && m.contains("WHOLE screen"), "{m}");
+        // 缩小的情况（整屏 2560x1440 压到 1280x720）：图上 (640,360) 是屏幕中心 (1280,720)
+        let g = VistaRegiao { x: 0, y: 0, w: 2560, h: 1440, lw: 1280, lh: 720, k: 1, jpeg: Vec::new(), linhas: Vec::new(), foco: None };
+        assert_eq!(g.para_tela(640.0, 360.0), (1280.0, 720.0));
+        // 占位提示词：点击没效果时说明图中心就是按下的位置
+        let p = VistaRegiao { foco: Some((300, 200)), ..v };
+        assert!(p.legenda("drive_act").contains("(300, 200)"));
     }
     #[test]
     fn normal_casa_texto_chines_do_ocr() {

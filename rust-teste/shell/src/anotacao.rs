@@ -431,6 +431,12 @@ pub(crate) fn rolar_marcas(dx: f32, dy: f32) {
     }
 }
 
+/// 屏幕上现在有没有还没过期的标注（滚轮跟随的鼠标钩子只在有标注时开着，平时零开销）
+pub(crate) fn tem_marcas() -> bool {
+    let agora = agora_ms();
+    trava_marcas().iter().any(|m| m.expira_em == u64::MAX || m.expira_em > agora)
+}
+
 fn marcas() -> &'static Mutex<Vec<Marca>> {
     static M: OnceLock<Mutex<Vec<Marca>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(Vec::new()))
@@ -745,6 +751,7 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
         }
     }
     crate::shell::na_interface(Box::new(redesenha));
+    crate::mouse_atalhos::atualizar_gancho(); // 有标注了：打开滚轮跟随（用户自己滚轮时标注跟着内容走）
     crate::log!("live: 屏幕标注 {n} 项（Nova 风格）");
     if erros.is_empty() {
         format!("marked {n} item(s) on screen (style is customizable in Settings or per call); use clear_marks to remove")
@@ -757,6 +764,7 @@ pub(crate) fn ferramenta_clear_marks() -> String {
     trava_marcas().clear();
     *trava_ponteiro() = None;
     crate::shell::na_interface(Box::new(esconde));
+    crate::mouse_atalhos::atualizar_gancho(); // 标注清掉了：没有别的需要就关掉滚轮跟随的钩子
     "cleared screen marks".into()
 }
 
@@ -825,6 +833,8 @@ fn redesenha_impl() {
         }
         *g
     };
+    // 标注过期后收掉滚轮跟随的钩子（没有标注也没有其他鼠标功能时不再挂着全局钩子）
+    crate::mouse_atalhos::atualizar_gancho();
     if list.is_empty() && pon.is_none() {
         esconde();
         return;

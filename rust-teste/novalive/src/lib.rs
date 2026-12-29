@@ -166,6 +166,8 @@ impl Config {
 enum Fluxo {
     Audio(Vec<u8>),
     Quadro(Vec<u8>),
+    /// 区域视觉输入：一块屏幕区域单独截成放大图，立刻发给视觉模型（不走每秒一帧的节流，也不等说话）
+    Vista(Vec<u8>),
     Texto(String),
     Fim,
 }
@@ -195,6 +197,10 @@ impl Handle {
     /// manda uma frase escrita no meio da sessão (o mesmo microfone, sem falar)
     pub fn texto(&self, t: &str) {
         let _ = self.tx.send(Fluxo::Texto(t.to_string()));
+    }
+    /// 区域视觉输入：马上发送一张屏幕局部放大图（例如 zoom/see 返回的裁剪图），模型下一眼就能看清这块
+    pub fn vista(&self, jpeg: &[u8]) {
+        let _ = self.tx.send(Fluxo::Vista(jpeg.to_vec()));
     }
     /// injeta áudio PCM16 mono 16 kHz na entrada (teste/diagnóstico e texto falado)
     pub fn audio(&self, pcm: &[u8]) {
@@ -424,6 +430,12 @@ impl Sessao {
                             Provedor::OpenAi => {}
                         }
                     }
+                    Fluxo::Vista(jpg) => match cfg.provedor {
+                        // 模型正在说话也照发：这是它自己刚请求的“看一眼这块”
+                        Provedor::Gemini => msgs.push(gemini::quadro(&cfg, &jpg)),
+                        Provedor::Doubao => msgs.push(omni::quadro(&cfg, &jpg)),
+                        _ => {}
+                    },
                     Fluxo::Texto(t) => match cfg.provedor {
                         Provedor::Gemini => msgs.push(gemini::texto(&cfg, &t)),
                         _ => {

@@ -17,6 +17,8 @@ use crate::{apps, jogo, launchpad, log, mesa, missioncontrol, shell};
 const WM_MOUSE_ACT: u32 = WM_APP + 196;
 const WM_MOUSE_WHEEL: u32 = WM_APP + 197;
 const T_WHEEL_SMOOTH: usize = 0x4757;
+/// 用户自己滚轮时，标注跟着内容走的距离：一格（120）移动 80 像素，与 Nova Drive 自动滚动时的估算一致
+const PASSO_MARCA: f32 = 80.0;
 
 #[derive(Default)]
 pub struct WheelAccumulator {
@@ -156,17 +158,43 @@ unsafe extern "system" fn mouse_hook(code: i32, w_: WPARAM, l: LPARAM) -> LRESUL
                 return LRESULT(1);
             }
         }
-        WM_MOUSEWHEEL if WHEEL_SMOOTH_ON.load(Ordering::Relaxed) => {
-            if !is_modern_scroll_window(ms.pt) && !wnd.0.is_null() {
+        WM_MOUSEWHEEL => {
+            // 手动滚动跟随（SayHand track 思路，低风险版）：用户自己滚轮时，屏幕上的标注跟着内容一起走。
+            // 注入的滚轮（AI 自己滚动）在最上面就跳过了，不会移动两次；Ctrl+滚轮是缩放，不移动标注。
+            if crate::anotacao::tem_marcas() && sem_ctrl() {
+                let delta = (ms.mouseData >> 16) as i16;
+                if delta != 0 {
+                    crate::anotacao::rolar_marcas(0.0, marca_do_rolamento(delta));
+                }
+            }
+            if WHEEL_SMOOTH_ON.load(Ordering::Relaxed) && !is_modern_scroll_window(ms.pt) && !wnd.0.is_null() {
                 let delta = (ms.mouseData >> 16) as i16 as isize;
                 let _ = PostMessageW(wnd, WM_MOUSE_WHEEL, WPARAM(delta as usize), LPARAM(0));
                 return LRESULT(1);
+            }
+        }
+        WM_MOUSEHWHEEL => {
+            // 横向滚轮（触控板/横向滚轮）：标注跟着左右走
+            if crate::anotacao::tem_marcas() && sem_ctrl() {
+                let delta = (ms.mouseData >> 16) as i16;
+                if delta != 0 {
+                    crate::anotacao::rolar_marcas(marca_do_rolamento(delta), 0.0);
+                }
             }
         }
         _ => {}
     }
 
     CallNextHookEx(hk, code, w_, l)
+}
+
+fn sem_ctrl() -> bool {
+    unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) == 0 }
+}
+
+/// 滚轮 delta（120 = 一格）→ 标注跟着移动的像素（正 = 向上/向右滚，内容往下/左走，坐标加上这个值）
+fn marca_do_rolamento(delta: i16) -> f32 {
+    delta as f32 / 120.0 * PASSO_MARCA
 }
 
 fn ensure_hook(need: bool) {
@@ -254,7 +282,17 @@ pub fn reload() {
     MOUSE_ACT_X2.store(m_x2, Ordering::Relaxed);
     WHEEL_SMOOTH_ON.store(smooth, Ordering::Relaxed);
 
-    ensure_hook(m_meio != 0 || m_x1 != 0 || m_x2 != 0 || smooth);
+    atualizar_gancho();
+}
+
+/// 重新判断要不要开着全局鼠标钩子：鼠标快捷键 / 平滑滚动 / 屏幕上有标注（用户自己滚轮时标注跟着走）任一需要就开
+pub fn atualizar_gancho() {
+    let need = MOUSE_ACT_MEIO.load(Ordering::Relaxed) != 0
+        || MOUSE_ACT_X1.load(Ordering::Relaxed) != 0
+        || MOUSE_ACT_X2.load(Ordering::Relaxed) != 0
+        || WHEEL_SMOOTH_ON.load(Ordering::Relaxed)
+        || crate::anotacao::tem_marcas();
+    ensure_hook(need);
 }
 
 pub fn pausar(on: bool) {
@@ -325,5 +363,14 @@ mod mouse_atalhos_tests {
             sum += s;
         }
         assert_eq!(sum, 240);
+    }
+
+    #[test]
+    fn rolagem_move_as_marcas_na_proporcao_do_delta() {
+        // 一格（120）走 80 像素，方向与 Nova Drive 自己滚动时的约定一致（向上滚 → 内容往下 → 标注 +y）
+        assert_eq!(marca_do_rolamento(120), 80.0);
+        assert_eq!(marca_do_rolamento(-120), -80.0);
+        assert_eq!(marca_do_rolamento(60), 40.0);
+        assert_eq!(marca_do_rolamento(240), 160.0);
     }
 }
