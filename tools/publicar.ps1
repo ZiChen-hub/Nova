@@ -50,6 +50,21 @@ if ($TagFixa) {
 }
 L "versão: $tag"
 
+# Regra do projeto: todo release precisa atualizar o README conforme o estado real da nova versão.
+# Se o README.md não mudou desde a tag anterior, aborta antes de compilar/publicar.
+$tagAnterior = $null
+$tagsOrd = @(& git tag --sort=-v:refname)
+foreach ($t in $tagsOrd) {
+    if ((Get-NovaBuild $t) -ne $null -and (Get-NovaBuild $t) -lt (Get-NovaBuild $tag)) { $tagAnterior = $t; break }
+}
+if ($tagAnterior) {
+    $readmeMudou = (& git diff --name-only "$tagAnterior..HEAD" -- README.md)
+    if (-not $readmeMudou) {
+        L "ERRO: README.md não foi atualizado desde $tagAnterior. Regra do projeto: todo release deve reescrever/atualizar README.md conforme a nova versão antes de publicar."
+        exit 1
+    }
+}
+
 $rt = Join-Path $root 'rust-teste'
 if (-not $SkipBuild) {
     L "compilando edição única ($tag)..."
