@@ -52,6 +52,7 @@ const H_PASSO: u8 = 8;
 const H_CAPTURA: u8 = 9;
 const H_PROV: u8 = 10;
 const H_MODELO: u8 = 11;
+const H_MARCA: u8 = 12;
 
 #[derive(Clone, Copy)]
 struct Hit {
@@ -99,6 +100,8 @@ struct St {
     linhas: Vec<Linha>,
     sel: Option<usize>,
     multi: HashSet<u64>,
+    /// Shift+点击的范围选择锚点（todos 下标）
+    ancora: Option<usize>,
     quem: u8,
     modo: u8,
     status: u8,
@@ -130,6 +133,7 @@ impl Default for St {
             linhas: Vec::new(),
             sel: None,
             multi: HashSet::new(),
+            ancora: None,
             quem: QUEM_TODOS,
             modo: MODO_TODOS,
             status: ST_TODOS,
@@ -267,15 +271,30 @@ fn catalogo() {
 
 fn recarrega() {
     a().marca = marca_arquivo();
+    let sel_id = {
+        let st = a();
+        st.sel.and_then(|i| st.todos.get(i).map(|c| c.id))
+    };
     let mut v = comum::registro::le();
     v.sort_by_key(|c| c.ts_ms);
-    a().todos = v;
+    {
+        let st = a();
+        st.todos = v;
+        // 多选记录里已经不存在的 id 丢掉，避免删除后统计与操作对不上
+        let todos = &st.todos;
+        st.multi.retain(|id| todos.iter().any(|c| c.id == *id));
+        st.ancora = None;
+    }
     catalogo();
     refaz();
     a().scroll_l = 0.0;
     a().scroll_d = 0.0;
-    if a().sel.map(|i| i >= a().todos.len()).unwrap_or(false) {
-        a().sel = None;
+    // 选中项按 id 还原（删掉一条后下标会整体前移，不能只检查越界）
+    if let Some(id) = sel_id {
+        let st = a();
+        if !st.vis.is_empty() {
+            st.sel = st.todos.iter().position(|c| c.id == id).filter(|p| st.vis.contains(p)).or_else(|| st.vis.first().copied());
+        }
     }
     invalidate();
 }
@@ -303,6 +322,11 @@ fn recarrega_auto() {
         }
     }
     a().abertos = abertos;
+    {
+        let st = a();
+        let todos = &st.todos;
+        st.multi.retain(|id| todos.iter().any(|c| c.id == *id));
+    }
     invalidate();
 }
 
@@ -449,6 +473,7 @@ fn passo_selecao(d: i32) {
     };
     let idx = st.vis[novo];
     st.sel = Some(idx);
+    st.ancora = Some(idx);
     st.scroll_d = 0.0;
     let mut y = 0.0;
     let mut topo = 0.0;
@@ -470,6 +495,21 @@ fn passo_selecao(d: i32) {
         st.scroll_l = topo + ROW - area;
     }
     invalidate();
+}
+
+/// Shift+点击：按可见列表顺序选中锚点到当前项之间的一整段（替换原多选，锚点保持不变）
+fn seleciona_faixa(ancora: usize, idx: usize) {
+    let st = a();
+    let Some(da) = st.vis.iter().position(|x| *x == ancora).or_else(|| st.vis.iter().position(|x| *x == idx)) else { return };
+    let Some(ate) = st.vis.iter().position(|x| *x == idx) else { return };
+    let (lo, hi) = if da <= ate { (da, ate) } else { (ate, da) };
+    st.multi.clear();
+    for p in lo..=hi {
+        let id = st.todos[st.vis[p]].id;
+        st.multi.insert(id);
+    }
+    st.sel = Some(idx);
+    st.scroll_d = 0.0;
 }
 
 fn apaga_selecionados() {
@@ -605,6 +645,7 @@ fn paint() {
     let f_titulo = fmt_wa(17.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     let f_mini = fmt_wa(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     let f_bg = fmt_wa(10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    let f_chk = fmt_wa(11.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     let f_chip = fmt_wa(if l.compact { 11.5 } else { 12.5 }, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
 
     // ---------- 侧栏
@@ -721,7 +762,10 @@ fn paint() {
         if falhas > 0 {
             linha += &tr_pick(&format!(" · {falhas} 失败"), &format!(" · {falhas} failed"));
         }
-        text(&linha, &f_mini, rf(PAD, st_h - 22.0, l.sb - PAD, st_h - 6.0), tinta(escuro, 0.45));
+        if !st.multi.is_empty() {
+            linha += &tr_pick(&format!(" · 已选 {} 条", st.multi.len()), &format!(" · {} selected", st.multi.len()));
+        }
+        text(&linha, &f_mini, rf(PAD, st_h - 22.0, l.sb - PAD, st_h - 6.0), if st.multi.is_empty() { tinta(escuro, 0.45) } else { rgb(10, 132, 255, 0.95) });
     }
 
     // ---------- 顶部工具条
@@ -781,10 +825,19 @@ fn paint() {
             } else if eh_hot(st, H_LINHA, idx as u32) {
                 fill(r, if escuro { rgb(255, 255, 255, 0.06) } else { rgb(0, 0, 0, 0.035) }, 10.0);
             }
+            // 每行左侧的复选框：点它把这条加入/移出多选（不影响其它已选条目）
+            let cb = rf(r.left + 10.0, r.top + 11.0, r.left + 26.0, r.top + 27.0);
+            let cb_hot = eh_hot(st, H_MARCA, idx as i32 as u32);
+            fill(cb, if marcado { rgb(10, 132, 255, 0.95) } else if cb_hot { tinta(escuro, 0.12) } else { tinta(escuro, 0.05) }, 4.5);
+            if !marcado {
+                stroke_rect(cb, tinta(escuro, 0.30), 4.5, 1.2);
+            } else {
+                text("✓", &f_chk, rf(cb.left, cb.top + 0.5, cb.right, cb.bottom + 1.0), rgb(255, 255, 255, 0.98));
+            }
             let cor = if c.quem == "jarvis" { cor_jarvis() } else { cor_siri() };
-            fill(rf(r.left + 8.0, r.top + 12.0, r.left + 11.0, r.bottom - 12.0), cor, 1.5);
-            text(&comum::registro::hora_min(c.ts_ms), &f_grp, rf(r.left + 18.0, r.top + 8.0, r.left + 60.0, r.top + 24.0), tinta(escuro, 0.48));
-            let mut bx2 = r.left + 61.0;
+            fill(rf(r.left + 32.0, r.top + 12.0, r.left + 35.0, r.bottom - 12.0), cor, 1.5);
+            text(&comum::registro::hora_min(c.ts_ms), &f_grp, rf(r.left + 41.0, r.top + 8.0, r.left + 84.0, r.top + 24.0), tinta(escuro, 0.48));
+            let mut bx2 = r.left + 85.0;
             let nome_quem = if c.quem == "jarvis" { "Jarvis" } else { "Siri" };
             let wq = text_w(&f_bg, nome_quem) + 13.0;
             badge(rf(bx2, r.top + 6.0, bx2 + wq, r.top + 22.0), cor, nome_quem, &f_bg);
@@ -808,7 +861,7 @@ fn paint() {
                 text(tr_pick("语音", "voice").as_str(), &f_bg, rf(r.right - 34.0, r.top + 7.0, r.right - 8.0, r.top + 21.0), tinta(escuro, 0.42));
             }
             let f_res = fmt_wa(12.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
-            text(&c.resumo(46), &f_res, rf(r.left + 18.0, r.top + 26.0, r.right - 10.0, r.top + 44.0), tinta(escuro, 0.86));
+            text(&c.resumo(44), &f_res, rf(r.left + 41.0, r.top + 26.0, r.right - 10.0, r.top + 44.0), tinta(escuro, 0.86));
             let meta = format!(
                 "{} · {}{} · {:.1}s",
                 if c.modo.is_empty() { "-" } else { c.modo.as_str() },
@@ -824,7 +877,9 @@ fn paint() {
                 passos_txt(c.passos.len()),
                 c.dur_ms as f32 / 1000.0
             );
-            text(&meta, &fmt_wa(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING), rf(r.left + 18.0, r.top + 45.0, r.right - 10.0, r.top + 61.0), tinta(escuro, 0.42));
+            text(&meta, &fmt_wa(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING), rf(r.left + 41.0, r.top + 45.0, r.right - 10.0, r.top + 61.0), tinta(escuro, 0.42));
+            // 复选框命中区比图标稍大，放在整行命中之前，点方框优先切换多选
+            st.hits.push(Hit { k: H_MARCA, a: idx as u32, b: 0, r: rf(r.left + 4.0, r.top + 4.0, r.left + 31.0, r.bottom - 4.0) });
             st.hits.push(Hit { k: H_LINHA, a: idx as u32, b: 0, r });
         }
         yy += ROW;
@@ -1009,32 +1064,56 @@ fn ao_clicar(x: f32, y: f32) {
         st.hits.iter().find(|h| in_rect(&h.r, x, y)).copied()
     };
     let Some(h) = hit else {
-        a().multi.clear();
+        let st = a();
+        st.multi.clear();
+        st.ancora = None;
         invalidate();
         return;
     };
     match h.k {
+        H_MARCA => {
+            // 点复选框：批量选择（单选点击行仍显示详情；多选后可复制/删除/导出）
+            let st = a();
+            let idx = h.a as usize;
+            if idx < st.todos.len() {
+                let id = st.todos[idx].id;
+                if !st.multi.remove(&id) {
+                    st.multi.insert(id);
+                }
+                st.sel = Some(idx);
+                st.ancora = Some(idx);
+                st.scroll_d = 0.0;
+            }
+            invalidate();
+        }
         H_LINHA => {
             let ctrl = key_down(VK_CONTROL.0);
             let shift = key_down(VK_SHIFT.0);
-            let st = a();
             let idx = h.a as usize;
-            if idx >= st.todos.len() {
+            if idx >= a().todos.len() {
                 return;
             }
+            if shift {
+                let anc = {
+                    let st = a();
+                    st.ancora.or(st.sel).unwrap_or(idx)
+                };
+                seleciona_faixa(anc, idx);
+                invalidate();
+                return;
+            }
+            let st = a();
             if ctrl {
                 let id = st.todos[idx].id;
                 if !st.multi.remove(&id) {
                     st.multi.insert(id);
                 }
                 st.sel = Some(idx);
-            } else if shift {
-                let id = st.todos[idx].id;
-                st.multi.insert(id);
-                st.sel = Some(idx);
+                st.ancora = Some(idx);
             } else {
                 st.multi.clear();
                 st.sel = Some(idx);
+                st.ancora = Some(idx);
                 st.scroll_d = 0.0;
             }
             invalidate();
@@ -1243,7 +1322,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 } else if vk == VK_DOWN.0 {
                     passo_selecao(1);
                 } else if vk == VK_ESCAPE.0 {
-                    a().multi.clear();
+                    let st = a();
+                    st.multi.clear();
+                    st.ancora = None;
                     invalidate();
                 } else if vk == VK_F5.0 {
                     recarrega();
@@ -1252,6 +1333,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     st.multi.clear();
                     for i in st.vis.clone() {
                         st.multi.insert(st.todos[i].id);
+                    }
+                    if let Some(i) = st.vis.first() {
+                        st.ancora = Some(*i);
                     }
                     invalidate();
                 }

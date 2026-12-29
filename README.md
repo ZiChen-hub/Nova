@@ -44,15 +44,15 @@ Nova 是把 Windows 11 的桌面交互替换成 macOS 风格的个人自用项�
 
 > 说明：以上修改均基于 WacOS 原有代码与许可进行；原项目的完整历史仍保留在 Git 记录与 `LICENSE` 中。本 README 会在每次发布新版本后按实际版本状态同步重写。
 
-## 最新版本（v11.27）亮点
+## 最新版本（v11.28）亮点
 
-本版是对 v11.26 浏览器 DOM/CDP、MCP 与插件生态的完整代码审查与定向修复：
+本版根据记录面板、AI 调用记录与使用体验的反馈做了集中修复与交互优化：
 
-- **CDP 端口发现缓存**：`achar_porta` 结果缓存 2 秒，浏览器刚启动后主动写入缓存；连续工具调用不再反复扫描 9222–9232，未开浏览器时也不会每次白等数秒。
-- **`browser_act action=open` 不再多开空白标签**：区分“浏览器已在运行”与“本次刚拉起”，刚启动时直接导航当前空白页并等待加载，已运行才新开标签。
-- **只读权限不再拉起 MCP 子进程**：`mcp_list` 在只读权限下只显示配置（`configured, not started`），不启动任何服务器；`garantir_servidor` 与 `mcp_call` 同权限等级保持一致。
-- **插件输出上限保护**：插件 stdout 仅保留前 1MB、stderr 前 256KB，同时持续排空管道，避免超长输出撑爆内存或写满管道导致子进程卡死。
-- **权限判定一致性**：`browser_act action=state` 在 Agent API 与实时链路中均视为只读操作，只读权限可用且不写审计日志；清理编译告警。
+- **记录面板快捷键与选择**：新增全局快捷键 **Ctrl+Alt+R** 打开记录面板（可在 设置 > 键盘 > 快捷键 中修改）；列表每行新增复选框，支持单击选中、Ctrl+点击切换、Shift+点击区间多选、Ctrl+A 全选、Esc 取消，底部显示已选条数，删除后按记录 id 保持选中。
+- **AI 调用记录问题修复**：实时记录不再把 4 秒内的新发言并进上一轮（避免回答被拼接、问句被覆盖、正常轮次被误标为已取消）；`run_powershell` 不再把 `Invoke-WebRequest/RestMethod`、`Get-Date -Format`、`Start-Sleep + Get-Content` 等只读命令误判为破坏性操作并拦截。
+- **浏览器工具更快更准**：CDP 端口扫描改为并行 70ms 探测（`browser_act` 失败调用从 ~7 秒降到亚秒级）；`browser_act` 在 `target_id` 过期或按文本找不到元素时自动刷新 DOM 再重试；DOM 标签提取补充关联 label、aria-labelledby、placeholder 与邻近文本；按文本匹配优先选最短/最精确元素；`wait` 支持 `for=\"text>…\"` / `for=\"selector>…\"` / `ms` 写法；提示词强制“先 browser_read、失败重读、最多重试 2 次、验证后才宣称成功”。
+- **设置页按开关折叠无关选项**：Siri 与 Jarvis 页面中，实时全双工关闭时只显示总开关与说明；开启后展开实时服务商/Key/模型/音色/打断/时长/测试，并自动折叠非实时的朗读回复、语音引擎、语音识别、Whisper、Groq、连续对话与说话打断。记录、浏览器 CDP、MCP/插件的子选项也会随对应开关显示或折叠。
+- **卡顿排查结论与优化建议**：日志显示主要压力来自常开的名字唤醒（每 ~7 秒一次 Qwen ASR + 本机 Whisper CPU 推理）、实时玻璃高频重绘与菜单栏 30–60ms 重绘，同时系统内存偏紧（另有 Trae CN、VPN 等占用）；不是硬件退化。可按需关闭叫名字唤醒或减轻后台占用。
 
 > 此前版本已具备：浏览器 DOM/CDP 深度接入（`browser_state` / `browser_read` / `browser_act`，DOM 编号 `b1..bN`、真实点击/输入/导航/JS/等待/截图、独立浏览器配置目录）、MCP 标准协议客户端（`mcp_list` / `mcp_call`，兼容按行 JSON 与 Content-Length）、本地脚本插件生态（`plugin_list` / `plugin_call`）、扩展设置分组、实时与 Agent 双通道工具接入及 `--teste-cdp` / `--teste-mcp` 自检。
 
@@ -157,6 +157,7 @@ Nova 支持 **简体中文** 与 **English**：
 | --- | --- |
 | `Win+J` | 开始聆听 Jarvis（再按一次取消；实时模式下开关实时会话） |
 | `Win+Shift+J` | 直接打开输入框用键盘提问 |
+| `Ctrl+Alt+R` | 打开「记录」面板（可在 设置 > 键盘 > 快捷键 修改） |
 | `Win+F12` | Dashboard 小组件（Leopard 主题） |
 | `Esc` 连按两次 | 立即停止 AI 正在执行的动作并松开所有按键 |
 | `Ctrl+Alt+Shift+F12` | 退出 Nova |

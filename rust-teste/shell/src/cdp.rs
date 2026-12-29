@@ -61,6 +61,24 @@ fn http_ok(porta: u16, metodo: &str, caminho: &str) -> Result<String, String> {
     Ok(body)
 }
 
+/// 快速探测某个端口是否是开着 CDP 的 Chromium（超时压到 70ms，失败时不会像 connect_timeout=500ms 那样白等数秒）
+fn sonda_cdp(porta: u16) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], porta).into();
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(70)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(350)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(120)));
+    let req = format!("GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{porta}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    let t = String::from_utf8_lossy(&buf);
+    (t.starts_with("HTTP/1.1 200") || t.starts_with("HTTP/1.0 200")) && t.contains("webSocketDebuggerUrl")
+}
+
 fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -330,33 +348,30 @@ fn achar_porta() -> Option<u16> {
 }
 
 fn achar_porta_agora() -> Option<u16> {
-    let mut portas: Vec<u16> = Vec::new();
-    portas.push(porta_configurada());
+    let cfg = porta_configurada();
     if std::env::var("NOVA_CDP_TEST_PORT").is_ok() {
         // 自检模式只连接专用测试端口，绝不干扰用户正在使用的浏览器
-        return if let Ok((st, body)) = http_local(portas[0], "GET", "/json/version") {
-            if (200..300).contains(&st) && body.contains("webSocketDebuggerUrl") {
-                Some(portas[0])
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        return if sonda_cdp(cfg) { Some(cfg) } else { None };
     }
-    for p in 9222u16..=9232 {
-        if !portas.contains(&p) {
-            portas.push(p);
+    // 先单独探测配置端口（最常见的情况，一步到位），再并行扫描 9222-9232
+    if sonda_cdp(cfg) {
+        return Some(cfg);
+    }
+    let portas: Vec<u16> = (9222u16..=9232).filter(|p| *p != cfg).collect();
+    let (tx, rx) = std::sync::mpsc::channel::<u16>();
+    let achou = std::thread::scope(|scope| {
+        for p in portas {
+            let tx = tx.clone();
+            scope.spawn(move || {
+                if sonda_cdp(p) {
+                    let _ = tx.send(p);
+                }
+            });
         }
-    }
-    for p in portas {
-        if let Ok((st, body)) = http_local(p, "GET", "/json/version") {
-            if (200..300).contains(&st) && body.contains("webSocketDebuggerUrl") {
-                return Some(p);
-            }
-        }
-    }
-    None
+        drop(tx);
+        rx.recv().ok()
+    });
+    achou
 }
 
 fn exe_navegador() -> Option<PathBuf> {
@@ -396,12 +411,10 @@ fn iniciar_navegador(url: Option<&str>) -> Result<u16, String> {
     cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(12) {
-        if let Ok((st, body)) = http_local(porta, "GET", "/json/version") {
-            if (200..300).contains(&st) && body.contains("webSocketDebuggerUrl") {
-                std::thread::sleep(Duration::from_millis(350));
-                porta_cache_def(Some(porta));
-                return Ok(porta);
-            }
+        if sonda_cdp(porta) {
+            std::thread::sleep(Duration::from_millis(350));
+            porta_cache_def(Some(porta));
+            return Ok(porta);
         }
         std::thread::sleep(Duration::from_millis(180));
     }
@@ -559,15 +572,41 @@ const JS_SNAPSHOT: &str = r##"(() => {
     }
     return parts.join(' > ');
   };
+  const etiqueta = el => {
+    let t = (el.getAttribute('aria-label') || '').trim();
+    if (!t) {
+      const lb = el.getAttribute('aria-labelledby');
+      if (lb) t = lb.split(/\s+/).map(id => { const n = document.getElementById(id); return n ? (n.innerText || '') : ''; }).join(' ').trim();
+    }
+    if (!t) {
+      const lab = el.closest('label');
+      if (lab) t = (lab.innerText || '').trim();
+    }
+    if (!t && el.id) {
+      try { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) t = (l.innerText || '').trim(); } catch (e) {}
+    }
+    if (!t) t = (el.getAttribute('placeholder') || el.getAttribute('title') || '').trim();
+    if (!t) t = (el.innerText || el.value || '').trim();
+    if (!t) t = (el.getAttribute('name') || el.getAttribute('alt') || '').trim();
+    if (!t) {
+      let p = el.parentElement;
+      for (let d = 0; p && d < 3; d++, p = p.parentElement) {
+        if (p.querySelectorAll('input,select,textarea,a,button').length > 4) break;
+        const tx = (p.innerText || '').replace(/\s+/g, ' ').trim();
+        if (tx && tx.length <= 40) { t = tx; break; }
+      }
+    }
+    return String(t).replace(/\s+/g, ' ').slice(0, 100);
+  };
   const els = [];
-  const nodes = document.querySelectorAll('a,button,input,textarea,select,summary,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=menuitem],[role=tab],[role=combobox],[role=searchbox],[contenteditable=""],[contenteditable="true"],[onclick]');
+  const nodes = document.querySelectorAll('a,button,input,textarea,select,summary,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=menuitem],[role=tab],[role=combobox],[role=searchbox],[role=option],[role=switch],[contenteditable=""],[contenteditable="true"],[onclick]');
   for (const el of nodes) {
     if (els.length >= 120) break;
     if (!vis(el)) continue;
     const r = el.getBoundingClientRect();
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || tag;
-    let label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+    let label = etiqueta(el);
     if ((tag === 'input') && !label) label = el.getAttribute('type') || '';
     const href = (el.getAttribute('href') || '').slice(0, 160);
     els.push({
@@ -604,20 +643,79 @@ fn js_por_texto(texto: &str) -> String {
     format!(
         r#"(() => {{
   const want = {t}.trim().toLowerCase();
-  const nodes = document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link],[role=menuitem],[role=tab],[onclick],[contenteditable=""],[contenteditable="true"]');
+  const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const nome = el => {{
+    let t = (el.getAttribute('aria-label') || '').trim();
+    if (!t) {{
+      const lb = el.getAttribute('aria-labelledby');
+      if (lb) t = lb.split(/\s+/).map(id => {{ const n = document.getElementById(id); return n ? (n.innerText || '') : ''; }}).join(' ').trim();
+    }}
+    if (!t) {{
+      const lab = el.closest('label');
+      if (lab) t = (lab.innerText || '').trim();
+    }}
+    if (!t && el.id) {{
+      try {{ const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) t = (l.innerText || '').trim(); }} catch (e) {{}}
+    }}
+    if (!t) t = (el.getAttribute('placeholder') || el.getAttribute('title') || '').trim();
+    if (!t) t = (el.innerText || el.value || '').trim();
+    if (!t) t = (el.getAttribute('name') || el.getAttribute('alt') || '').trim();
+    return norm(t);
+  }};
+  const nodes = document.querySelectorAll('a,button,input,textarea,select,summary,[role=button],[role=link],[role=menuitem],[role=tab],[role=option],[role=checkbox],[role=radio],[role=combobox],[role=searchbox],[onclick],[contenteditable=""],[contenteditable="true"]');
+  let best = null, bestScore = 0, bestLen = 1e9;
   for (const el of nodes) {{
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) continue;
-    const lab = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().toLowerCase();
-    if (lab === want || (want.length >= 2 && lab.includes(want))) {{
-      el.setAttribute('data-nova-hit', '1');
-      return '1';
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+    const lab = nome(el);
+    if (!lab) continue;
+    let score = 0;
+    if (lab === want) score = 3;
+    else if (want.length >= 2 && lab.includes(want)) score = lab.startsWith(want) ? 2 : 1;
+    else if (want.length >= 2 && norm(el.getAttribute('name')).includes(want)) score = 1;
+    if (score > 0 && (score > bestScore || (score === bestScore && lab.length < bestLen))) {{
+      best = el; bestScore = score; bestLen = lab.length;
     }}
   }}
-  return '';
+  // 标签过长（命中导航/列表容器的整段文字）视为不可靠，交给上层提示重新读取 DOM
+  if (!best || bestLen > Math.max(80, want.length * 6)) return '';
+  document.querySelectorAll('[data-nova-hit]').forEach(e => e.removeAttribute('data-nova-hit'));
+  best.setAttribute('data-nova-hit', '1');
+  return '1';
 }})()"#,
         t = js_str(texto)
     )
+}
+
+fn dom_de_snap(snap: &Value) -> Vec<ElemDom> {
+    let mut itens = Vec::new();
+    if let Some(Value::Array(arr)) = snap.get("elements") {
+        for (i, e) in arr.iter().enumerate().take(120) {
+            let id = format!("b{}", i + 1);
+            let tag = e.get("tag").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let role = e.get("role").and_then(|x| x.as_str()).unwrap_or(&tag).to_string();
+            let label = e.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let href = e.get("href").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let sel = e.get("sel").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let x = e.get("x").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let y = e.get("y").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let w = e.get("w").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let h = e.get("h").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            itens.push(ElemDom { id, tag, role, label, selector: sel, href, x, y, w, h });
+        }
+    }
+    itens
+}
+
+/// 重新抓取当前页 DOM 并刷新 b1..bN 缓存；用于 target_id 过期或模型直接按编号操作时自动补齐
+fn atualizar_cache(cdp: &mut Cdp) -> Result<usize, String> {
+    let snap = cdp.eval_json(JS_SNAPSHOT)?;
+    let itens = dom_de_snap(&snap);
+    let n = itens.len();
+    cache_guardar(&pagina_atual(), itens);
+    Ok(n)
 }
 
 fn resolver_alvo(cdp: &mut Cdp, v: &Value) -> Result<(String, String), String> {
@@ -627,7 +725,16 @@ fn resolver_alvo(cdp: &mut Cdp, v: &Value) -> Result<(String, String), String> {
         if let Some(e) = cache_por_id(&txt) {
             return Ok((e.selector, e.label));
         }
-        return Err(format!("unknown target_id {txt}: call browser_read first to refresh DOM elements"));
+        // 没读过 DOM（或页面翻页后缓存过期）：自动重新读取一次，再按 bN 定位
+        let n = atualizar_cache(cdp)?;
+        if let Some(e) = cache_por_id(&txt) {
+            return Ok((e.selector, e.label));
+        }
+        let exemplos: Vec<String> = (1..=n.min(8)).map(|i| format!("b{i}")).collect();
+        return Err(format!(
+            "unknown target_id {txt}: DOM refreshed ({n} interactive elements{}). Call browser_read to inspect and use an existing target_id",
+            if exemplos.is_empty() { String::new() } else { format!(": {}", exemplos.join(",")) }
+        ));
     }
     if let Some(sel) = v.get("selector").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
         return Ok((sel.trim().to_string(), sel.trim().chars().take(60).collect()));
@@ -639,9 +746,18 @@ fn resolver_alvo(cdp: &mut Cdp, v: &Value) -> Result<(String, String), String> {
         if cdp.eval(&js_por_texto(txt))?.as_str() == Some("1") {
             return Ok(("[data-nova-hit=\"1\"]".to_string(), txt.to_string()));
         }
-        return Err(format!("no DOM element matching \"{txt}\" (call browser_read to see elements)"));
+        // 缓存可能是旧页面：刷新一次 DOM 再按可访问名称/文本匹配
+        let _ = atualizar_cache(cdp);
+        if let Some(e) = cache_por_texto(txt) {
+            return Ok((e.selector, e.label));
+        }
+        if cdp.eval(&js_por_texto(txt))?.as_str() == Some("1") {
+            return Ok(("[data-nova-hit=\"1\"]".to_string(), txt.to_string()));
+        }
+        let n = cache_slot().lock().ok().and_then(|g| g.as_ref().map(|c| c.itens.len())).unwrap_or(0);
+        return Err(format!("no DOM element matching \"{txt}\" among {n} interactive elements (b1..b{n}); call browser_read to see the exact labels and use target_id=bN"));
     }
-    Err("missing target_id, selector or target".into())
+    Err("missing target: provide target_id (e.g. \"b3\" from browser_read), selector (e.g. \"#search\"), or target (visible button/link text)".into())
 }
 
 fn limpar_hit(cdp: &mut Cdp) {
@@ -1009,12 +1125,30 @@ fn ferramenta_acao(args: &str) -> String {
             }
         }
         "wait" | "wait_for" => {
-            let sel = v.get("selector").and_then(|x| x.as_str()).map(|s| s.to_string());
-            let txt = v.get("text").or_else(|| v.get("target")).and_then(|x| x.as_str()).map(|s| s.to_string());
-            let ms = v.get("timeout_ms").and_then(|x| x.as_u64()).unwrap_or(6000).clamp(300, 30000);
+            let mut sel = v.get("selector").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let mut txt = v.get("text").or_else(|| v.get("target")).and_then(|x| x.as_str()).map(|s| s.to_string());
+            // 兼容 {"for":"text>机票"} / {"for":"selector>#id"} / {"for":"机票"} 这种写法
             if sel.is_none() && txt.is_none() {
-                Err("wait needs selector or text".into())
-            } else {
+                if let Some(f) = v.get("for").and_then(|x| x.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    if let Some(rest) = f.strip_prefix("selector>") {
+                        sel = Some(rest.trim().to_string());
+                    } else if let Some(rest) = f.strip_prefix("text>") {
+                        txt = Some(rest.trim().to_string());
+                    } else {
+                        txt = Some(f.to_string());
+                    }
+                }
+            }
+            let ms = v.get("timeout_ms").or_else(|| v.get("timeout")).and_then(|x| x.as_u64()).unwrap_or(6000).clamp(300, 30000);
+            if sel.is_none() && txt.is_none() {
+                if let Some(pausa) = v.get("ms").and_then(|x| x.as_u64()) {
+                    let pausa = pausa.min(30_000);
+                    std::thread::sleep(Duration::from_millis(pausa));
+                    return Ok(format!("waited {pausa} ms"));
+                }
+                return Err("wait needs selector or text (or for=\"text>...\" / for=\"selector>...\", or ms=N to sleep)".into());
+            }
+            {
                 let t0 = Instant::now();
                 loop {
                     let ok = if let Some(s) = &sel {

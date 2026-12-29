@@ -753,6 +753,10 @@ pub fn open_settings(page: &str) {
     };
     abrir_simples(&exe_nosso(nomes::EXE_SETTINGS), &args);
 }
+/// abre o painel de Registro (记录：对话与工具调用记录)；默认快捷键 Ctrl+Alt+R
+pub fn open_records() {
+    abrir_simples(&exe_nosso(nomes::EXE_RECORDS), "");
+}
 /// abre o Finder com estes argumentos
 pub fn abrir_finder(args: &str) {
     abrir_simples(&exe_nosso(nomes::EXE_FINDER), args);

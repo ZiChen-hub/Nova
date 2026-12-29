@@ -56,6 +56,7 @@ const WM_APP_SIRI: u32 = WM_APP + 45;
 const WM_APP_ESTANTE: u32 = WM_APP + 49; // a Estante da borda (prateleira.rs), pelo atalho "estante"
 const WM_APP_CICLA: u32 = WM_APP + 47; // GitLab #12: Alt+` (wParam 1 = para trás)
 const WM_APP_PROPRIO: u32 = WM_APP + 48; // atalho próprio de Ajustes > Teclado (wParam: o índice)
+const WM_APP_RECORDS: u32 = WM_APP + 53; // atalho da ação "registro": abre o painel de 记录
 /// do processo vigia do teclado (--teclado-vigia) para a janela ShellVigiaTeclado: uma tecla vista pelo Raw Input
 const WM_APP_TECLA_CRUA: u32 = WM_APP + 101;
 /// alternar_janelas_app (padrão ligado), lido com os ajustes
@@ -900,6 +901,7 @@ fn dispara_acao(a: u8) {
             12 => post(WM_APP_MONITOR, 0, 0),
             13 => post(WM_APP_LOCK, 0, 0),
             14 => post(WM_APP_ESTANTE, 0, 0),
+            15 => post(WM_APP_RECORDS, 0, 0),
             _ => {}
         }
     }
@@ -3280,6 +3282,10 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         WM_APP_ESTANTE => {
             crate::prateleira::alterna();
+            return LRESULT(0);
+        }
+        WM_APP_RECORDS => {
+            shell::open_records();
             return LRESULT(0);
         }
         WM_APP_CICLA => {

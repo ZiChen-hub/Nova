@@ -2451,7 +2451,8 @@ pub fn teclado() -> Page {
             let atual = setting(&format!("atalho_{id}"), "");
             let texto = if atual.is_empty() || atalho_reservado(&atual) { padrao.to_string() } else { atalho_nome(&atual) };
             let _ = i;
-            rows.push(button(nome, &texto, move || grava_atalho(id), ""));
+            let nome_mostrado = if *id == "registro" { tr_pick("记录（对话与调用）", "Records (conversations & calls)").to_string() } else { nome.to_string() };
+            rows.push(button(&nome_mostrado, &texto, move || grava_atalho(id), ""));
         }
         rows.push(button("Atalhos de Teclado", "Restaurar Padrões", || {
             for (id, _, _) in ATALHOS.iter() {
@@ -2477,7 +2478,7 @@ pub fn teclado() -> Page {
     p
 }
 /// issue #568: as ações com atalho próprio (a mesma lista e ordem do shell/src/teclas.rs) e o atalho fixo de cada uma
-const ATALHOS: [(&str, &str, &str); 14] = [
+const ATALHOS: [(&str, &str, &str); 15] = [
     ("launchpad", "Launchpad", "Win"),
     ("spotlight", "Spotlight", "Win+Espaço"),
     ("mission", "Mission Control", "Win+Tab"),
@@ -2492,9 +2493,13 @@ const ATALHOS: [(&str, &str, &str); 14] = [
     ("monitor", "Monitor de Atividade", "Ctrl+Shift+Esc"),
     ("bloquear", "Bloquear Tela", "Ctrl+Win+Q"),
     ("estante", "Estante", "Nenhum"),
+    ("registro", "记录（对话与调用）", "Ctrl+Alt+R"),
 ];
 /// "ctrl+win+75" → "Ctrl+Win+K" (o nome da tecla vem do Windows, no idioma do teclado)
 fn atalho_nome(s: &str) -> String {
+    if s == "none" {
+        return "Nenhum".into();
+    }
     let mut out = String::new();
     for p in s.split('+') {
         match p {
@@ -2580,6 +2585,10 @@ fn grava_atalho(id: &str) {
 /// o mesmo atalho noutra ação (fixa ou própria) sai de lá; `fica` é o atalho próprio que está sendo gravado
 fn tira_repetido(s: &str, fica: Option<usize>) {
     for (outro, _, _) in ATALHOS.iter() {
+        // "registro" tem atalho padrão Ctrl+Alt+R quando a chave está vazia: 分配给别的动作时要显式禁用
+        if *outro == "registro" && setting("atalho_registro", "") == "" && s == "ctrl+alt+82" {
+            set_setting("atalho_registro", "none");
+        }
         if setting(&format!("atalho_{outro}"), "") == s {
             set_setting(&format!("atalho_{outro}"), "");
         }

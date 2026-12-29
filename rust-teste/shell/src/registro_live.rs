@@ -83,7 +83,9 @@ fn comeca_com(quem: &str, modo: &str, pedido: &str, voz: bool) {
     if !ativo() {
         return;
     }
-    termina(None, false, true); // 上一轮没收尾（被打断/异常）：补一条“已取消”的记录
+    // 上一轮开始新的一轮：已经有回答的按正常完成收尾；完全没有回答的才标记为取消
+    let anterior_cancelada = trava().as_ref().map(|t| t.resposta.trim().is_empty()).unwrap_or(false);
+    termina(None, false, anterior_cancelada);
     let (provedor, modelo) = meta_live();
     let t = Turno {
         quem: quem.to_string(),
@@ -106,31 +108,61 @@ fn trava() -> std::sync::MutexGuard<'static, Option<Turno>> {
     ATUAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 判断实时转写的新片段是不是同一句话的延续（而不是新一轮发言）。
+/// 同一句是累计整句（新文本包含旧文本，或旧文本包含新文本）或开头大部分相同；
+/// 仅靠时间间隔会把用户紧接着说的“嗯好/现在/关闭”等新一轮发言并进上一轮，导致回答被拼接、问句被覆盖。
+fn mesma_fala(anterior: &str, novo: &str) -> bool {
+    let a = anterior.trim();
+    let b = novo.trim();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b || a.starts_with(b) || b.starts_with(a) {
+        return true;
+    }
+    let ca: Vec<char> = a.chars().collect();
+    let cb: Vec<char> = b.chars().collect();
+    let min = ca.len().min(cb.len());
+    if min < 2 {
+        return false;
+    }
+    let pref = ca.iter().zip(cb.iter()).take_while(|(x, y)| x == y).count();
+    pref * 3 >= min * 2
+}
+
 static ULTIMO_INICIO: Mutex<Option<Instant>> = Mutex::new(None);
-/// 实时路径的转写是一小段一小段来的：同一句话里只开一次记录（`gap_ms` 内的都算同一句），
-/// 后面的片段只更新问句内容，避免一句话生成几十条记录。
+/// 实时路径的转写是一小段一小段来的：同一句话里只开一次记录，后面的片段只更新问句内容，
+/// 避免一句话生成几十条记录；但间隔内出现不相干的新发言必须开新一轮，不能把两轮的回答拼在一起。
 pub fn comeca_fala(quem: &str, modo: &str, pedido: &str, gap_ms: u64) {
     if !ativo() {
         return;
     }
     let agora = Instant::now();
     let mut ultimo = ULTIMO_INICIO.lock().unwrap_or_else(|e| e.into_inner());
-    let novo = match *ultimo {
-        Some(t) => agora.duration_since(t).as_millis() as u64 > gap_ms,
-        None => true,
+    let perto = match *ultimo {
+        Some(t) => agora.duration_since(t).as_millis() as u64 <= gap_ms,
+        None => false,
     };
-    if novo || trava().is_none() {
+    let continua = {
+        let g = trava();
+        match g.as_ref() {
+            Some(t) => perto && mesma_fala(&t.pedido, pedido),
+            None => false,
+        }
+    };
+    if continua {
         *ultimo = Some(agora);
-        comeca_com(quem, modo, pedido, true);
-    } else {
-        // 同一句的后半段：把问句补全（实时模型的转写是累计整句，直接替换更准）
         if let Some(t) = trava().as_mut() {
             let p = pedido.trim();
             if !p.is_empty() && p.chars().count() >= t.pedido.chars().count() {
                 t.pedido = p.to_string();
             }
         }
+        return;
     }
+    *ultimo = Some(agora);
+    drop(ultimo);
+    comeca_com(quem, modo, pedido, true);
 }
 
 /// 非实时路径拿到真实的服务商/模型后补上
@@ -271,12 +303,23 @@ pub fn inicia() {
 
 #[cfg(test)]
 mod tests {
-    use super::caminho_da_captura;
+    use super::{caminho_da_captura, mesma_fala};
 
     #[test]
     fn extrai_o_caminho_da_captura() {
         let s = "screenshot saved: C:\\Users\\a\\Pictures\\Nova截图\\截图-1.png\nimage=1920x1080 region=0,0,1920,1080";
         assert_eq!(caminho_da_captura(s).as_deref(), Some("C:\\Users\\a\\Pictures\\Nova截图\\截图-1.png"));
         assert!(caminho_da_captura("ERROR: could not capture").is_none());
+    }
+
+    #[test]
+    fn mesma_fala_agrupa_so_a_mesma_frase() {
+        assert!(mesma_fala("打开微信", "打开微信"));
+        assert!(mesma_fala("打开微", "打开微信"));
+        assert!(mesma_fala("打开微信然后发消息", "打开微信"));
+        // 紧接着的新一轮发言不能被并进上一轮（否则回答被拼接、问句被覆盖）
+        assert!(!mesma_fala("打开备忘录", "现在"));
+        assert!(!mesma_fala("最毒的是吧", "现在。"));
+        assert!(!mesma_fala("", "在吗"));
     }
 }

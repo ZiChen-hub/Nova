@@ -8,7 +8,7 @@ use std::sync::RwLock;
 use crate::shell;
 
 /// as ações, na mesma ordem dos Ajustes (o índice + 1 é o código guardado no gancho; 0 = nada)
-pub const ACOES: [&str; 14] = ["launchpad", "spotlight", "mission", "siri", "ilha_ia", "central", "notificacoes", "ajustes", "finder", "mesa", "captura", "monitor", "bloquear", "estante"];
+pub const ACOES: [&str; 15] = ["launchpad", "spotlight", "mission", "siri", "ilha_ia", "central", "notificacoes", "ajustes", "finder", "mesa", "captura", "monitor", "bloquear", "estante", "registro"];
 
 pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;
@@ -48,7 +48,9 @@ pub fn le(s: &str) -> Option<(u8, u32)> {
 pub fn recarregar() {
     let mut v = Vec::new();
     for (i, a) in ACOES.iter().enumerate() {
-        if let Some((mods, vk)) = le(&shell::setting(&format!("atalho_{a}"), "")) {
+        // 记录面板默认 Ctrl+Alt+R（VK_R = 82，可在 设置 > 键盘 > 快捷键 里改）；其它动作默认未绑定
+        let padrao = if *a == "registro" { "ctrl+alt+82" } else { "" };
+        if let Some((mods, vk)) = le(&shell::setting(&format!("atalho_{a}"), padrao)) {
             v.push(Atalho { mods, vk, acao: i as u8 + 1 });
         }
     }
@@ -144,6 +146,7 @@ mod tests {
     fn parses_custom_shortcut_with_modifiers() {
         assert_eq!(le("alt+32"), Some((ALT, 32)));
         assert_eq!(le("ctrl+shift+win+75"), Some((CTRL | SHIFT | WIN, 75)));
+        assert_eq!(le("ctrl+alt+82"), Some((CTRL | ALT, 82)));
         assert_eq!(le(""), None);
         assert_eq!(le("alt"), None);
     }

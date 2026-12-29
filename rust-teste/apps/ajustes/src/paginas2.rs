@@ -485,9 +485,12 @@ pub fn inteligencia() -> Page {
         r.push(toggle(
             "实时全双工会话总开关（Siri 与 Jarvis 共用）",
             is1("ilha_live", "0"),
-            flag_set("ilha_live"),
+            flag_set_rb("ilha_live"),
             "开启后：Siri 和 Jarvis 无论语音还是打字都走本组的实时模型。Jarvis 直接播放模型返回的音频并同步显示流式字幕；Siri 不播放音频，只显示流式文字。关闭后：语音输入走下方单独配置的语音识别（Whisper/Groq），Jarvis 的语音输出走单独配置的语音引擎/音色/语速/音调。",
         ));
+        // 只在开启时才展示实时模式的全部子选项；关闭时折叠为一句提示，避免占满页面
+        let vivo = setting("ilha_live", "0") == "1";
+        if vivo {
         r.push(popup(
             "实时服务商",
             &["Gemini Live（Google · 需要代理）", "通义千问 Qwen-Omni-Realtime（阿里云百炼 · 国内直连）", "豆包实时（火山引擎 · 国内直连）", "OpenAI Realtime（需外网）"],
@@ -622,7 +625,10 @@ pub fn inteligencia() -> Page {
                 }));
             });
         }, "用当前服务商、模型与 Key 测试一次实时握手（约 8 秒），结果以弹窗显示，不会打开终端窗口。"));
-        p.groups.push(g(r, "实时全双工会话（Realtime · 全双工多模态）", "麦克风和屏幕会持续发送到所选服务商。Key 加密保存在当前 Windows 账户中，不会上传到任何仓库；缺 Key 时会提示并保持原模式。"));
+        } else {
+            r.push(note("实时全双工已关闭：当前走上方「大脑服务与模型」与下方「Jarvis 专属」里的语音识别（Whisper / Groq）和语音引擎。打开上面的总开关后，这里会展开实时服务商、API Key、实时模型、音色、插话打断、会话时长与连接测试等选项；同时非实时专用的语音输出与识别选项会自动收起。"));
+        }
+        p.groups.push(g(r, "实时全双工会话（Realtime · 全双工多模态）", if vivo { "麦克风和屏幕会持续发送到所选服务商。Key 加密保存在当前 Windows 账户中，不会上传到任何仓库；缺 Key 时会提示并保持原模式。" } else { "当前为关闭状态，仅显示总开关；开启后才有实时模型相关选项。" }));
     }
     {
         // 麦克风选择 + 电平检测（SayHand mic 思路，设置即时生效）
@@ -1209,6 +1215,9 @@ fn busca_vozes_api(fish: bool) {
 pub fn assistente_voz_rows() -> Vec<Row> {
         let mut ia = vec![toggle("启用语音助手（总开关，与灵动岛同步）", is1("ilha_ia", "0"), flag_set_rb("ilha_ia"), "打开或关闭语音助手 Jarvis 与 Siri。按 Win+J 或点击麦克风说话：会聆听、语音回答，并打开应用/网站、搜索、控制音乐、音量与计时器。实时全双工开关打开时，语音与打字都走上方的实时模型；关闭时语音输入用下方单独配置的识别。")];
         if setting("ilha_ia", "0") == "1" {
+            // 实时全双工开启时，语音输出与语音识别都由实时模型接管：非实时专用的子选项折叠隐藏
+            let vivo = setting("ilha_live", "0") == "1";
+            if !vivo {
             ia.push(toggle("朗读回复", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), "关闭实时全双工开关时，Jarvis 的语音输出使用这里的语音引擎、音色、语速与音调。"));
             if setting("ilha_ia_voz", "1") == "1" {
                 // 语音引擎：Windows 本地、Edge Neural（免费）、Gemini/OpenAI/Azure/Fish/ElevenLabs 云端、Piper 本地
@@ -1358,6 +1367,9 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 }, |i| set_setting("ilha_ia_voz_tom", TONS[(i.max(0) as usize).min(TONS.len() - 1)].0)));
                 ia.push(toggle("表现力语调", || setting("ilha_ia_voz_expressivo", "1") != "0", flag_set_rb("ilha_ia_voz_expressivo"), "根据标点与句式变化语气：逗号、句号处停顿，感叹句与疑问句加强语气；云端语音模型还会使用更自然温暖的风格。建议开启。"));
             }
+            } else {
+                ia.push(note("实时全双工会话已开启：Jarvis 的语音输出由实时模型直接生成并播放，音色在「实时全双工会话」分组里设置；关闭实时总开关后，这里会重新显示「朗读回复」、语音引擎、音色、语速与音调等非实时选项。"));
+            }
             // o nome é livre (pedido de 01/12/2026): é o que aparece na ilha, o que ela escuta e como a IA se apresenta
             let nome_ia = setting("ilha_ia_nome", "Hey Siri");
             let n2 = nome_ia.clone();
@@ -1378,6 +1390,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
             // como entender o que a pessoa fala (01/12/2026: o reconhecimento do Windows voltava vazio no PC do usuário;
             // 02/12/2026, build-63: a OpenAI sem crédito. Agora o padrão é grátis: o Whisper no PC e o Groq de reserva)
             // 语音识别：统一走本地 Whisper（或 Groq 云端）；不再提供会弹出 Windows 语音访问悬浮条的「Windows 语音识别」
+            if !vivo {
             const OUVIR: [&str; 6] = ["auto", "whisper", "groq", "qwen", "openai", "gemini"];
             ia.push(popup("语音识别（关闭实时全双工时使用）", &["自动（优先本机 Whisper，其次 Groq/Qwen）", "Whisper（本机，免费）", "Groq（云端，免费）", "Qwen3-ASR（阿里云百炼，中文更准）", "OpenAI", "Gemini"], || {
                 let v = setting("ilha_ia_ouvir", "auto");
@@ -1460,6 +1473,9 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     rebuild();
                 }, &rot));
                 ia.push(note("Groq 使用云端 Whisper 转写，在 console.groq.com（API Keys）注册即可免费使用。复制 Key 后点击「粘贴 Key」，会加密保存在本机。若所选识别方式失败（没额度、限流或断网），会自动切到下一个免费方式并提示。"));
+            }
+            } else {
+                ia.push(note("实时全双工会话已开启：语音识别由实时模型处理，无需在此选择 Whisper / Groq / Qwen3-ASR；关闭实时总开关后，这里会重新显示语音识别引擎、Whisper 模型与云端备用 Key 等选项。"));
             }
             // 本地声纹识别与白名单：只有录入的声音能触发 Jarvis/Siri（房间里的其他人、电视、音乐会被过滤）
             ia.push(toggle("声纹白名单（本地声纹）", is1("ilha_voz_whitelist", "0"), flag_set_rb("ilha_voz_whitelist"), "开启后只有已录入声纹的声音才会被识别：房间里的其他人说话、电视或音乐声会在本机被过滤掉（实时模式与非实时模式都生效；不足 1 秒的短指令如“在吗”不做声纹拦截以免误杀；叫名字唤醒本身也不做声纹拦截）。声纹只保存在本机 %APPDATA%\\Shell\\vozprint.txt，不上传。未录入声纹或关闭开关时不过滤。"));
@@ -1548,8 +1564,10 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 }, ""));
             }
             ia.push(note("声纹识别完全在本机运行（3D-Speaker CAM++ 预训练神经网络声纹，ONNX Runtime 推理；找不到模型文件时退回本地 MFCC），不会上传录音。它比旧版 MFCC 精准得多，能明显区分本人与其他人；用于区分“是不是白名单里的人”，不是安全级身份认证。录入时会自动过滤平稳噪声，并生成 0.92x/1.08x 音高与语速增强模板，覆盖同一人变粗、变细、变沉、变快、变慢时的声音；建议在不同的语调/语速下多次录入同名追加样本。实时模式首次说话约增加 0.8–1.6 秒判定延迟；不足 0.8 秒的短指令直接放行；只有明显不像白名单里的声音才会在实时会话中被替换为静音。若之前录入过旧版声纹，请删除后重新录入一次。实时模式下 Jarvis 播报时麦克风会自动静音（半双工防回声），因此它说话时不会重复回答，也不能插话——等它说完再说。录入或删除声纹后，已经开着的实时会话需要重新打开才生效（非实时模式立即生效）。"));
-            ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
-            ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
+            if !vivo {
+                ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
+                ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
+            }
             ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求；后台长任务可委托本机的 DSH（DeepSeek Harness）或 Trae CN 智能体执行。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));
             if setting("ilha_ia_agente", "0") == "1" {
                 ia.push(toggle("API 服务也启用 Agent 模式", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "选择 Groq、OpenAI、OpenRouter、Mistral、DeepSeek、xAI 或 LM Studio（不含 Gemini）时，AI 也可以在本机运行 PowerShell 命令。删除、覆盖、卸载或修改系统等命令只有在你于对话中确认后才会执行。小模型更容易出错，请只在信任所提请求时开启。"));
@@ -1585,6 +1603,8 @@ fn reparte_voz(ia: Vec<Row>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
                 continue;
             }
             "朗读回复" => atual = 0,
+            "助手名字" => atual = 1,
+            "声纹白名单（本地声纹）" => atual = 1,
             "语音识别（关闭实时全双工时使用）" => atual = 1,
             "Agent 模式（代理执行）" => atual = 2,
             "叫名字唤醒" => atual = 1,
@@ -1811,46 +1831,51 @@ fn anotacoes_rows() -> Vec<Row> {
 
 fn registro_rows() -> Vec<Row> {
     let mut r = Vec::new();
+    let on = setting("ilha_registro", "1") != "0";
     r.push(toggle(
         "记录 Jarvis 与 Siri 的对话与调用",
         is1("ilha_registro", "1"),
-        flag_set("ilha_registro"),
+        flag_set_rb("ilha_registro"),
         "关掉后不再写入新记录（已有记录保留，仍可在「记录」里查看与删除）。",
     ));
-    r.push(slider(
-        "保留天数（0 = 永久保留）",
-        0.0,
-        365.0,
-        || num("ilha_registro_dias", "90"),
-        |v| set_setting("ilha_registro_dias", &format!("{v:.0}")),
-        "0",
-        "365",
-    ));
-    r.push(toggle(
-        "记录工具参数与 PowerShell 命令（原样）",
-        is1("ilha_registro_cmd", "1"),
-        flag_set("ilha_registro_cmd"),
-        "开着时完整记录工具入参与命令，便于复盘；关掉只记工具名与返回，命令内容不落盘。",
-    ));
-    r.push(toggle(
-        "记录截图文件路径",
-        is1("ilha_registro_shot", "1"),
-        flag_set("ilha_registro_shot"),
-        "只记路径，不复制图片；在「记录」里点路径即可用图片查看器打开。",
-    ));
+    if on {
+        r.push(slider(
+            "保留天数（0 = 永久保留）",
+            0.0,
+            365.0,
+            || num("ilha_registro_dias", "90"),
+            |v| set_setting("ilha_registro_dias", &format!("{v:.0}")),
+            "0",
+            "365",
+        ));
+        r.push(toggle(
+            "记录工具参数与 PowerShell 命令（原样）",
+            is1("ilha_registro_cmd", "1"),
+            flag_set("ilha_registro_cmd"),
+            "开着时完整记录工具入参与命令，便于复盘；关掉只记工具名与返回，命令内容不落盘。",
+        ));
+        r.push(toggle(
+            "记录截图文件路径",
+            is1("ilha_registro_shot", "1"),
+            flag_set("ilha_registro_shot"),
+            "只记路径，不复制图片；在「记录」里点路径即可用图片查看器打开。",
+        ));
+    } else {
+        r.push(note("记录已关闭：不再写入新记录，已有记录仍可在「记录」面板中查看、删除或导出。重新打开上面的开关后，这里会出现保留天数、命令与截图记录等选项。"));
+    }
     r.push(button("打开「记录」", "打开", || {
         let exe = format!("{}\\NovaRegistro.exe", bin_dir());
         if !shell_open(&exe, None) {
             app2d::message_box("找不到 NovaRegistro.exe（请重新安装或更新 Nova）。", "Nova", MB_OK | MB_ICONERROR);
         }
-    }, "查看全部记录：可筛选、搜索、单条/多条删除、清空、导出 Markdown。"));
+    }, "查看全部记录：可筛选、搜索、勾选单条/多条删除、清空、导出 Markdown；默认快捷键 Ctrl+Alt+R。"));
     r.push(button("清空全部记录", "清空…", || {
         if app2d::message_box("清空所有对话与调用记录？此操作无法撤销。", "清空记录", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
             let _ = comum::registro::limpa();
             rebuild();
         }
     }, "相当于在「记录」面板里点“清空”，立即删除 registro-ia.jsonl。"));
-    r.push(note("记录保存在 %APPDATA%\\Shell\\registro-ia.jsonl（一轮一行，追加写）。默认保留 90 天，启动时与每 6 小时自动清理一次过期记录。面板会盯着这个文件，Jarvis / Siri 那边一有新记录就自动刷新。"));
+    r.push(note("记录保存在 %APPDATA%\\Shell\\registro-ia.jsonl（一轮一行，追加写）。默认保留 90 天，启动时与每 6 小时自动清理一次过期记录。面板会盯着这个文件，Jarvis / Siri 那边一有新记录就自动刷新。默认按 Ctrl+Alt+R 可直接打开记录面板（可在「键盘 > 快捷键」中修改）。"));
     r
 }
 
@@ -1869,11 +1894,12 @@ pub fn siri_jarvis() -> Page {
     }
     p.groups.extend(comum.groups);
     let (saida, entrada, controle) = reparte_voz(assistente_voz_rows());
+    let vivo = setting("ilha_live", "0") == "1";
     if !saida.is_empty() {
-        p.groups.push(g(saida, "Jarvis 专属 · 总开关与语音输出", "总开关与灵动岛里的「语音助手」是同一项。关闭实时全双工总开关时，Jarvis 的朗读使用这里的语音引擎、音色、语速与音调；开启后由实时模型直接输出音频。"));
+        p.groups.push(g(saida, "Jarvis 专属 · 总开关与语音输出", if vivo { "总开关与灵动岛里的「语音助手」是同一项。实时全双工会话已开启：Jarvis 的语音输出由实时模型直接生成并播放，非实时的语音引擎、音色、语速与音调选项已折叠隐藏；关闭实时总开关后会重新显示。" } else { "总开关与灵动岛里的「语音助手」是同一项。关闭实时全双工总开关时，Jarvis 的朗读使用这里的语音引擎、音色、语速与音调；开启后由实时模型直接输出音频。" }));
     }
     if !entrada.is_empty() {
-        p.groups.push(g(entrada, "Jarvis 专属 · 语音输入与识别", "关闭实时全双工总开关时，语音输入使用这里的语音识别（本机 Whisper 或云端 Groq）；声纹白名单（本地声纹）在实时与非实时模式下都生效，只识别已录入的声音；下方还有连续对话、说话打断与叫名字唤醒。"));
+        p.groups.push(g(entrada, "Jarvis 专属 · 语音输入与识别", if vivo { "实时全双工会话已开启：语音识别由实时模型处理，Whisper / Groq / Qwen3-ASR 相关选项已折叠隐藏；声纹白名单、助手名字与叫名字唤醒在实时模式下仍然生效。" } else { "关闭实时全双工总开关时，语音输入使用这里的语音识别（本机 Whisper 或云端 Groq）；声纹白名单（本地声纹）在实时与非实时模式下都生效，只识别已录入的声音；下方还有连续对话、说话打断与叫名字唤醒。" }));
     }
     if !controle.is_empty() {
         p.groups.push(g(controle, "电脑控制与安全（Siri 与 Jarvis 共用）", "Agent 模式、API 代理执行与电脑控制权限（只读 / 受限 / 完全控制）。权限同时约束 Jarvis 与 Siri。"));
@@ -1932,34 +1958,44 @@ pub fn siri_jarvis() -> Page {
         let ad1 = ad.clone();
         let mcp1 = mcp_p.clone();
         let plug1 = plug_d.clone();
-        let ext = vec![
+        let cdp_on = setting("ilha_browser_cdp", "1") != "0";
+        let mcp_on = setting("ilha_mcp", "1") != "0";
+        let mut ext = vec![
             toggle(
                 "浏览器 DOM/CDP 深度接入（实验性）",
                 is1("ilha_browser_cdp", "1"),
-                flag_set("ilha_browser_cdp"),
+                flag_set_rb("ilha_browser_cdp"),
                 "允许 Jarvis / Siri 通过 Chrome DevTools Protocol 读取网页 DOM、点击元素、填写表单与导航。会自动连接已开启调试端口的 Edge/Chrome；没有时由 browser_act action=open 启动独立配置目录 %LOCALAPPDATA%\\Nova\\browser-profile 的浏览器，不碰你日常浏览器的资料。",
             ),
             toggle(
                 "允许 MCP / 本地插件工具",
                 is1("ilha_mcp", "1"),
-                flag_set("ilha_mcp"),
+                flag_set_rb("ilha_mcp"),
                 "开启后 AI 可以用 mcp_list / mcp_call 调用 mcp.json 里配置的 MCP 服务器，用 plugin_list / plugin_call 调用本地脚本插件；调用受电脑控制权限等级限制并写入审计日志。",
             ),
-            button("MCP 配置文件（mcp.json）", "打开 / 编辑", move || {
+        ];
+        if cdp_on {
+            ext.push(note("浏览器工具：browser_state（连接/标签页状态）、browser_read（读取网页文本与编号 b1..bN 的 DOM 元素）、browser_act（open/navigate/click/type/press/select/scroll/back/forward/reload/eval/wait/screenshot）。优先用 browser_read 得到 target_id=bN 再点击，比在浏览器里猜像素坐标准确得多。"));
+        } else {
+            ext.push(note("浏览器 DOM/CDP 已关闭：browser_* 工具当前不可用，打开上面的开关后显示使用说明。"));
+        }
+        if mcp_on {
+            ext.push(button("MCP 配置文件（mcp.json）", "打开 / 编辑", move || {
                 let _ = std::fs::create_dir_all(format!("{ad1}\\Shell"));
                 if !std::path::Path::new(&mcp1).exists() {
                     let _ = std::fs::write(&mcp1, "{\n  \"servers\": {\n  }\n}\n");
                 }
                 let _ = shell_open(&mcp1, None);
-            }, "编辑 %APPDATA%\\Shell\\mcp.json 配置 MCP 服务器（stdio 命令、参数、环境变量、enabled）。"),
-            button("本地插件目录", "打开", move || {
+            }, "编辑 %APPDATA%\\Shell\\mcp.json 配置 MCP 服务器（stdio 命令、参数、环境变量、enabled）。"));
+            ext.push(button("本地插件目录", "打开", move || {
                 let _ = std::fs::create_dir_all(&plug1);
                 let _ = shell_open(&plug1, None);
-            }, "在 %APPDATA%\\Shell\\plugins\\ 放入 *.json 插件清单即可被 AI 发现与调用。"),
-            note("浏览器工具：browser_state（连接/标签页状态）、browser_read（读取网页文本与编号 b1..bN 的 DOM 元素）、browser_act（open/navigate/click/type/press/select/scroll/back/forward/reload/eval/wait/screenshot）。优先用 browser_read 得到 target_id=bN 再点击，比在浏览器里猜像素坐标准确得多。"),
-            note("MCP 配置示例：{\"servers\":{\"filesystem\":{\"command\":\"npx\",\"args\":[\"-y\",\"@modelcontextprotocol/server-filesystem\",\"C:\\\\Users\\\\你的用户名\"],\"env\":{},\"enabled\":true}}}；支持标准 MCP stdio JSON-RPC（initialize / tools/list / tools/call）。"),
-            note("本地插件清单示例（%APPDATA%\\Shell\\plugins\\hello.json）：{\"name\":\"hello\",\"description\":\"Say hello\",\"command\":\"powershell\",\"args\":[\"-NoProfile\",\"-File\",\"hello.ps1\"],\"timeout_sec\":30,\"enabled\":true}。调用时参数 JSON 通过环境变量 NOVA_PLUGIN_ARGS 和标准输入传入，标准输出作为结果返回。"),
-        ];
+            }, "在 %APPDATA%\\Shell\\plugins\\ 放入 *.json 插件清单即可被 AI 发现与调用。"));
+            ext.push(note("MCP 配置示例：{\"servers\":{\"filesystem\":{\"command\":\"npx\",\"args\":[\"-y\",\"@modelcontextprotocol/server-filesystem\",\"C:\\\\Users\\\\你的用户名\"],\"env\":{},\"enabled\":true}}}；支持标准 MCP stdio JSON-RPC（initialize / tools/list / tools/call）。"));
+            ext.push(note("本地插件清单示例（%APPDATA%\\Shell\\plugins\\hello.json）：{\"name\":\"hello\",\"description\":\"Say hello\",\"command\":\"powershell\",\"args\":[\"-NoProfile\",\"-File\",\"hello.ps1\"],\"timeout_sec\":30,\"enabled\":true}。调用时参数 JSON 通过环境变量 NOVA_PLUGIN_ARGS 和标准输入传入，标准输出作为结果返回。"));
+        } else {
+            ext.push(note("MCP / 本地插件已关闭：mcp_list、mcp_call、plugin_list、plugin_call 当前不可用，打开上面的开关后显示配置入口与说明。"));
+        }
         p.groups.push(g(ext, "浏览器与扩展（DOM/CDP · MCP · 插件）", "把 AI 的手从屏幕像素延伸到网页 DOM 与外部工具生态：CDP 浏览器深度接入、MCP 标准协议服务器、本地脚本插件。"));
     }
     // Siri 专属
