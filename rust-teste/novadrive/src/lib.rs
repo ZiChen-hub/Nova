@@ -42,7 +42,7 @@ pub enum Acao {
     RolarEm { x: i32, y: i32, para_cima: bool, passos: u32 },
     /// rolagem horizontal (para a direita = conteudo anda para a esquerda)
     RolarH { para_direita: bool, passos: u32 },
-    Arrastar { de: (i32, i32), ate: (i32, i32) },
+    Arrastar { de: (i32, i32), ate: (i32, i32), modo: Option<String>, espera_ms: u64 },
     FocarJanela { titulo: String },
     /// clica no elemento achado pelo texto (UI Automation primeiro, coordenada depois)
     ClickNoTexto { texto: String },
@@ -238,7 +238,7 @@ impl Motor {
             Acao::Rolar { para_cima, passos } => input::rolar(para_cima, passos),
             Acao::RolarEm { x, y, para_cima, passos } => input::rolar_em(x, y, para_cima, passos),
             Acao::RolarH { para_direita, passos } => input::rolar_h(para_direita, passos),
-            Acao::Arrastar { de, ate } => input::arrastar(de, ate),
+            Acao::Arrastar { de, ate, modo, espera_ms } => input::arrastar_ex(de, ate, modo.as_deref(), espera_ms),
             Acao::FocarJanela { titulo } => {
                 let h = uia::achar_janela(&titulo).ok_or_else(|| format!("no window titled {titulo}"))?;
                 uia::focar(h)?;

@@ -146,6 +146,11 @@ pub fn init() -> bool {
             crate::semaforo::forcar(crate::semaforo::Estado { liquid, aqua, leopard: e == "leopard", system1: e == "system1", ..Default::default() });
         }
         update_family();
+        // 语言热切换：所有 app2d 应用（Finder、记录、备忘录、终端等）每 900ms 检查一次 ajustes.txt 的 idioma=，
+        // 切换后立即重读语言并重绘，无需重启应用
+        if !modo_foto() {
+            let _ = SetTimer(None, 0, 900, Some(idioma_tick));
+        }
         true
     }
 }
@@ -1343,6 +1348,15 @@ pub fn set_app_setting(key: &str, v: &str) {
         if let Some(sh) = sh {
             let _ = PostMessageW(sh, reg_msg("ShellAjustesMudaram"), WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// 语言热切换：设置页改了 idioma= 后，所有常用 app2d 应用在下一次定时检查自动换语言并重绘
+unsafe extern "system" fn idioma_tick(_: HWND, _: u32, _: usize, _: u32) {
+    let antes = crate::idioma::current();
+    crate::idioma::reload();
+    if crate::idioma::current() != antes {
+        trocou_tema();
     }
 }
 

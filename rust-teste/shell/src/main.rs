@@ -203,6 +203,10 @@ fn main() {
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-regiao=")) {
         std::process::exit(visao::teste_regiao(out)); // 区域视觉输入自检：裁剪+放大+OCR+换算公式（SayHand crops）
     }
+    if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-icone=")) {
+        shell::load_settings();
+        std::process::exit(visao::teste_icone(q)); // 桌面图标整体定位自检
+    }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-live=")) {
         std::process::exit(ilha_live::teste(out)); // o modo ao vivo está configurado? (com chave, abre a sessão)
     }

@@ -477,13 +477,232 @@ fn detectar_controles(b: &Bruta, max: usize) -> Vec<(i32, i32, i32, i32)> {
     saida.into_iter().map(|(x, y, w, h)| (b.x + (x * s) as i32, b.y + (y * s) as i32, (w * s) as i32, (h * s) as i32)).collect()
 }
 
-fn frente() -> (String, String, i32, i32) {    let (mut titulo, mut proc_) = ("(none)".to_string(), String::new());
+fn frente() -> (String, String, i32, i32) {
+    let (mut titulo, mut proc_) = ("(none)".to_string(), String::new());
     if let Some(j) = nova_drive::uia::janelas().into_iter().find(|j| j.primeiro_plano) {
         titulo = j.titulo;
         proc_ = j.processo;
     }
     let (mx, my) = nova_drive::input::posicao();
     (titulo, proc_, mx, my)
+}
+
+/// Nova 自己的对话/面板/标注窗口矩形：定位文字、标注、OCR 列表时必须排除，
+/// 否则模型会把“发给它的那句话”里的词当成屏幕上的目标（历史上标注到对话框文字的根因）。
+pub(crate) fn retangulos_agente() -> Vec<(i32, i32, i32, i32)> {
+    use comum::windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use comum::windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowRect, IsWindowVisible};
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        if IsWindowVisible(h).as_bool() {
+            let mut classe = [0u16; 64];
+            let n = GetClassNameW(h, &mut classe) as usize;
+            let nome = String::from_utf16_lossy(&classe[..n]);
+            // 只排除真正的面板窗口：背景/遮罩窗口（ShellSiriFundo 等）和全屏标注浮层（NovaAnotar）不能算，
+            // 否则会把整块屏幕都排除掉
+            if matches!(nome.as_str(), "ShellSiri" | "ShellIlha" | "ShellAlerta") {
+                let mut r = RECT::default();
+                if GetWindowRect(h, &mut r).is_ok() {
+                    let (w, hh) = (r.right - r.left, r.bottom - r.top);
+                    if w > 20 && hh > 20 {
+                        let v = &mut *(l.0 as *mut Vec<(i32, i32, i32, i32)>);
+                        v.push((r.left, r.top, w, hh));
+                    }
+                }
+            }
+        }
+        BOOL(1)
+    }
+    let mut out: Vec<(i32, i32, i32, i32)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+/// 点是否落在 Nova 自己的界面里（Siri / Jarvis / 告警 / 标注）
+pub(crate) fn dentro_agente(x: i32, y: i32) -> bool {
+    retangulos_agente().iter().any(|r| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3)
+}
+
+/// 这个 OCR 行是否来自 Nova 自己的窗口（中心点判断）
+pub(crate) fn linha_nossa(l: &OcrLinha, rects: &[(i32, i32, i32, i32)]) -> bool {
+    let (cx, cy) = (l.x + l.w / 2, l.y + l.h / 2);
+    rects.iter().any(|r| cx >= r.0 && cx < r.0 + r.2 && cy >= r.1 && cy < r.1 + r.3)
+}
+
+/// 该点是不是桌面（Progman/WorkerW 或桌面图标列表）：桌面快捷方式标签用这个区分普通应用窗口文字
+pub(crate) fn ponto_e_desktop(x: i32, y: i32) -> bool {
+    use comum::windows::Win32::Foundation::{HWND, POINT};
+    use comum::windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT};
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        if h.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(h, GA_ROOT);
+        let alvo = if root.0.is_null() { h } else { root };
+        let mut classe = [0u16; 64];
+        let n = GetClassNameW(alvo, &mut classe) as usize;
+        let nome = String::from_utf16_lossy(&classe[..n]);
+        matches!(nome.as_str(), "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32")
+    }
+}
+
+/// 桌面快捷方式文字常被 OCR 读成 “微 信 」 n k / 微信。lnk / 微信 Ink”：去掉 .lnk/.exe 和 OCR 垃圾后匹配
+fn alvo_sem_ext(alvo: &str) -> String {
+    let mut a = normal(alvo);
+    for suf in ["lnk", "ink", "exe", "url"] {
+        if a.ends_with(suf) && a.len() > suf.len() + 1 {
+            a.truncate(a.len() - suf.len());
+        }
+    }
+    a
+}
+
+/// 判断一行 OCR 是不是目标桌面快捷方式的名称（允许 .lnk 被 OCR 读成 nk/ink 等垃圾后缀）
+fn casa_nome_icone(linha: &OcrLinha, alvo_norm: &str) -> Option<i32> {
+    if alvo_norm.is_empty() {
+        return None;
+    }
+    let n = normal(&linha.texto);
+    if n.is_empty() {
+        return None;
+    }
+    if let Some(resto) = n.strip_prefix(alvo_norm) {
+        // 完全匹配最好（0）；".lnk"/"nk"/"ink" 之类的小尾巴一样算同一名称
+        if resto.is_empty() {
+            return Some(0);
+        }
+        if resto.len() <= 4 && ["lnk", "ink", "nk", "1nk", "ln", "in"].contains(&resto) {
+            return Some(1);
+        }
+        // OCR 把 lnk 拆开/误识成其它 1~3 个字母时，只要尾巴很短也接受（中文名字本身已经足够唯一）
+        if resto.chars().all(|c| c.is_ascii_alphabetic()) && resto.len() <= 3 {
+            return Some(2);
+        }
+    }
+    // 反过来：OCR 把最后一个字吃掉/认错（例如 “微言」nk”）：允许少最后 1 个字符的强前缀
+    let chars: Vec<char> = alvo_norm.chars().collect();
+    if chars.len() >= 3 {
+        let prefixo: String = chars[..chars.len() - 1].iter().collect();
+        if n.starts_with(&prefixo) {
+            return Some(3);
+        }
+    }
+    None
+}
+
+/// 根据一个桌面图标名称的 OCR 行，组装「图标 + 名称」整体框
+fn caixa_de_rotulo_icone(linhas: &[OcrLinha], label: &OcrLinha) -> (i32, i32, i32, i32) {
+    let (lx, ly, lw, lh) = (label.x, label.y, label.w, label.h);
+    let lcx = lx + lw / 2;
+    // 先找上方已经存在的图标 OCR 框（常被识别成 116x116 的方块）；没有就按桌面网格推算图标框
+    let mut icone: Option<(i32, i32, i32, i32)> = None;
+    for l in linhas {
+        if l.w <= 0 || l.h <= 0 || (l.x == lx && l.y == ly) {
+            continue;
+        }
+        if l.w < lh * 2 || l.h < lh * 2 {
+            continue;
+        }
+        let aspect = l.w as f32 / l.h.max(1) as f32;
+        if !(0.55..=1.85).contains(&aspect) {
+            continue;
+        }
+        let bottom = l.y + l.h;
+        let gap = ly - bottom;
+        if gap < -lh || gap > (lh as f32 * 5.5).max(56.0) as i32 {
+            continue;
+        }
+        let ccx = l.x + l.w / 2;
+        if (ccx - lcx).abs() > (lw.max(l.h) as f32 * 1.3).max(40.0) as i32 {
+            continue;
+        }
+        if icone.is_none_or(|old| l.y > old.1) {
+            icone = Some((l.x, l.y, l.w, l.h));
+        }
+    }
+    let (ix, iy, iw, ih) = match icone {
+        Some(v) => v,
+        None => {
+            let tam = ((lw as f32 * 1.35).max(lh as f32 * 4.8)).max(48.0).round() as i32;
+            let gap = ((lh as f32) * 0.85).max(10.0).round() as i32;
+            let bottom = ly - gap;
+            (lcx - tam / 2, bottom - tam, tam, tam)
+        }
+    };
+    // 并集：图标框 + 名称框，再加一点留白（外层 mark 还会按设置的边距再扩）
+    let pad = ((lh as f32) * 0.25).clamp(4.0, 14.0).round() as i32;
+    let x0 = ix.min(lx) - pad;
+    let y0 = iy.min(ly) - pad;
+    let x1 = (ix + iw).max(lx + lw) + pad;
+    let y1 = (iy + ih).max(ly + lh) + pad;
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// 在屏幕上找桌面图标（含图标本体 + 名称的整体框）。返回整屏像素 (x,y,w,h,说明)。
+/// 微信/QQ 这类快捷方式：名称 OCR 框只是下方一行字，不能只标它；必须把上方图标一起框进来。
+pub(crate) fn caixa_icone_desktop(alvo: &str) -> Option<(i32, i32, i32, i32, String)> {
+    let alvo_norm = alvo_sem_ext(alvo);
+    if alvo_norm.is_empty() {
+        return None;
+    }
+    let m = mapa_atual(false)?;
+    let rects = retangulos_agente();
+    let mut candidatos: Vec<(i32, usize)> = Vec::new();
+    for (i, l) in m.linhas.iter().enumerate() {
+        if l.w <= 0 || l.h <= 0 || linha_nossa(l, &rects) {
+            continue;
+        }
+        let Some(sc) = casa_nome_icone(l, &alvo_norm) else { continue };
+        let (cx, cy) = (l.x + l.w / 2, l.y + l.h / 2);
+        if !ponto_e_desktop(cx, cy) {
+            continue;
+        }
+        candidatos.push((sc, i));
+    }
+    candidatos.sort_by_key(|x| (x.0, m.linhas[x.1].y, m.linhas[x.1].x));
+    for (_, i) in candidatos.into_iter().take(3) {
+        let label = &m.linhas[i];
+        let (x, y, w, h) = caixa_de_rotulo_icone(&m.linhas, label);
+        return Some((x, y, w, h, format!("desktop icon+label \"{}\"", label.texto.replace(' ', ""))));
+    }
+    None
+}
+
+/// 列出当前屏幕上所有桌面快捷方式的整体框（供 see 输出，让模型直接拿到包含图标的坐标）
+pub(crate) fn icones_desktop_visiveis(linhas: &[OcrLinha]) -> Vec<(String, (i32, i32, i32, i32))> {
+    let rects = retangulos_agente();
+    let mut out: Vec<(String, (i32, i32, i32, i32))> = Vec::new();
+    for l in linhas {
+        if l.w <= 0 || l.h <= 0 || linha_nossa(l, &rects) {
+            continue;
+        }
+        // 名称行通常比较扁；图标框接近正方形，跳过图标 OCR 框自身的噪声（“0”“囤”等）
+        if l.w >= l.h * 4 {
+            continue;
+        }
+        if l.h >= 40 && (l.w as f32 / l.h.max(1) as f32) >= 0.7 && (l.w as f32 / l.h.max(1) as f32) <= 1.5 {
+            continue;
+        }
+        let (cx, cy) = (l.x + l.w / 2, l.y + l.h / 2);
+        if !ponto_e_desktop(cx, cy) {
+            continue;
+        }
+        let nome = l.texto.replace(' ', "");
+        let box_ = caixa_de_rotulo_icone(linhas, l);
+        if box_.2 <= 0 || box_.3 <= 0 {
+            continue;
+        }
+        if out.iter().any(|(n, b)| *n == nome && (b.0 - box_.0).abs() < 8 && (b.1 - box_.1).abs() < 8) {
+            continue;
+        }
+        out.push((nome, box_));
+        if out.len() >= 30 {
+            break;
+        }
+    }
+    out
 }
 
 fn espera(t: &str) -> String {
@@ -549,9 +768,8 @@ pub(crate) fn vista_imprensa(x: i32, y: i32) -> Option<VistaRegiao> {
     let esc = unsafe { comum::windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
     let esc = esc.clamp(1.0, 3.0);
     let (rw, rh) = ((480.0 * esc).round() as i32, (270.0 * esc).round() as i32);
-    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    let x0 = (x - rw / 2).clamp(0, (sw - rw).max(0));
-    let y0 = (y - rh / 2).clamp(0, (sh - rh).max(0));
+    // 以点击点为中心、收进它所在的显示器（多屏混合 DPI 下点位可能在副屏负坐标区域）
+    let (x0, y0, rw, rh) = limitar_ao_monitor((x - rw / 2, y - rh / 2, rw, rh));
     let mut v = vista_da_regiao((x0, y0, rw, rh)).ok()?;
     v.foco = Some((x, y));
     Some(v)
@@ -664,6 +882,110 @@ fn recorta(r: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
     let x1 = (r.0 + r.2).min(vx + vw);
     let y1 = (r.1 + r.3).min(vy + vh);
     (x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+}
+
+/// 一块显示器（物理像素坐标 + 缩放百分比），思路来自 SayHand displays.rs
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Monitor {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    /// 缩放百分比：100 / 125 / 150 / 200...
+    pub escala: u32,
+    pub principal: bool,
+}
+
+impl Monitor {
+    pub fn contem(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w as i32 && y < self.y + self.h as i32
+    }
+}
+
+/// 枚举所有显示器（按主屏优先、从左到右从上到下），每块带物理矩形与 DPI 缩放
+pub(crate) fn monitores() -> Vec<Monitor> {
+    use comum::windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use comum::windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    use comum::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use comum::windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        let out = &mut *(l.0 as *mut Vec<Monitor>);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(m, &mut info).as_bool() {
+            let r = info.rcMonitor;
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            out.push(Monitor {
+                x: r.left,
+                y: r.top,
+                w: (r.right - r.left).max(0) as u32,
+                h: (r.bottom - r.top).max(0) as u32,
+                escala: ((dx * 100 + 48) / 96).max(50),
+                principal: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+        }
+        BOOL(1)
+    }
+    let mut v: Vec<Monitor> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
+    }
+    if v.is_empty() {
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN).max(1) as u32, GetSystemMetrics(SM_CYSCREEN).max(1) as u32) };
+        v.push(Monitor { x: 0, y: 0, w, h, escala: 100, principal: true });
+    }
+    v.sort_by_key(|m| (!m.principal, m.x, m.y));
+    v
+}
+
+/// 某点所在的显示器（混合 DPI 场景下换算截图/坐标归一时用）
+pub(crate) fn monitor_em(x: i32, y: i32) -> Option<Monitor> {
+    let ms = monitores();
+    ms.iter().find(|m| m.contem(x, y)).copied().or_else(|| ms.first().copied())
+}
+
+/// 多屏布局说明（给模型）：每块屏的物理坐标、尺寸和缩放，所有工具坐标都按这套物理虚拟桌面坐标
+pub(crate) fn layout_monitores() -> String {
+    let ms = monitores();
+    if ms.len() <= 1 {
+        let m = ms.first().copied().unwrap_or(Monitor { x: 0, y: 0, w: 1920, h: 1080, escala: 100, principal: true });
+        return format!(
+            "Display: 1 screen {}x{} at {},{} ({}% scaling). All screen coordinates are physical pixels of this desktop; screenshots may be downscaled for the picture, but OCR boxes and tool coordinates are always physical whole-screen pixels.",
+            m.w, m.h, m.x, m.y, m.escala
+        );
+    }
+    let mut s = format!("Displays: {} monitors (mixed DPI normalized to physical virtual-desktop pixels): ", ms.len());
+    for (i, m) in ms.iter().enumerate() {
+        if i > 0 {
+            s.push_str("; ");
+        }
+        s.push_str(&format!(
+            "screen {} {}at {},{} size {}x{} scaling {}%",
+            i + 1,
+            if m.principal { "(primary) " } else { "" },
+            m.x,
+            m.y,
+            m.w,
+            m.h,
+            m.escala
+        ));
+    }
+    s.push_str(". All coordinates in every tool (see/find/act/mark/zoom/drag) use these physical desktop pixels (origin of the virtual desktop is the top-left). When a picture is downscaled or enlarged, always convert back using the caption mapping and answer in whole-screen physical pixels.");
+    s
+}
+
+/// 把 (x,y,w,h) 收进它所在显示器的物理矩形（跨屏不同缩放时，区域放大/点击预览不会跑到另一块屏）
+pub(crate) fn limitar_ao_monitor(r: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let cx = r.0 + r.2 / 2;
+    let cy = r.1 + r.3 / 2;
+    if let Some(m) = monitor_em(cx, cy) {
+        let x0 = r.0.max(m.x);
+        let y0 = r.1.max(m.y);
+        let x1 = (r.0 + r.2).min(m.x + m.w as i32);
+        let y1 = (r.1 + r.3).min(m.y + m.h as i32);
+        return (x0, y0, (x1 - x0).max(0), (y1 - y0).max(0));
+    }
+    r
 }
 
 /// guarda uma leitura já feita (o drive_see aproveita a dele: achar por texto logo depois não repete o OCR)
@@ -785,10 +1107,11 @@ fn caixa_precisa(l: &OcrLinha, a: &str) -> Option<(i32, i32, i32, i32)> {
 
 fn casar(m: &Mapa, a: &str) -> Vec<OcrLinha> {
     let norm: Vec<String> = m.linhas.iter().map(|l| normal(&l.texto)).collect();
+    let rects = retangulos_agente();
     let mut out: Vec<OcrLinha> = Vec::new();
     for (i, l) in m.linhas.iter().enumerate() {
         let n = &norm[i];
-        if n.is_empty() {
+        if n.is_empty() || linha_nossa(l, &rects) {
             continue;
         }
         if n.contains(a) {
@@ -1426,6 +1749,8 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
         fg,
         proc_
     );
+    t.push_str(&layout_monitores());
+    t.push('\n');
     // registra a observação no histórico ambiente (datado de agora, texto completo)
     {
         let mut q = obs_q().lock().unwrap();
@@ -1462,14 +1787,25 @@ pub(crate) fn ferramenta_see(args: &str) -> Ver {
             }
         } else {
             t.push_str("OCR lines (screen pixels x,y,w,h; click center = x+w/2, y+h/2; drive_act target=... can click any of them):\n");
+            let rects = retangulos_agente();
             let mut n = 0;
             for l in &o.linhas {
+                if linha_nossa(l, &rects) {
+                    continue; // 不把自己对话窗口里的文字列给模型，避免把聊天内容当成屏幕目标
+                }
                 if n >= 180 || t.chars().count() > 9000 {
                     t.push_str("... (more lines omitted; pass region=[x,y,w,h] to zoom in)\n");
                     break;
                 }
                 t.push_str(&format!("[{},{}, {},{}] {}\n", l.x, l.y, l.w, l.h, espera(&l.texto)));
                 n += 1;
+            }
+            let icones = icones_desktop_visiveis(&o.linhas);
+            if !icones.is_empty() {
+                t.push_str("\nDesktop shortcuts (WHOLE box = icon above + name below; these boxes are for annotating the whole shortcut):\n");
+                for (nome, (x, y, w, h)) in icones {
+                    t.push_str(&format!("[{}] \"{}\" whole box {},{} {}x{} (center {},{})\n", "desktop icon", nome, x, y, w, h, x + w / 2, y + h / 2));
+                }
             }
         }
     }
@@ -2299,6 +2635,31 @@ pub(crate) fn ferramenta_watch(args: &str) -> String {
     s
 }
 
+/// --teste-icone=<名字>|<结果文件>：验证桌面快捷方式「图标+名称」整体定位（标注/点击自检）
+pub(crate) fn teste_icone(arg: &str) -> i32 {
+    let (nome, saida) = arg.split_once('|').unwrap_or((arg, ""));
+    let mut s = format!("target=\"{nome}\"\n");
+    let map = mapa_atual(true);
+    if let Some(m) = map.as_ref() {
+        s.push_str(&format!("ocr_lines={}\n", m.linhas.len()));
+        let icones = icones_desktop_visiveis(&m.linhas);
+        s.push_str(&format!("desktop_icons={}\n", icones.len()));
+        for (n, (x, y, w, h)) in icones.iter().take(30) {
+            s.push_str(&format!("  \"{n}\" whole_box={x},{y},{w},{h} center={},{}\n", x + w / 2, y + h / 2));
+        }
+    } else {
+        s.push_str("ocr_failed\n");
+    }
+    match caixa_icone_desktop(nome) {
+        Some((x, y, w, h, desc)) => s.push_str(&format!("RESULT={x},{y},{w},{h} ({desc}) center={},{}\n", x + w / 2, y + h / 2)),
+        None => s.push_str("RESULT=none\n"),
+    }
+    if !saida.is_empty() {
+        let _ = std::fs::write(saida, &s);
+    }
+    0
+}
+
 /// 区域视觉输入：放大查看某个区域（小按钮/小字）。把这块区域单独截成放大图（3 倍以内）连同换算说明交给视觉模型，
 /// OCR 框已经换算回整屏像素；坐标永远按整屏算（SayHand look_closer / crops 思路）。
 pub(crate) fn ferramenta_zoom(args: &str) -> Ver {
@@ -2344,7 +2705,8 @@ pub(crate) fn ferramenta_zoom(args: &str) -> Ver {
         t.push_str("OCR: no text recognized in this region (use the enlarged picture if you have vision, or see/read)\n");
     } else {
         t.push_str("OCR lines (screen pixels x,y,w,h; click center = x+w/2, y+h/2; word boxes are more precise for small buttons):\n");
-        for l in vista.linhas.iter().take(120) {
+        let rects = retangulos_agente();
+        for l in vista.linhas.iter().filter(|l| !linha_nossa(l, &rects)).take(120) {
             t.push_str(&format!("[{},{}, {},{}] {}\n", l.x, l.y, l.w, l.h, espera(&l.texto)));
             if vista.linhas.len() <= 12 && l.palavras.len() > 1 {
                 let ws: Vec<String> = l.palavras.iter().map(|p| format!("\"{}\" {},{} {}x{}", p.texto, p.x, p.y, p.w, p.h)).collect();
@@ -2565,6 +2927,29 @@ mod testes {
         assert_eq!(normal("文 件 编 辑"), "文件编辑");
         assert_eq!(normal("Send"), "send");
         assert_eq!(normal("Ação Rápida!"), "acaorapida");
+    }
+
+    #[test]
+    fn icone_desktop_junta_icone_e_nome_como_um_so_alvo() {
+        // 用户机器上的真实 OCR：桌面图标「微信」被识别成 116x116 的方块，名称行被读成 “微 信 」 n k”
+        let linhas = vec![
+            OcrLinha { x: 364, y: 300, w: 116, h: 116, texto: "囤".into(), palavras: Vec::new() },
+            OcrLinha { x: 379, y: 443, w: 86, h: 23, texto: "微 信 」 n k".into(), palavras: Vec::new() },
+        ];
+        assert_eq!(casa_nome_icone(&linhas[1], &alvo_sem_ext("微信")), Some(1));
+        let (x, y, w, h) = caixa_de_rotulo_icone(&linhas, &linhas[1]);
+        // 整体框必须同时覆盖上方图标本体和下方名称，不能只框名称那一行
+        assert!(x <= 364 && y <= 300, "box={x},{y},{w},{h}");
+        assert!(x + w >= 480 && y + h >= 466, "box={x},{y},{w},{h}");
+        // 没有识别到图标框时按桌面网格推算图标框，依然要包含图标 + 名称
+        let so_nome = vec![OcrLinha { x: 384, y: 878, w: 76, h: 21, texto: "QQ.Ink".into(), palavras: Vec::new() }];
+        assert_eq!(casa_nome_icone(&so_nome[0], &alvo_sem_ext("QQ")), Some(1));
+        let (x2, y2, w2, h2) = caixa_de_rotulo_icone(&so_nome, &so_nome[0]);
+        assert!(y2 < 800 && y2 + h2 >= 899, "box={x2},{y2},{w2},{h2}");
+        assert!(w2 >= 76 && h2 > 90);
+        // 句中包含“微信”的普通文字不应被当成图标名
+        let frase = OcrLinha { x: 929, y: 585, w: 523, h: 23, texto: "我 问 的 是 微 信 这 个 客 户 端 在 哪 丿".into(), palavras: Vec::new() };
+        assert_eq!(casa_nome_icone(&frase, &alvo_sem_ext("微信")), None);
     }
     #[test]
     fn regiao_mudou_acha_a_caixa_e_ignora_cursor_piscando() {

@@ -457,6 +457,7 @@ fn transcreve_wake(trecho: &[u8], nome: &str) -> std::result::Result<String, Str
     let modo = shell::setting("ilha_ia_ouvir", "auto");
     let tem_qwen = !siri::le_chave_live_de("qwen").trim().is_empty();
     let mut qwen_txt: Option<String> = None;
+    let mut whisper_txt: Option<String> = None;
     if (modo == "qwen" || modo == "auto") && tem_qwen {
         if let Ok(t) = transcreve_qwen(&wav) {
             let t = limpa_whisper(&t);
@@ -483,12 +484,36 @@ fn transcreve_wake(trecho: &[u8], nome: &str) -> std::result::Result<String, Str
             if acha_nome(&w, nome).is_some() {
                 return Ok(w);
             }
-            if qwen_txt.as_ref().map_or(true, |q| q.trim().is_empty()) && !w.trim().is_empty() {
+            if !w.trim().is_empty() {
+                whisper_txt = Some(w);
+            }
+        }
+    }
+    // 短促的唤醒词在无提示自动语言下，Base 模型常把它转成空/碎片（日志里 0 letras 的情况很多）。
+    // 只对短片段且第一次转写为空/很短时再听一次：带名字提示词会把语言拉到 Nova 的语言，
+    // Whisper 会倾向输出“Jarvis/贾维斯”，明显提高“有时能叫醒、有时不能”的成功率；
+    // 长句子/正常中文闲聊不做第二次，避免环境声拖慢唤醒监听。
+    let dur_s = trecho.len() as f64 / 32000.0;
+    let transcricao_curta = [qwen_txt.as_deref(), whisper_txt.as_deref()]
+        .into_iter()
+        .flatten()
+        .all(|t| so_letras(t).chars().count() <= 4);
+    if dur_s <= 1.6 && transcricao_curta {
+        let dica = format!("{nome}, Hey {nome}, 贾维斯");
+        if let Ok(w) = whisper_texto(&wav, &dica) {
+            let w = limpa_whisper(&w);
+            if acha_nome(&w, nome).is_some() {
                 return Ok(w);
+            }
+            if whisper_txt.is_none() && qwen_txt.is_none() && !w.trim().is_empty() {
+                whisper_txt = Some(w);
             }
         }
     }
     if let Some(t) = qwen_txt {
+        return Ok(t);
+    }
+    if let Some(t) = whisper_txt {
         return Ok(t);
     }
     Err("sem transcrição".into())
@@ -595,6 +620,8 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
             "贾维斯", "贾维丝", "贾维思", "加维斯", "佳维斯", "嘉维斯", "杰维斯", "贾伟斯", "佳维丝", "加伟斯", "贾威斯", "贾为斯", "杰伟斯", "加韦斯", "贾韦斯", "佳伟斯", "贾维司",
             "贾尔维斯", "贾尔维丝", "贾而维斯", "加而维斯", "杰尔维斯", "贾瑞斯", "贾瑞丝", "贾瑞思", "加瑞斯", "加瑞思", "佳瑞斯", "佳瑞思", "杰瑞斯", "杰瑞丝", "贾锐斯", "贾睿斯", "加睿斯", "杰尔维丝", "贾伟丝",
             "查尔斯", "查尔思", "查尔丝", "查理斯", "加维思", "佳维思", "杰维思", "贾维诗", "加维诗", "贾唯斯", "佳唯斯", "贾薇斯",
+            "贾伟思", "加伟思", "佳伟思", "杰伟思", "嘉伟斯", "嘉维丝", "杰薇斯", "佳薇斯", "加薇斯", "贾尔威斯", "贾维尔", "贾伟尔",
+            "贾薇", "佳薇", "加薇", "贾威", "加威", "佳威", "杰威", "贾瑞", "加瑞", "佳瑞", "杰瑞",
         ];
         for al in aliases {
             if let Some(pos) = texto.find(al) {
@@ -619,20 +646,26 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
         let p1 = "贾加佳嘉家杰";
         let p2 = "维伟威薇唯微为韦瑞睿锐蕊";
         let p3 = "斯丝思司嘶四寺";
-        for i in 0..chars.len().saturating_sub(2) {
+        for i in 0..chars.len().saturating_sub(1) {
             // 只认开头附近的名字（前面只能有“嘿/嗯/你好/那个”等呼语）
             let pre: String = chars[..i].iter().collect();
             if !prefixo_chamada(&pre) {
                 break;
             }
-            if p1.contains(chars[i]) {
-                // 3 字（贾维斯）或中间带“尔/而”的 4 字（贾尔维斯）
-                if p2.contains(chars[i + 1]) && p3.contains(chars[i + 2]) {
+            if p1.contains(chars[i]) && p2.contains(chars[i + 1]) {
+                // 3 字（贾维斯）
+                if i + 2 < chars.len() && p3.contains(chars[i + 2]) {
                     let resto: String = chars[i + 3..].iter().collect();
                     return Some(limpa_resto(&resto));
                 }
+                // 中间带“尔/而”的 4 字（贾尔维斯）
                 if i + 3 < chars.len() && (chars[i + 1] == '尔' || chars[i + 1] == '而') && p2.contains(chars[i + 2]) && p3.contains(chars[i + 3]) {
                     let resto: String = chars[i + 4..].iter().collect();
+                    return Some(limpa_resto(&resto));
+                }
+                // Whisper 有时把末尾的“斯”吞掉，只给出“贾维/加伟/杰维”：下一字符是结尾或标点/空格时也算
+                if i + 2 >= chars.len() || !chars[i + 2].is_alphanumeric() {
+                    let resto: String = if i + 2 < chars.len() { chars[i + 2..].iter().collect() } else { String::new() };
                     return Some(limpa_resto(&resto));
                 }
             }
@@ -695,7 +728,8 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
     unsafe {
         let wf = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: 16000, nAvgBytesPerSec: 32000, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
         let mut wi = HWAVEIN::default();
-        if waveInOpen(Some(&mut wi), WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
+        // 用用户在设置里选择的麦克风（之前固定 WAVE_MAPPER，换麦克风后可能听不到或听错）
+        if waveInOpen(Some(&mut wi), comum::microfone::selecionado(), &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
             log!("voz: o microfone não abriu para esperar o nome");
             return 30000;
         }
@@ -750,12 +784,14 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             let rms = if a.is_empty() { 0.0 } else { (a.iter().map(|&x| x as f64 * x as f64).sum::<f64>() / a.len() as f64).sqrt() / 32768.0 };
             // o ruído da sala: desce na hora, sobe devagar
             piso = if rms < piso { rms.max(0.0002) } else { piso * 0.995 + rms * 0.005 };
-            let lim = (piso * 2.5).max(0.008); // piso maior: o ruído de sala não dispara mais transcrições (que viravam frases inventadas)
+            // 更灵敏的说话检测：轻声叫名字也能进入识别（原来 2.5x/0.008 容易把轻声“Jarvis”漏掉）；
+            // 后面的 fala_provavel 仍会挡掉稳态噪声，所以略降门限不会让空调声进 Whisper
+            let lim = (piso * 2.0).max(0.006);
             // a própria voz da Ilha falando não conta
             let fala_da_ilha = falando_agora();
             if !falando {
                 pre.push_back(pedaco);
-                if pre.len() > 3 {
+                if pre.len() > 5 {
                     pre.pop_front();
                 }
                 if rms > lim && !fala_da_ilha {
@@ -774,12 +810,12 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             fala.extend_from_slice(&pedaco);
             silencio = if rms > lim { 0 } else { silencio + 1 };
             let dur = fala.len() as f64 / 32000.0;
-            // 0,6 s de silêncio fecha o trecho; 6 s no máximo
-            if silencio >= 6 || dur >= 6.0 {
+            // 0,7 s de silêncio fecha o trecho (短促的 “Jarvis” 尾巴不被切掉); 6 s no máximo
+            if silencio >= 7 || dur >= 6.0 {
                 falando = false;
                 seguidos = 0;
                 let trecho = std::mem::take(&mut fala);
-                if dur < 0.4 || fala_da_ilha {
+                if dur < 0.3 || fala_da_ilha {
                     continue;
                 }
                 // 先做一个很便宜的“像不像人声”判断：空调/风扇/风扇式白噪声的能量包络几乎是平的，
@@ -870,7 +906,8 @@ fn fala_provavel(pcm: &[u8], lim: f64) -> bool {
     let var = altos.iter().map(|n| (n - media) * (n - media)).sum::<f64>() / altos.len() as f64;
     let cv = var.sqrt() / media; // 变异系数：稳态噪声 < 0.15，说话通常 > 0.25
     let pico = altos.iter().cloned().fold(0.0, f64::max);
-    pico > lim * 1.5 && pico > media * 1.2 && cv > 0.18
+    // 短促轻声的名字有时起伏没那么大：1.35x / cv 0.12 仍能挡住空调/风扇稳态噪声，又能放过小声叫名字
+    pico > lim * 1.35 && pico > media * 1.12 && cv > 0.12
 }
 /// usar o Whisper para o nome: ele está pronto e a pessoa não escolheu o reconhecimento do Windows
 fn palavra_pelo_whisper() -> bool {
@@ -932,7 +969,7 @@ fn vigia_interrupcao_laco(to: isize, msg_voz: u32, msg_int: u32, fg: i32, cad: V
     unsafe {
         let wf = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: 16000, nAvgBytesPerSec: 32000, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
         let mut wi = HWAVEIN::default();
-        if waveInOpen(Some(&mut wi), WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
+        if waveInOpen(Some(&mut wi), comum::microfone::selecionado(), &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR {
             return;
         }
         const N: usize = 8;
@@ -1105,5 +1142,18 @@ mod tests {
         assert!(eh_enchimento("嗯嗯"));
         assert!(!eh_enchimento("贾维斯"));
         assert!(!eh_enchimento("打开浏览器"));
+    }
+
+    #[test]
+    fn acha_nome_tolera_whisper_errors_e_fala_cortada() {
+        assert_eq!(acha_nome("Jarvis, what time is it?", "Jarvis").as_deref(), Some("what time is it"));
+        assert_eq!(acha_nome("javis open chrome", "Jarvis").as_deref(), Some("open chrome"));
+        assert_eq!(acha_nome("贾维斯，打开浏览器", "Jarvis").as_deref(), Some("打开浏览器"));
+        // Whisper 吞掉末尾“斯”的短叫法
+        assert_eq!(acha_nome("贾维，打开浏览器", "Jarvis").as_deref(), Some("打开浏览器"));
+        assert_eq!(acha_nome("加伟", "Jarvis").as_deref(), Some(""));
+        // 句中闲聊提到名字不算唤醒（避免误唤醒）
+        assert_eq!(acha_nome("今天我在看贾维斯的视频", "Jarvis"), None);
+        assert_eq!(acha_nome("打开浏览器", "Jarvis"), None);
     }
 }

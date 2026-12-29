@@ -1457,9 +1457,10 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                 ia.push(note("检测到旧版声纹档案：新版已改用神经网络声纹（3D-Speaker CAM++，更准更稳），旧档案与新版不兼容。在删除并重新录入之前不会过滤声音（避免误拦本人）。请点下方声纹后面的「删除」，再重新「录入新声纹」（说 4 秒左右平时说话的内容即可）。"));
             }
             if nomes.is_empty() {
-                ia.push(note("还没有录入声纹。点击下方「录入新声纹」，按提示连续说 3–4 秒话即可；可以录入多个（本人、家人等）。"));
+                ia.push(note("还没有录入声纹。点击下方「录入新声纹」，按提示先平常语调说 4 秒、再换一种语调/语速说 4 秒；可以为本人、家人分别录入。"));
             } else {
-                ia.push(note(&format!("已录入声纹：{}。", nomes.join("、"))));
+                let mostrar: Vec<String> = nomes.iter().map(|n| format!("{n}（{} 个模板）", comum::vozprint::total_do_nome(n))).collect();
+                ia.push(note(&format!("已录入声纹：{}。再次录入同名会追加不同语调/语速的模板，不会覆盖旧样本。", mostrar.join("、"))));
                 for nome in nomes {
                     let nome2 = nome.clone();
                     ia.push(button(&format!("声纹「{nome}」"), "删除", move || {
@@ -1471,7 +1472,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
             ia.push(button("录入新声纹", "录入…", || {
                 crate::ask_text(
                     "添加声纹",
-                    "输入这个声音的名字（例如：主人、女朋友）。点击「开始录音」并按提示对着麦克风连续说 3–4 秒话（建议用平时对 Jarvis 说话的音量和距离）。",
+                    "输入这个声音的名字（例如：主人、女朋友）。点击「开始录音」后连续说 8 秒：前 4 秒用平时语调，后 4 秒换一种语调或语速（更低沉/更明亮、更快/更慢均可），系统会自动提取多语调声纹模板；同名再次录入会追加样本。",
                     "开始录音",
                     false,
                     Rc::new(|t: String| {
@@ -1484,7 +1485,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                         let arq_c = arq.clone();
                         std::thread::spawn(move || {
                             unsafe {
-                                MessageBoxW(None, pc(&wz("点击「确定」后开始录音，请对着麦克风连续说 3–4 秒话（例如：你好，我是……）。")), pc(&wz("添加声纹")), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+                                MessageBoxW(None, pc(&wz("点击「确定」后开始录音（共 8 秒）：先按平时语调和音量说 4 秒（例如：你好，我是……），再换一种语调或语速（更低更沉/更轻更快）说 4 秒。系统会自动生成多语调声纹模板，之后按同样方式再次录入同名可继续追加样本。")), pc(&wz("添加声纹")), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
                             }
                             let _ = std::fs::remove_file(&arq_c);
                             use std::os::windows::process::CommandExt;
@@ -1497,7 +1498,7 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                                         match filho.try_wait() {
                                             Ok(Some(_)) => break,
                                             Ok(None) => {
-                                                if inicio.elapsed().as_secs() > 15 {
+                                                if inicio.elapsed().as_secs() > 25 {
                                                     let _ = filho.kill();
                                                     break;
                                                 }
@@ -1523,14 +1524,14 @@ pub fn assistente_voz_rows() -> Vec<Row> {
                     }),
                     "",
                 );
-            }, "按提示录一段 3–4 秒的人声，提取的声纹特征只保存在本机。"));
+            }, "按提示录 8 秒人声（平常语调 + 另一种语调/语速），自动提取多语调声纹模板；只保存在本机。"));
             if !comum::vozprint::perfis().is_empty() {
                 ia.push(button("删除全部声纹", "清空", || {
                     comum::vozprint::limpa();
                     rebuild();
                 }, ""));
             }
-            ia.push(note("声纹识别完全在本机运行（3D-Speaker CAM++ 预训练神经网络声纹，ONNX Runtime 推理；找不到模型文件时退回本地 MFCC），不会上传录音。它比旧版 MFCC 精准得多，能明显区分本人与其他人；用于区分“是不是白名单里的人”，不是安全级身份认证。实时模式首次说话约增加 1 秒判定延迟；不足 1 秒的短指令直接放行；只有明显不像白名单里的声音才会在实时会话中被替换为静音。若之前录入过旧版声纹，请删除后重新录入一次。实时模式下 Jarvis 播报时麦克风会自动静音（半双工防回声），因此它说话时不会重复回答，也不能插话——等它说完再说。录入或删除声纹后，已经开着的实时会话需要重新打开才生效（非实时模式立即生效）。"));
+            ia.push(note("声纹识别完全在本机运行（3D-Speaker CAM++ 预训练神经网络声纹，ONNX Runtime 推理；找不到模型文件时退回本地 MFCC），不会上传录音。它比旧版 MFCC 精准得多，能明显区分本人与其他人；用于区分“是不是白名单里的人”，不是安全级身份认证。录入时会自动过滤平稳噪声，并生成 0.92x/1.08x 音高与语速增强模板，覆盖同一人变粗、变细、变沉、变快、变慢时的声音；建议在不同的语调/语速下多次录入同名追加样本。实时模式首次说话约增加 0.8–1.6 秒判定延迟；不足 0.8 秒的短指令直接放行；只有明显不像白名单里的声音才会在实时会话中被替换为静音。若之前录入过旧版声纹，请删除后重新录入一次。实时模式下 Jarvis 播报时麦克风会自动静音（半双工防回声），因此它说话时不会重复回答，也不能插话——等它说完再说。录入或删除声纹后，已经开着的实时会话需要重新打开才生效（非实时模式立即生效）。"));
             ia.push(toggle("连续对话", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "回答结束后自动继续聆听，可以连续对话而不用再次唤醒。沉默、说“停一下”“再见”或关闭灵动岛时结束。"));
             ia.push(toggle("说话打断", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Jarvis 朗读时你开口说话，它会立刻停下并听你说的内容。外放音量较大时建议戴耳机，避免它被自己的声音打断。"));
             ia.push(toggle("Agent 模式（代理执行）", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "AI 可以在本机执行命令、打开程序、创建或修改文件来完成你的请求；后台长任务可委托本机的 DSH（DeepSeek Harness）或 Trae CN 智能体执行。删除、卸载、发送、购买等不可逆操作会先描述并请求确认。请只在信任所提请求时开启：它会使用你的 Windows 账户操作。"));

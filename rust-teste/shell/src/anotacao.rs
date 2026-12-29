@@ -387,6 +387,19 @@ struct Marca {
     centro: bool,
     estilo: Estilo,
     expira_em: u64,
+    grade: Option<Grade>,
+}
+
+/// 坐标系/网格标注：原点在 (ox,oy)，向右为 +X、向下为 +Y，每隔 step 像素一条线，major 间隔显示坐标标签
+#[derive(Clone, Debug)]
+struct Grade {
+    ox: f32,
+    oy: f32,
+    step: f32,
+    major: f32,
+    rotulos: bool,
+    linhas: bool,
+    pedido: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -529,10 +542,56 @@ fn parse_marca(v: &serde_json::Value, base: &Estilo) -> std::result::Result<Marc
     let e_caixa = matches!(tipo.as_str(), "circle" | "ellipse" | "oval" | "rect" | "box" | "highlight" | "underline" | "spotlight" | "focus");
     let e_linha = matches!(tipo.as_str(), "arrow" | "line");
     let e_texto = matches!(tipo.as_str(), "text" | "label" | "badge" | "pill" | "bubble");
+    let e_grade = matches!(tipo.as_str(), "grid" | "axes" | "eixos" | "coordinate_grid" | "coordinates" | "coordenadas" | "grade" | "坐标" | "坐标系");
+
+    // 坐标系 / 网格：用户说“以左上角为原点，向右 X 轴、向下 Y 轴，按像素画网格”
+    let mut grade: Option<Grade> = None;
+    if e_grade {
+        let (vx, vy, vw, vh) = tela_virtual();
+        let reg = v.get("region").or_else(|| v.get("area")).and_then(|r| r.as_array()).filter(|a| a.len() == 4);
+        let (rx, ry, rw, rh) = if let Some(a) = reg {
+            (
+                a[0].as_f64().unwrap_or(vx as f64) as f32,
+                a[1].as_f64().unwrap_or(vy as f64) as f32,
+                (a[2].as_f64().unwrap_or(vw as f64) as f32).max(1.0),
+                (a[3].as_f64().unwrap_or(vh as f64) as f32).max(1.0),
+            )
+        } else if let (Some(xx), Some(yy), Some(ww), Some(hh)) = (x, y, w, h) {
+            if ww > 1.0 && hh > 1.0 {
+                (xx, yy, ww, hh)
+            } else {
+                (vx as f32, vy as f32, vw as f32, vh as f32)
+            }
+        } else {
+            (vx as f32, vy as f32, vw as f32, vh as f32)
+        };
+        let pedido = num_campo(v, &["step", "passo", "spacing", "interval", "grid_size"]).unwrap_or(100.0).max(1.0);
+        let mut step = pedido;
+        // 整屏 1 像素网格会有数百万条线，任何 GPU/浮点绘制都画不出来；超过上限时自动放大步长并如实告知
+        let max_linhas = 360.0f32;
+        if (rw + rh) / step > max_linhas {
+            step = ((rw + rh) / max_linhas).ceil().max(step);
+        }
+        let mut major = num_campo(v, &["major", "major_step", "label_every", "rotulo_cada"]).unwrap_or(step * 5.0).max(step);
+        // 标签之间至少留约 64 像素（按标注缩放），避免数字糊成一片
+        let min_label = (64.0 * estilo.escala).max(step);
+        if major < min_label {
+            major = ((min_label / step).ceil() * step).max(step);
+        }
+        let ox = num_any(v, &["origin_x", "ox", "x0"]).unwrap_or(rx);
+        let oy = num_any(v, &["origin_y", "oy", "y0"]).unwrap_or(ry);
+        let rotulos = bool_campo(v, &["labels", "rotulos", "label", "show_labels"]).unwrap_or(true);
+        let linhas = !matches!(tipo.as_str(), "axes" | "eixos");
+        grade = Some(Grade { ox, oy, step, major, rotulos, linhas, pedido });
+        mx = rx;
+        my = ry;
+        mw = rw;
+        mh = rh;
+    }
 
     // 语义定位：模型把目标名放在 target（或旧格式的 text）里时，在真实屏幕上找，绝不直接相信模型猜的坐标。
     let mut alvo: Option<String> = target_field.clone();
-    if alvo.is_none() && !e_texto && !texto.is_empty() {
+    if alvo.is_none() && !e_texto && !e_grade && !texto.is_empty() {
         let sem_coord = x.is_none() || y.is_none() || w.is_none() || h.is_none();
         let sem_to = to_x.is_none() && to_y.is_none();
         if (e_linha && sem_to) || sem_coord || (x.unwrap_or(0.0) == 0.0 && y.unwrap_or(0.0) == 0.0 && (mw <= 1.0 || mh <= 1.0)) {
@@ -561,6 +620,9 @@ fn parse_marca(v: &serde_json::Value, base: &Estilo) -> std::result::Result<Marc
     }
 
     let mut ancora = texto_campo(v, &["posicao", "position", "anchor", "placement"]).to_lowercase().replace('-', "_").replace(' ', "_");
+    if e_grade {
+        ancora = "manual".into();
+    }
     if ancora.is_empty() && x.is_none() && y.is_none() && !resolvido {
         ancora = estilo.posicao.clone();
     }
@@ -672,6 +734,7 @@ fn parse_marca(v: &serde_json::Value, base: &Estilo) -> std::result::Result<Marc
         centro,
         estilo,
         expira_em,
+        grade,
     })
 }
 
@@ -683,6 +746,16 @@ fn tela_virtual() -> (i32, i32, i32, i32) {
         let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
         (vx, vy, vw, vh)
     }
+}
+
+/// 给模型的标注/定位规则（实时与非实时共用）：直击历史错误（标到对话框文字、只标名字不标图标、坐标系只画十字）
+pub(crate) fn regras_para_prompt() -> &'static str {
+    "\nANNOTATION & LOCATING RULES (must follow — the user tests these closely):\n\
+     - Desktop shortcuts (微信, QQ, Chrome, folders...): the target is the WHOLE shortcut = icon above + name below. Mark with target='<name>' — it resolves to the whole icon+label box automatically (also use the 'whole box' printed by find/see for desktop shortcuts). NEVER mark only the name text line, and NEVER mark a different icon below/above it. If you pass x,y,w,h for a desktop icon, the box must cover the icon AND its label.\n\
+     - NEVER use words from Nova's own chat/panel/dialog as the annotation target or coordinates. Nova's Siri/Jarvis windows are excluded from see/find OCR on purpose; do not copy coordinates from your own conversation text.\n\
+     - If you are not 100% sure where something is: call find(target) or see/zoom first, use the returned whole-screen pixel box, and check that the target name matches the user's intent (e.g. '微信' client on the desktop, not the word '微信' in a sentence). Do not guess coordinates from memory or from the downscaled image.\n\
+     - Coordinate system/grid request ('画坐标系/画网格/坐标轴/按像素画网格'): call mark with type='grid' (or type='axes' for axes only), e.g. {\"type\":\"grid\",\"step\":100,\"labels\":true}. The grid is anchored at the top-left (origin 0,0), +X to the right, +Y downward, with axes arrows and pixel coordinate labels. A 1-pixel grid over a 2880x1800 screen would be millions of lines and cannot be rendered; the tool automatically widens the step and reports the real step. For finer local grids pass region=[x,y,w,h] with a smaller step. Never answer a grid request with just two crossing lines.\n\
+     - Cross-app file moving: drag the file with mouse (drive_act action=drag, with from/to or from_target/to_target, optional copy=true for Ctrl-copy or move=true for Shift-move). For example: open Explorer at the source, drag the file icon from its whole row/icon box to the target app window/chat area; wait/hover briefly before release. Do not use PowerShell to copy/move when the user asked to drag it between apps."
 }
 
 /// 解析并显示标注：items 里每项支持 x,y,w,h / target / to_x,to_y / text，以及任意临时样式覆盖（颜色、背景、时长、字体...）
@@ -710,7 +783,7 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
         arr.into_iter().take(MAX_MARCAS).collect()
     };
     if itens.is_empty() {
-        return "ERROR: mark needs items:[{type:'circle|box|arrow|line|underline|text', target:'visible text' OR x,y,w,h from see/zoom, to_x,to_y, text, optional style overrides}]".into();
+        return "ERROR: mark needs items:[{type:'circle|box|arrow|line|underline|text|grid', target:'visible text' OR x,y,w,h from see/zoom, to_x,to_y, text, optional style overrides}]".into();
     }
     let mut novos = Vec::new();
     let mut erros = Vec::new();
@@ -739,6 +812,7 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
         return format!("ERROR: {}", erros.join("; "));
     }
     let n = novos.len();
+    let grade_info = novos.iter().filter_map(|m| m.grade.as_ref().map(|g| (g.pedido, g.step, g.major, g.ox, g.oy, g.linhas))).next();
     // replace=true：先清掉旧标注再画（用于“把字调大一点/换个颜色/换个位置”等临时调整，避免新旧重叠）
     if v.get("replace").or_else(|| v.get("substituir")).and_then(|x| x.as_bool()).unwrap_or(false) {
         trava_marcas().clear();
@@ -753,10 +827,23 @@ pub(crate) fn ferramenta_mark(args: &str) -> String {
     crate::shell::na_interface(Box::new(redesenha));
     crate::mouse_atalhos::atualizar_gancho(); // 有标注了：打开滚轮跟随（用户自己滚轮时标注跟着内容走）
     crate::log!("live: 屏幕标注 {n} 项（Nova 风格）");
+    let extra = match grade_info {
+        Some((pedido, step, major, ox, oy, linhas)) => {
+            let mut s = format!(
+                "; coordinate grid drawn: origin=({ox:.0},{oy:.0}), +X right, +Y down, {}spacing={step:.0}px, labels every {major:.0}px",
+                if linhas { "grid lines + " } else { "axes only, " }
+            );
+            if step > pedido * 1.01 {
+                s.push_str(&format!(" (requested step {pedido:.0}px is too dense to draw: whole-screen 1-pixel grid would be millions of lines; step automatically widened to {step:.0}px. For finer detail pass region=[x,y,w,h])"));
+            }
+            s
+        }
+        None => String::new(),
+    };
     if erros.is_empty() {
-        format!("marked {n} item(s) on screen (style is customizable in Settings or per call); use clear_marks to remove")
+        format!("marked {n} item(s) on screen{extra} (style is customizable in Settings or per call); use clear_marks to remove")
     } else {
-        format!("marked {n} item(s) on screen; skipped: {}", erros.join("; "))
+        format!("marked {n} item(s) on screen{extra}; skipped: {}", erros.join("; "))
     }
 }
 
@@ -1011,6 +1098,11 @@ fn draw_all(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, list: &[Marca], v
                     let _ = desenha_bolha(rt, br, m, &m.rotulo, fx, fy, vx as f32, vy as f32, vw as f32, vh as f32, true);
                 }
             }
+            "grid" | "axes" | "eixos" | "coordinate_grid" | "coordinates" | "coordenadas" | "grade" | "坐标" | "坐标系" => {
+                if let Some(g) = &m.grade {
+                    desenha_grade(rt, br, m, g, vx as f32, vy as f32, vw as f32, vh as f32);
+                }
+            }
             _ => {
                 // text/label/badge/pill/bubble 及未知类型都按文字气泡处理（未知但有框则按圆角框）
                 if m.tipo == "text" || m.tipo == "label" || m.tipo == "badge" || m.tipo == "pill" || m.tipo == "bubble" {
@@ -1043,6 +1135,129 @@ fn draw_all(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, list: &[Marca], v
         let _ = br.SetColor(&col(1.0, 1.0, 1.0, op));
         rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: py }, radiusX: 3.0, radiusY: 3.0 }, br);
     }
+    }
+}
+
+/// 坐标系网格：左上角为原点，向右 +X，向下 +Y；每隔 step 像素一条线，每隔 major 像素写坐标数字。
+/// 步长过小（例如整屏 1 像素 = 数百万条线）时解析阶段已自动放大到可绘制范围。
+fn desenha_grade(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, m: &Marca, g: &Grade, vx: f32, vy: f32, vw: f32, vh: f32) {
+    unsafe {
+        let e = &m.estilo;
+        let op = e.opacidade.clamp(0.2, 1.0);
+        let escala = e.escala.clamp(0.4, 2.4);
+        let cor = e.cor;
+        let cor2 = e.cor2;
+        let rx = (m.x - vx).max(0.0);
+        let ry = (m.y - vy).max(0.0);
+        let rw = m.w.min(vw);
+        let rh = m.h.min(vh);
+        if rw <= 2.0 || rh <= 2.0 {
+            return;
+        }
+        let ox = g.ox - vx;
+        let oy = g.oy - vy;
+        let step = g.step.max(1.0);
+        let major = g.major.max(step);
+        let x1 = rx + rw;
+        let y1 = ry + rh;
+        let lw_minor = (1.0 * escala).clamp(0.8, 2.0);
+        // 细网格线：用低透明度，避免盖住桌面内容
+        if g.linhas {
+            let _ = br.SetColor(&cor2.cor(op * 0.22));
+            let k0 = ((rx - ox) / step).ceil() as i64;
+            let k1 = ((x1 - ox) / step).floor() as i64;
+            for k in k0..=k1 {
+                if k == 0 {
+                    continue;
+                }
+                let x = ox + k as f32 * step;
+                if x >= rx && x <= x1 {
+                    rt.DrawLine(D2D_POINT_2F { x, y: ry }, D2D_POINT_2F { x, y: y1 }, br, lw_minor, None);
+                }
+            }
+            let k0 = ((ry - oy) / step).ceil() as i64;
+            let k1 = ((y1 - oy) / step).floor() as i64;
+            for k in k0..=k1 {
+                if k == 0 {
+                    continue;
+                }
+                let y = oy + k as f32 * step;
+                if y >= ry && y <= y1 {
+                    rt.DrawLine(D2D_POINT_2F { x: rx, y }, D2D_POINT_2F { x: x1, y }, br, lw_minor, None);
+                }
+            }
+        }
+        // 主刻度线（每 major 像素稍亮）
+        let _ = br.SetColor(&cor.cor(op * 0.42));
+        let mut k = ((rx - ox) / major).ceil() as i64;
+        while ox + k as f32 * major <= x1 {
+            let x = ox + k as f32 * major;
+            if x >= rx && x <= x1 && x != ox {
+                rt.DrawLine(D2D_POINT_2F { x, y: ry }, D2D_POINT_2F { x, y: y1 }, br, lw_minor * 1.4, None);
+            }
+            k += 1;
+        }
+        let mut k = ((ry - oy) / major).ceil() as i64;
+        while oy + k as f32 * major <= y1 {
+            let y = oy + k as f32 * major;
+            if y >= ry && y <= y1 && y != oy {
+                rt.DrawLine(D2D_POINT_2F { x: rx, y }, D2D_POINT_2F { x: x1, y }, br, lw_minor * 1.4, None);
+            }
+            k += 1;
+        }
+        let lw_eixo = (2.2 * escala).clamp(1.5, 5.0);
+        // X 轴：从原点向右
+        let _ = br.SetColor(&cor.cor(op * 0.30));
+        rt.DrawLine(D2D_POINT_2F { x: ox, y: oy }, D2D_POINT_2F { x: x1, y: oy }, br, lw_eixo + 3.0, None);
+        let _ = br.SetColor(&cor.cor(op));
+        rt.DrawLine(D2D_POINT_2F { x: ox, y: oy }, D2D_POINT_2F { x: x1, y: oy }, br, lw_eixo, None);
+        let ponta = (12.0 + lw_eixo * 2.5) * escala;
+        for s in [-0.42f32, 0.42] {
+            rt.DrawLine(D2D_POINT_2F { x: x1, y: oy }, D2D_POINT_2F { x: x1 - ponta * s.cos(), y: oy + ponta * s.sin() }, br, lw_eixo, None);
+        }
+        // Y 轴：从原点向下
+        let _ = br.SetColor(&cor.cor(op * 0.30));
+        rt.DrawLine(D2D_POINT_2F { x: ox, y: oy }, D2D_POINT_2F { x: ox, y: y1 }, br, lw_eixo + 3.0, None);
+        let _ = br.SetColor(&cor.cor(op));
+        rt.DrawLine(D2D_POINT_2F { x: ox, y: oy }, D2D_POINT_2F { x: ox, y: y1 }, br, lw_eixo, None);
+        for s in [-0.42f32, 0.42] {
+            rt.DrawLine(D2D_POINT_2F { x: ox, y: y1 }, D2D_POINT_2F { x: ox + ponta * s.sin(), y: y1 - ponta * s.cos() }, br, lw_eixo, None);
+        }
+        // 原点标记
+        let _ = br.SetColor(&cor.cor(op));
+        rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: ox, y: oy }, radiusX: (4.0 * escala).max(3.0), radiusY: (4.0 * escala).max(3.0) }, br);
+        if let Some(tf) = format_texto(&e.fonte, (11.0 * escala).clamp(9.0, 26.0), false) {
+            let mut rot = |txt: &str, x: f32, y: f32, c: Rgb| {
+                let tx = x.clamp(vx + 2.0, vx + vw - 90.0);
+                let ty = y.clamp(vy + 2.0, vy + vh - 20.0);
+                let r = rf(tx, ty, tx + 90.0, ty + 20.0);
+                let _ = br.SetColor(&col(0.0, 0.0, 0.0, op * 0.72));
+                rt.DrawText(&w(txt), &tf, &rf(tx + 1.0, ty + 1.0, tx + 91.0, ty + 21.0), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                let _ = br.SetColor(&c.cor(op));
+                rt.DrawText(&w(txt), &tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            };
+            rot("(0,0)", ox + 6.0 * escala, oy + 4.0 * escala, cor);
+            rot("X", x1 - 16.0 * escala, oy - 20.0 * escala, cor);
+            rot("Y", ox + 8.0 * escala, y1 - 20.0 * escala, cor);
+            if g.rotulos {
+                let mut k = ((rx - ox) / major).ceil() as i64;
+                while ox + k as f32 * major <= x1 {
+                    let x = ox + k as f32 * major;
+                    if x >= rx && x <= x1 && k != 0 {
+                        rot(&format!("{:.0}", k as f32 * major), x + 3.0, ry + 2.0, cor2);
+                    }
+                    k += 1;
+                }
+                let mut k = ((ry - oy) / major).ceil() as i64;
+                while oy + k as f32 * major <= y1 {
+                    let y = oy + k as f32 * major;
+                    if y >= ry && y <= y1 && k != 0 {
+                        rot(&format!("{:.0}", k as f32 * major), rx + 2.0, y + 2.0, cor2);
+                    }
+                    k += 1;
+                }
+            }
+        }
     }
 }
 
@@ -1248,6 +1463,23 @@ mod tests {
         assert_eq!(m.ancora, "center");
         assert_eq!(m.estilo.fonte_tam, 30.0);
         assert_eq!(m.tipo, "text");
+    }
+
+    #[test]
+    fn grade_limita_linhas_e_mantem_origem() {
+        let e = Estilo::default();
+        let v: serde_json::Value = serde_json::from_str(r##"{"type":"grid","step":1,"region":[0,0,2880,1800],"labels":true}"##).unwrap();
+        let m = parse_marca(&v, &e).unwrap();
+        let g = m.grade.expect("grade");
+        // 整屏 1 像素网格不能真的画 4680 条以上：步长自动放大，线数在可绘制范围内
+        assert!(g.step > 1.0);
+        assert!((m.w as f32 + m.h as f32) / g.step <= 361.0);
+        assert_eq!((g.ox, g.oy), (0.0, 0.0));
+        assert!(g.linhas);
+        let m2 = parse_marca(&serde_json::from_str::<serde_json::Value>(r##"{"type":"axes","region":[10,20,800,600]}"##).unwrap(), &e).unwrap();
+        let g2 = m2.grade.unwrap();
+        assert_eq!((g2.ox, g2.oy), (10.0, 20.0));
+        assert!(!g2.linhas);
     }
 
     #[test]

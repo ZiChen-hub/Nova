@@ -72,7 +72,20 @@ pub fn descrever(acao: &Acao) -> String {
         Acao::Rolar { para_cima, passos } => format!("scroll {} {passos}", if *para_cima { "up" } else { "down" }),
         Acao::RolarEm { x, y, para_cima, passos } => format!("scroll {} {passos} at {x},{y}", if *para_cima { "up" } else { "down" }),
         Acao::RolarH { para_direita, passos } => format!("scroll {} {passos}", if *para_direita { "right" } else { "left" }),
-        Acao::Arrastar { de, ate } => format!("drag from {},{} to {},{}", de.0, de.1, ate.0, ate.1),
+        Acao::Arrastar { de, ate, modo, .. } => format!(
+            "drag from {},{} to {}{}{}",
+            de.0,
+            de.1,
+            ate.0,
+            ate.1,
+            if modo.as_deref() == Some("ctrl") {
+                " (copy: Ctrl)"
+            } else if modo.as_deref() == Some("shift") {
+                " (move: Shift)"
+            } else {
+                ""
+            }
+        ),
         Acao::FocarJanela { titulo } => format!("focus window \"{titulo}\""),
         Acao::Abrir(alvo) => format!("open \"{alvo}\""),
         Acao::EstadoJanela { titulo, estado } => format!("{estado} window \"{titulo}\""),

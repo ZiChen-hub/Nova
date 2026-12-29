@@ -1140,6 +1140,7 @@ pub fn sistema() -> String {
     t.push_str(&crate::assistente::contexto());
     t.push_str(&notas_tarefa_texto());
     t.push_str(&permissoes_texto());
+    t.push_str(crate::anotacao::regras_para_prompt());
     let (sw, sh) = unsafe {
         (
             comum::windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(comum::windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN),
@@ -1147,6 +1148,8 @@ pub fn sistema() -> String {
         )
     };
     t.push_str(&format!("\nCurrent screen resolution: {sw}x{sh} physical pixels (origin 0,0). For annotations at a screen position (center/top/bottom/corners or wherever the user says) prefer position='center|top|bottom|top_left|top_right|bottom_left|bottom_right|left|right' instead of guessing pixel numbers; for targets use target='visible text' or exact see/zoom/find coordinates. Temporary per-call style overrides in mark never change saved settings."));
+    t.push('\n');
+    t.push_str(&crate::visao::layout_monitores());
     comum::siri::com_instrucoes(&t)
 }
 
@@ -1202,6 +1205,7 @@ pub fn sistema_siri() -> String {
     t.push_str(&crate::assistente::contexto());
     t.push_str(&notas_tarefa_texto());
     t.push_str(&permissoes_texto());
+    t.push_str(crate::anotacao::regras_para_prompt());
     let (sw, sh) = unsafe {
         (
             comum::windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(comum::windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN),
@@ -1209,6 +1213,8 @@ pub fn sistema_siri() -> String {
         )
     };
     t.push_str(&format!("\nCurrent screen resolution: {sw}x{sh} physical pixels (origin 0,0). For annotations at a screen position (center/top/bottom/corners or wherever the user says) prefer position='center|top|bottom|top_left|top_right|bottom_left|bottom_right|left|right' instead of guessing pixel numbers; for targets use target='visible text' or exact see/zoom/find coordinates. Temporary per-call style overrides in mark never change saved settings."));
+    t.push('\n');
+    t.push_str(&crate::visao::layout_monitores());
     comum::siri::com_instrucoes(&t)
 }
 

@@ -335,6 +335,12 @@ pub(crate) fn apply_settings(read: SettingsRead) -> bool {
 
 pub fn load_settings() {
     if !read_settings().is_some_and(apply_settings) { return; }
+    // 语言热切换：设置页改了 idioma= 之后，Shell 立即使用新语言（无需重启）
+    let idioma_antes = comum::idioma::current();
+    comum::idioma::set(comum::idioma::from_code(&setting("idioma", comum::idioma::code())));
+    if comum::idioma::current() != idioma_antes {
+        log!("shell: idioma alterado para {}", comum::idioma::code());
+    }
     crate::backdrop::reload();
     crate::anim::REDUCE_MOTION.store(setting("reduzir_movimento", "0") == "1" || crate::liquid::system1_ajuste(), Ordering::Relaxed); // System 1: sem animação
 }

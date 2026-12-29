@@ -54,26 +54,111 @@ pub fn salva(lista: &[Perfil]) {
     }
 }
 
-/// 录音里的声纹模板：有预训练 CAM++ 模型时用神经声纹（1.5 s 窗口、0.5 s 步进，最多 8 段），
+/// 一段音频像不像人声：按 100 ms 帧看能量起伏（稳态空调/风扇噪声几乎平直，说话有强弱起伏）。
+/// 用来在录入声纹时过滤掉纯噪声片段，避免把噪声模板存进档案。
+fn parece_fala(pcm: &[u8]) -> bool {
+    const FRAME: usize = 3200; // 100 ms a 16 kHz（字节）
+    if pcm.len() < FRAME * 2 {
+        return rms_pcm(pcm) >= 0.006;
+    }
+    let mut altos: Vec<f64> = Vec::new();
+    for c in pcm.chunks(FRAME) {
+        if c.len() < 800 {
+            continue;
+        }
+        let r = rms_pcm(c) as f64;
+        if r >= 0.004 {
+            altos.push(r);
+        }
+    }
+    if altos.len() < 2 {
+        return false;
+    }
+    let media = altos.iter().sum::<f64>() / altos.len() as f64;
+    if media <= 1e-6 {
+        return false;
+    }
+    let var = altos.iter().map(|n| (n - media) * (n - media)).sum::<f64>() / altos.len() as f64;
+    let pico = altos.iter().cloned().fold(0.0, f64::max);
+    let cv = var.sqrt() / media;
+    cv >= 0.10 || pico >= media * 1.25
+}
+
+/// 变调/变速率（声学增强）：factor < 1 = 更低沉、更慢（变粗）；factor > 1 = 更明亮、更快（变细）。
+/// 用线性插值重采样，保持 16 kHz，时长随 factor 反向变化；用于给同一人的声纹增加不同语调/语速的模板。
+fn reamostra(pcm: &[u8], fator: f32) -> Vec<u8> {
+    if !(0.7..=1.4).contains(&fator) || (fator - 1.0).abs() < 1e-3 {
+        return pcm.to_vec();
+    }
+    let n_in = pcm.len() / 2;
+    if n_in < 800 {
+        return pcm.to_vec();
+    }
+    let a: Vec<f32> = (0..n_in).map(|i| i16::from_le_bytes([pcm[i * 2], pcm[i * 2 + 1]]) as f32).collect();
+    let n_out = ((n_in as f32) / fator).round().max(1.0) as usize;
+    let mut out = Vec::with_capacity(n_out * 2);
+    for i in 0..n_out {
+        let pos = i as f32 * fator;
+        let i0 = pos.floor() as usize;
+        let t = pos - i0 as f32;
+        let x0 = a[i0.min(n_in - 1)];
+        let x1 = a[(i0 + 1).min(n_in - 1)];
+        let v = (x0 + (x1 - x0) * t).round().clamp(-32768.0, 32767.0) as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// 录音里的声纹模板：有预训练 CAM++ 模型时用神经声纹（1.5 s 窗口、0.5 s 步进），
+/// 并对每个人声窗口自动做 0.92x（更沉/更慢）和 1.08x（更亮/更快）变调变速率增强，覆盖同一人不同语调/语速。
 /// 否则退回本地 MFCC 多模板（1.0 s 窗口、0.35 s 步进）。录入保存多模板、比对取最高分。
 pub fn modelos(pcm: &[u8]) -> Vec<Vec<f32>> {
     if crate::voz_onnx::disponivel() {
         const JANELA: usize = 24000; // 1.5 s a 16 kHz
         const PASSO: usize = 8000; // 0.5 s
         let total = pcm.len() / 2;
-        let mut out: Vec<Vec<f32>> = Vec::new();
+        let mut originais: Vec<Vec<u8>> = Vec::new();
         if total >= JANELA {
             let mut inicio = 0usize;
             while inicio + JANELA <= total {
-                let w = &pcm[inicio * 2..(inicio + JANELA) * 2];
-                if rms_pcm(w) >= 0.004 {
-                    if let Ok(v) = crate::voz_onnx::embedding(w) {
+                let w = pcm[inicio * 2..(inicio + JANELA) * 2].to_vec();
+                if rms_pcm(&w) >= 0.004 && parece_fala(&w) {
+                    originais.push(w);
+                }
+                inicio += PASSO;
+            }
+        }
+        // 如果人声检测太严格（安静录音/持续元音），退回只用音量门限，避免录不进
+        if originais.is_empty() && total >= JANELA {
+            let mut inicio = 0usize;
+            while inicio + JANELA <= total {
+                let w = pcm[inicio * 2..(inicio + JANELA) * 2].to_vec();
+                if rms_pcm(&w) >= 0.004 {
+                    originais.push(w);
+                }
+                inicio += PASSO;
+            }
+        }
+        let mut out: Vec<Vec<f32>> = Vec::new();
+        if !originais.is_empty() {
+            // 多取几段原声（最多 6 段），每段配 0.92 / 1.08 两个增强声线
+            let n_base = originais.len();
+            let bases: Vec<&Vec<u8>> = if n_base > 6 { (0..6).map(|i| &originais[i * (n_base - 1) / 5]).collect() } else { originais.iter().collect() };
+            for w in bases {
+                let w: &[u8] = w.as_slice();
+                if let Ok(v) = crate::voz_onnx::embedding(w) {
+                    if v.len() == 192 {
+                        out.push(v);
+                    }
+                }
+                for f in [0.92f32, 1.08f32] {
+                    let w2 = reamostra(w, f);
+                    if let Ok(v) = crate::voz_onnx::embedding(&w2) {
                         if v.len() == 192 {
                             out.push(v);
                         }
                     }
                 }
-                inicio += PASSO;
             }
         }
         if out.is_empty() && total >= 3200 {
@@ -84,9 +169,9 @@ pub fn modelos(pcm: &[u8]) -> Vec<Vec<f32>> {
                 }
             }
         }
-        if out.len() > 8 {
+        if out.len() > 24 {
             let n = out.len();
-            out = (0..8).map(|i| out[i * (n - 1) / 7].clone()).collect();
+            out = (0..24).map(|i| out[i * (n - 1) / 23].clone()).collect();
         }
         if !out.is_empty() {
             return out;
@@ -116,14 +201,18 @@ pub fn modelos(pcm: &[u8]) -> Vec<Vec<f32>> {
             out.push(v);
         }
     }
-    if out.len() > 8 {
+    if out.len() > 12 {
         let n = out.len();
-        out = (0..8).map(|i| out[i * (n - 1) / 7].clone()).collect();
+        out = (0..12).map(|i| out[i * (n - 1) / 11].clone()).collect();
     }
     out
 }
 
-/// 录入或更新一个人的声纹（同名覆盖，名字不区分大小写比较），返回这个人保存的模板数
+/// 每人最多保留的模板数（多次录入 + 变调增强后仍保持比对很快）
+const MAX_POR_PESSOA: usize = 48;
+
+/// 录入或追加一个人的声纹（同名追加，名字不区分大小写比较）：同一人可以在不同语调/语速下多次录入，
+/// 旧模板会保留并与新模板合并（最多 MAX_POR_PESSOA 个，按均匀抽样）。返回本次新增的模板数。
 pub fn adiciona(nome: &str, pcm: &[u8]) -> Result<usize, String> {
     let nome = nome.trim();
     if nome.is_empty() {
@@ -131,18 +220,39 @@ pub fn adiciona(nome: &str, pcm: &[u8]) -> Result<usize, String> {
     }
     let ms = modelos(pcm);
     if ms.is_empty() {
-        return Err("录音太短或没有检测到清晰的人声，请靠近麦克风连续说 2–5 秒".into());
+        return Err("录音太短或没有检测到清晰的人声，请靠近麦克风连续说 3–5 秒".into());
     }
     let mut lista = perfis();
     let baixo = nome.to_lowercase();
     let dim = ms.first().map(|v| v.len()).unwrap_or(0);
-    // 只保留与新档案同维度的其它人（旧的 36 维 MFCC 与 192 维神经声纹不混存）
-    lista.retain(|p| p.nome.to_lowercase() != baixo && p.vetor.len() == dim);
+    // 只保留与新档案同维度的其它人（旧的 36 维 MFCC 与 192 维神经声纹不混存），同名旧模板保留（追加）。
+    let mut meus: Vec<Perfil> = Vec::new();
+    lista.retain(|p| {
+        if p.vetor.len() != dim {
+            return false;
+        }
+        if p.nome.to_lowercase() == baixo {
+            meus.push(p.clone());
+            return false;
+        }
+        true
+    });
     for v in &ms {
-        lista.push(Perfil { nome: nome.to_string(), vetor: v.clone() });
+        meus.push(Perfil { nome: nome.to_string(), vetor: v.clone() });
     }
+    if meus.len() > MAX_POR_PESSOA {
+        let n = meus.len();
+        meus = (0..MAX_POR_PESSOA).map(|i| meus[i * (n - 1) / (MAX_POR_PESSOA - 1)].clone()).collect();
+    }
+    lista.extend(meus);
     salva(&lista);
     Ok(ms.len())
+}
+
+/// 某个人当前保存的模板数（设置页/提示用）
+pub fn total_do_nome(nome: &str) -> usize {
+    let baixo = nome.trim().to_lowercase();
+    perfis().iter().filter(|p| p.nome.to_lowercase() == baixo).count()
 }
 
 /// 已录入的人名（去重，保持顺序）；设置页显示/删除用
@@ -554,6 +664,31 @@ mod testes {
         assert_eq!(v.len(), 36);
         assert!((v.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-4);
         assert!((similaridade(&v, &v) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn reamostra_muda_duracao_e_tom_sem_quebrar() {
+        let mut pcm = Vec::new();
+        for i in 0..16000 {
+            // 每 100 ms 强弱交替的“说话”波形（稳态纯音不应被当成人声，见下面噪声断言）
+            let amp = if (i / 1600) % 2 == 0 { 2500.0 } else { 9000.0 };
+            let v = ((i as f32 * 0.12).sin() * amp) as i16;
+            pcm.extend_from_slice(&v.to_le_bytes());
+        }
+        let grave = reamostra(&pcm, 0.92);
+        let agudo = reamostra(&pcm, 1.08);
+        // factor < 1 更慢（样本更多），> 1 更快（样本更少），都在合理范围
+        assert!(grave.len() > pcm.len());
+        assert!(agudo.len() < pcm.len());
+        assert!((grave.len() as f64 / pcm.len() as f64 - 1.0 / 0.92).abs() < 0.02);
+        assert!(parece_fala(&pcm));
+        // 稳态噪声不应该被当成可录入的人声
+        let mut ruido = Vec::new();
+        for i in 0..48000 {
+            let v = ((i as f32 * 0.7).sin() * 1500.0) as i16;
+            ruido.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(!parece_fala(&ruido));
     }
 
     #[test]

@@ -18,9 +18,10 @@ use crate::Fluxo;
 const TAMANHO: usize = 640;
 const QUANTOS: usize = 16;
 
-const JANELA: usize = 50; // 1.0 s (50 × 20 ms) 首次判定：与录入模板同长度
+// 0.8 s (40 × 20 ms) 首次判定：比原来的 1.0 s 更快放行；神经声纹（CAM++ 192 维）在 0.8 s 已足够稳定
+const JANELA: usize = 40;
 const ALVO: usize = JANELA * TAMANHO;
-/// 1.0 s 相似度偏低时延长到 2.0 s 复核，避免把本人偶发偏低的短窗口整句误杀
+/// 0.8 s 相似度偏低时延长到 1.6 s 复核，避免把本人偶发偏低的短窗口整句误杀
 const ALVO_MAX: usize = JANELA * 2 * TAMANHO;
 const LIMITE_VOZ: f32 = 0.005; // RMS 门限：低于视为静音/环境噪声（接近 marca 的音量门限，避免弱音被当成静音丢掉）
 const FIM_FALA: u32 = 1500; // 授权后连续静音 1.5 s 回到待判定
@@ -389,30 +390,32 @@ mod testes {
         assert!(matches!(p.estado, Estado::Autorizado));
     }
 
-    /// 神经声纹 1 秒窗口分数偏低时不立刻拦截，而是延长到 2 秒复核
+    /// 神经声纹首次窗口分数偏低时不立刻拦截，而是延长到复核窗口再判
     #[test]
     fn voz_suspeita_estende_ate_2s_antes_d_de_bloquear() {
-        let longo = tom(TAMANHO * 50, 220.0); // 2.0 s (100 pacotes de 640 bytes)
+        let pacotes = ALVO_MAX / TAMANHO;
+        let longo = tom(ALVO_MAX, 220.0);
         let mut refs = vec![0.0f32; 192];
         refs[0] = 1.0; // 与波形完全不同的占位模板，确保分数很低
         let mut p = Porta::nova(vec![refs], 0.99);
         let mut enviado = 0usize;
-        for i in 0..50 {
+        let primeiros = ALVO / TAMANHO;
+        for i in 0..primeiros {
             for c in p.alimenta(&longo[i * TAMANHO..(i + 1) * TAMANHO]).iter() {
                 enviado += c.len();
             }
         }
-        assert_eq!(enviado, 0, "1s suspeito deve esperar o segundo olhar");
+        assert_eq!(enviado, 0, "首次窗口可疑时必须等待复核");
         assert_eq!(p.limite, ALVO_MAX);
         assert!(matches!(p.estado, Estado::Idle));
         let mut restante = Vec::new();
-        for i in 50..100 {
+        for i in primeiros..pacotes {
             for c in p.alimenta(&longo[i * TAMANHO..(i + 1) * TAMANHO]).iter() {
                 restante.extend_from_slice(c);
             }
         }
-        assert_eq!(restante.len(), ALVO_MAX, "2s depois decide e envia o bloco inteiro (zerado se bloquear)");
-        assert!(restante.iter().all(|b| *b == 0), "continuou parecendo outra voz: deve bloquear");
+        assert_eq!(restante.len(), ALVO_MAX, "复核后决定并整块发送（拒绝则整块静音）");
+        assert!(restante.iter().all(|b| *b == 0), "持续像别人声音时必须拦截");
         assert!(matches!(p.estado, Estado::Bloqueado));
     }
 }

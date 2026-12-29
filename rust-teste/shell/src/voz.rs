@@ -1744,17 +1744,18 @@ pub fn grava_vozprint(segundos: u32) -> std::result::Result<Vec<u8>, String> {
         Ok(pcm)
     }
 }
-/// --vozprint=<名字>|<结果文件>：录 4 秒声纹并保存（由设置页「添加声纹」以隐藏进程调用）
+/// --vozprint=<名字>|<结果文件>：录 8 秒（前半平时语调、后半换语调/语速）声纹并保存/追加
 pub fn teste_vozprint(arg: &str) -> i32 {
     let (nome, saida) = arg.split_once('|').unwrap_or((arg, ""));
     let r = (|| -> std::result::Result<String, String> {
         if nome.trim().is_empty() {
             return Err("名字不能为空".into());
         }
-        let pcm = grava_vozprint(4)?;
-        let _n = comum::vozprint::adiciona(nome, &pcm)?;
+        let pcm = grava_vozprint(8)?;
+        let n = comum::vozprint::adiciona(nome, &pcm)?;
         let total = comum::vozprint::nomes().len();
-        Ok(format!("已录入声纹「{}」，本机共保存 {total} 个声纹。", nome.trim()))
+        let modelos = comum::vozprint::total_do_nome(nome);
+        Ok(format!("已录入声纹「{}」：本次提取 {n} 个多语调/语速样本，该声纹累计 {modelos} 个模板；本机共 {total} 个声纹。", nome.trim()))
     })();
     let txt = match r {
         Ok(s) => s,

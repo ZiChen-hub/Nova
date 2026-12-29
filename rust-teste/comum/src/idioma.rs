@@ -11,6 +11,8 @@ use crate::{pc, wz, Global};
 mod gen {
     include!(concat!(env!("OUT_DIR"), "/idioma_gen.rs"));
 }
+#[path = "idioma_zh_en.rs"]
+mod zh_en;
 
 pub const PT: usize = 0;
 pub const EN: usize = 1;
@@ -153,12 +155,26 @@ pub fn lookup(pt_txt: &str) -> Option<&'static str> {
             return Some(v);
         }
     }
+    // 中文模式下，本身就是中文的文案不再去英文表里找（英文表里可能有中文->英文条目，否则中文界面会变成英文）
+    if l == ZH && tem_cjk(pt_txt) {
+        return None;
+    }
     if l != EN {
         if let Some(v) = map_for(EN).and_then(|m| m.get(pt_txt)) {
             return Some(v);
         }
     }
+    if l == EN {
+        if let Some(v) = zh_en::lookup(pt_txt) {
+            return Some(v);
+        }
+    }
     None
+}
+
+/// 文案里是否含中日韩字符（用来识别已经是中文的新版文案）
+fn tem_cjk(s: &str) -> bool {
+    s.chars().any(|c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF))
 }
 
 /// Tr(L"...")
@@ -170,6 +186,8 @@ pub fn tr(pt_txt: &str) -> String {
 }
 
 /// TrPick(pt, en)
+/// Nova 新增文案有的把中文直接放在第一个参数里（例如 tr_pick("记录", "Records")）：
+/// 中文模式必须原样显示中文，不能因为字典里没有中文键就回退成英文。
 pub fn tr_pick(pt_txt: &str, en_txt: &str) -> String {
     let l = current();
     if l == PT {
@@ -178,15 +196,21 @@ pub fn tr_pick(pt_txt: &str, en_txt: &str) -> String {
     if l == EN {
         return en_txt.into();
     }
-    let Some(m) = map_for(l) else { return en_txt.into() };
-    if let Some(v) = m.get(format!("{pt_txt}|{en_txt}").as_str()) {
-        return v.to_string();
+    if let Some(m) = map_for(l) {
+        if let Some(v) = m.get(format!("{pt_txt}|{en_txt}").as_str()) {
+            return v.to_string();
+        }
+        if let Some(v) = m.get(pt_txt) {
+            return v.to_string();
+        }
     }
-    if let Some(e) = map_for(EN).and_then(|e| e.get(pt_txt)) {
-        if *e == en_txt {
-            if let Some(v) = m.get(pt_txt) {
-                return v.to_string();
-            }
+    // 第一个参数本身就是中文（新版 Nova 文案）：目标语言是中文时直接返回它
+    if tem_cjk(pt_txt) {
+        return pt_txt.into();
+    }
+    if let Some(m) = map_for(l) {
+        if let Some(v) = m.get(en_txt) {
+            return v.to_string();
         }
     }
     en_txt.into()
@@ -338,5 +362,11 @@ mod testes {
         assert_eq!(from_code("en"), EN);
         set(ZH);
         assert_eq!(tr("Cancelar"), "取消");
+        // 新增中文文案：中文模式原样中文，英文模式按英文字典（没有条目时用第二个参数）
+        assert_eq!(tr_pick("记录", "Records"), "记录");
+        assert_eq!(tr_pick("清空记录", "Clear records"), "清空记录");
+        set(EN);
+        assert_eq!(tr_pick("记录", "Records"), "Records");
+        set(ZH);
     }
 }

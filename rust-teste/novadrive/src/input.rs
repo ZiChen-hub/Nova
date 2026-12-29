@@ -435,34 +435,99 @@ pub fn abrir(alvo: &str) -> Result<String, String> {
 }
 
 pub fn arrastar(de: (i32, i32), ate: (i32, i32)) -> Result<String, String> {
+    arrastar_ex(de, ate, None, 320)
+}
+
+/// 跨应用文件搬运/拖拽（SayHand executor 的节奏）：先按下并越过拖动阈值，再按约 2200 像素/秒平滑移动，
+/// 到目标上方停留 `espera_ms` 让目标应用接收拖放（Explorer/微信/聊天窗口需要时间高亮），再松鼠标，最后松修饰键。
+/// `modo`: None = 移动/默认；Some("ctrl") = 复制（Ctrl 按住放下）；Some("shift") = 强制移动/快捷方式。
+pub fn arrastar_ex(de: (i32, i32), ate: (i32, i32), modo: Option<&str>, espera_ms: u64) -> Result<String, String> {
     if pessoa_presiona() {
         return Err("REFUSED: the user is holding Shift, Ctrl, Alt or Win. Wait until they let go.".into());
     }
+    let tecla_modo = match modo.unwrap_or("").trim().to_lowercase().as_str() {
+        "ctrl" | "control" | "copy" | "copiar" | "复制" => Some("ctrl"),
+        "shift" | "move" | "mover" | "移动" => Some("shift"),
+        _ => None,
+    };
     let casa = posicao();
-    mover(de.0, de.1)?;
-    std::thread::sleep(Duration::from_millis(60));
-    envia(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
-    if let Ok(mut b) = BOTOES.lock() {
-        b.push(Botao::Esquerdo);
+    let mut segurou: Option<&str> = None;
+    let mut pressionou = false;
+    let res = (|| -> Result<(), String> {
+        mover(de.0, de.1)?;
+        std::thread::sleep(Duration::from_millis(80));
+        if let Some(m) = tecla_modo {
+            segurar(m)?;
+            segurou = Some(m);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        envia(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
+        pressionou = true;
+        if let Ok(mut b) = BOTOES.lock() {
+            b.push(Botao::Esquerdo);
+        }
+        std::thread::sleep(Duration::from_millis(70));
+        // 越过系统拖动阈值（SM_CXDRAG，默认 4px）：文件/OLE 拖放必须真正开始拖动才会触发
+        let (dx, dy) = (ate.0 - de.0, ate.1 - de.1);
+        let dist = ((dx * dx + dy * dy) as f64).sqrt();
+        let (sx, sy) = if dist > 1.0 { (de.0 + (dx as f64 * 6.0 / dist) as i32, de.1 + (dy as f64 * 6.0 / dist) as i32) } else { (de.0 + 6, de.1) };
+        let _ = mover(sx, sy);
+        std::thread::sleep(Duration::from_millis(70));
+        // 约 2200 px/s，至少 0.12s、最多 3.0s，和 SayHand 一样用多段小步移动
+        let dur = (dist / 2200.0).clamp(0.12, 3.0);
+        let passos = ((dur / 0.02).ceil() as u32).clamp(8, 80);
+        let pausa = Duration::from_secs_f64(dur / passos as f64);
+        for i in 1..=passos {
+            let t = i as f64 / passos as f64;
+            let x = de.0 + (dx as f64 * t).round() as i32;
+            let y = de.1 + (dy as f64 * t).round() as i32;
+            let _ = mover(x, y);
+            std::thread::sleep(pausa);
+        }
+        // 到达后在目标上方停留，让资源管理器/微信等应用进入拖放高亮并接收文件
+        let espera = espera_ms.clamp(120, 3000);
+        std::thread::sleep(Duration::from_millis(espera));
+        // 松鼠标必须在松修饰键之前：Ctrl 是否复制由放下瞬间决定
+        envia(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
+        pressionou = false;
+        if let Ok(mut b) = BOTOES.lock() {
+            b.retain(|x| *x != Botao::Esquerdo);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        if let Some(m) = segurou.take() {
+            let _ = soltar(m);
+        }
+        Ok(())
+    })();
+    // 任何一步失败都保证不把鼠标键或 Ctrl/Shift 卡在按下状态
+    if pressionou {
+        let _ = envia(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
+        if let Ok(mut b) = BOTOES.lock() {
+            b.retain(|x| *x != Botao::Esquerdo);
+        }
     }
-    let passos = 12;
-    for i in 1..=passos {
-        let x = de.0 + (ate.0 - de.0) * i / passos;
-        let y = de.1 + (ate.1 - de.1) * i / passos;
-        let _ = mover(x, y);
-        std::thread::sleep(Duration::from_millis(25));
+    if let Some(m) = segurou.take() {
+        let _ = soltar(m);
     }
-    envia(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
-    if let Ok(mut b) = BOTOES.lock() {
-        b.retain(|x| *x != Botao::Esquerdo);
-    }
+    res?;
     if casa != ate {
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(60));
         if posicao() == ate {
             let _ = mover(casa.0, casa.1);
         }
     }
-    Ok(format!("dragged {},{ } to {},{}", de.0, de.1, ate.0, ate.1))
+    Ok(format!(
+        "dragged {},{ } to {},{} ({})",
+        de.0,
+        de.1,
+        ate.0,
+        ate.1,
+        match tecla_modo {
+            Some("ctrl") => "Ctrl held: copy",
+            Some("shift") => "Shift held: move",
+            _ => "default drop",
+        }
+    ))
 }
 
 /// 按下鼠标键并保持（供 mouse_down 分段拖拽/框选使用）

@@ -183,14 +183,36 @@ pub(crate) fn caixa_por_texto(alvo: &str) -> Option<(i32, i32, i32, i32, String)
     if a.is_empty() {
         return None;
     }
+    // 桌面快捷方式（微信、QQ、浏览器等）优先整体定位：图标本体 + 下方名称一起框住
+    if let Some(c) = crate::visao::caixa_icone_desktop(a) {
+        return Some(c);
+    }
     let (linhas, _) = crate::visao::achar_ocr_clique(a);
-    if let Some(l) = linhas.iter().find(|l| l.w > 0 && l.h > 0) {
-        return Some((l.x, l.y, l.w, l.h, format!("OCR \"{}\"", l.texto)));
+    // 选最像目标的一段可见文字：完全匹配优先，其次文字长短（长句里包含词不算好目标）、面积小优先
+    let alvo_n = crate::visao::normal(a);
+    let mut melhor_ocr: Option<(i32, i32, i32, i32, String)> = None;
+    let mut melhor_chave = (9i64, 9i64, i64::MAX);
+    for l in linhas.iter().filter(|l| l.w > 0 && l.h > 0) {
+        let ln = crate::visao::normal(&l.texto);
+        let exato = if ln == alvo_n { 0 } else { 1 };
+        let sobra = (ln.chars().count().saturating_sub(alvo_n.chars().count())) as i64;
+        let chave = (exato, sobra, l.w as i64 * l.h as i64);
+        if chave < melhor_chave {
+            melhor_chave = chave;
+            melhor_ocr = Some((l.x, l.y, l.w, l.h, format!("OCR \"{}\"", l.texto)));
+        }
+    }
+    if let Some(c) = melhor_ocr {
+        return Some(c);
     }
     let m = motor();
     let baixo = a.to_lowercase();
     let mut melhor: Option<(i32, i32, i32, i32, String, u8)> = None;
     for j in nova_drive::uia::janelas() {
+        // 跳过 Nova 自己的对话/面板窗口（避免把聊天里提到的词当目标）
+        if j.processo.eq_ignore_ascii_case("NovaShell.exe") && matches!(j.classe.as_str(), "ShellSiri" | "ShellIlha" | "ShellAlerta") {
+            continue;
+        }
         let Ok(nos) = m.achar_todos(j.hwnd as isize, a) else { continue };
         for n in nos {
             if n.fora_da_tela || !n.habilitado || n.largura <= 0 || n.altura <= 0 {
@@ -420,7 +442,7 @@ pub fn executar(tool: &str, args: &str) -> String {
                 let (w, h, vx, vy, vw, vh) = unsafe {
                     (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN))
                 };
-                format!("screen={w}x{h} virtual={vw}x{vh} at {vx},{vy}\nwindows={n}\n{s}")
+                format!("screen={w}x{h} virtual={vw}x{vh} at {vx},{vy}\n{}\nwindows={n}\n{s}", crate::visao::layout_monitores())
             }
         }
         "drive_tree" => {
@@ -451,16 +473,28 @@ pub fn executar(tool: &str, args: &str) -> String {
             crate::visao::marca_olhar();
             let h = janela(&v);
             let Some(alvo) = alvo_texto(&v) else { return "ERROR: text is required".into() };
+            // 桌面快捷方式（如微信/QQ）：整体框 = 图标 + 名称，标注时不能只标名称文字
+            let icone = crate::visao::caixa_icone_desktop(&alvo);
             match m.achar_todos(h, &alvo) {
                 Ok(nos) if nos.is_empty() => {
                     // a UI Automation desta janela não vê o texto: o OCR da tela acha a caixa (e o ponto do clique)
                     let (linhas, fonte) = crate::visao::achar_ocr(&alvo);
-                    if linhas.is_empty() {
+                    if linhas.is_empty() && icone.is_none() {
                         return format!("not found: {alvo} (UI Automation and OCR both found nothing; call drive_see to see the screen)");
                     }
                     let mut s = format!("not in the accessibility tree; found on screen by OCR (source={fonte}) matches={}\n", linhas.len());
-                    for (i, l) in linhas.iter().take(12).enumerate() {
-                        s.push_str(&format!("[{i}] text=\"{}\" at {},{},{}x{} center {},{} *\n", sem_quebra(&l.texto), l.x, l.y, l.w, l.h, l.x + l.w / 2, l.y + l.h / 2));
+                    let mut idx = 0usize;
+                    if let Some((x, y, w, h, desc)) = icone {
+                        s.push_str(&format!(
+                            "[{idx}] [desktop icon+label] {desc} whole box {},{} {}x{} (includes the icon above AND its name below; use these x,y,w,h to annotate the whole shortcut) *\n",
+                            x, y, w, h
+                        ));
+                        s.push_str("(mark with target='<name>' resolves to this whole icon+label box automatically; do NOT mark only the text line)\n");
+                        idx += 1;
+                    }
+                    for l in linhas.iter().take(12) {
+                        s.push_str(&format!("[{idx}] text=\"{}\" at {},{},{}x{} center {},{} *\n", sem_quebra(&l.texto), l.x, l.y, l.w, l.h, l.x + l.w / 2, l.y + l.h / 2));
+                        idx += 1;
                     }
                     if linhas.len() > 1 {
                         s.push_str("(several match: pass index to click the right one)\n");
@@ -470,8 +504,15 @@ pub fn executar(tool: &str, args: &str) -> String {
                 }
                 Ok(nos) => {
                     let mut s = format!("matches={}\n", nos.len());
-                    for (i, n) in nos.iter().take(12).enumerate() {
-                        s.push_str(&format!("[{i}] {}\n", linha(n)));
+                    let mut idx = 0usize;
+                    if let Some((x, y, w, h, desc)) = icone {
+                        s.push_str(&format!("[{idx}] [desktop icon+label] {desc} whole box {},{} {}x{} (use this box to annotate the whole shortcut: icon + name) *\n", x, y, w, h));
+                        s.push_str("(mark with target='<name>' resolves to this whole icon+label box automatically)\n");
+                        idx += 1;
+                    }
+                    for n in nos.iter().take(12) {
+                        s.push_str(&format!("[{idx}] {}\n", linha(n)));
+                        idx += 1;
                     }
                     if nos.len() > 1 {
                         s.push_str("(several match: pass index to click the right one)\n");
@@ -623,15 +664,63 @@ pub fn executar(tool: &str, args: &str) -> String {
                     }
                 }
                 "drag" => {
-                    let de = v.get("from").and_then(|a| a.as_array()).filter(|a| a.len() == 2);
-                    let ate = v.get("to").and_then(|a| a.as_array()).filter(|a| a.len() == 2);
-                    match (de, ate) {
-                        (Some(d), Some(a)) => Acao::Arrastar {
-                            de: (d[0].as_i64().unwrap_or(0) as i32, d[1].as_i64().unwrap_or(0) as i32),
-                            ate: (a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32),
-                        },
-                        _ => return "ERROR: drag needs from [x,y] and to [x,y]".into(),
-                    }
+                    // 跨应用文件搬运：支持坐标 from/to、x,y,to_x,to_y，或按屏幕文字/控件名 from_target/to_target
+                    let ponto = |k_x: &str, k_y: &str, arr: &str, alvo_keys: &[&str]| -> Option<(i32, i32)> {
+                        if let (Some(x), Some(y)) = (numero(&v, k_x), numero(&v, k_y)) {
+                            return Some((x, y));
+                        }
+                        if let Some(a) = v.get(arr).and_then(|a| a.as_array()).filter(|a| a.len() == 2) {
+                            return Some((a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32));
+                        }
+                        for k in alvo_keys {
+                            if let Some(t) = texto(&v, k) {
+                                if let Ok((x, y, _)) = centro_de(h, &t, idx) {
+                                    return Some((x, y));
+                                }
+                                if let Some((x, y, w, hh, _)) = crate::drive::caixa_por_texto(&t) {
+                                    return Some((x + w / 2, y + hh / 2));
+                                }
+                            }
+                        }
+                        None
+                    };
+                    let de = ponto("x", "y", "from", &["from_target", "from_text", "source_target", "source"]).or_else(|| {
+                        if let Some(t) = texto(&v, "from_target").or_else(|| texto(&v, "source")) {
+                            crate::drive::caixa_por_texto(&t).map(|(x, y, w, hh, _)| (x + w / 2, y + hh / 2))
+                        } else {
+                            None
+                        }
+                    });
+                    let ate = ponto("to_x", "to_y", "to", &["to_target", "to_text", "target_text", "dest_target"]).or_else(|| {
+                        if let Some(t) = texto(&v, "to_target").or_else(|| texto(&v, "to_text")) {
+                            crate::drive::caixa_por_texto(&t).map(|(x, y, w, hh, _)| (x + w / 2, y + hh / 2))
+                        } else if let Some(t) = texto(&v, "to_window").or_else(|| texto(&v, "window")) {
+                            nova_drive::uia::achar_janela(&t).and_then(|w| {
+                                use comum::windows::Win32::Foundation::RECT;
+                                use comum::windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+                                let mut r = RECT::default();
+                                unsafe { GetWindowRect(w, &mut r).ok()? };
+                                Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                    let (Some(de), Some(ate)) = (de, ate) else {
+                        return "ERROR: drag needs from [x,y] + to [x,y] (or x,y,to_x,to_y), or from_target/to_target text, or to_window (window title), optional copy=true (Ctrl) / move=true (Shift) / hold_ms".into();
+                    };
+                    let modo = {
+                        let m = texto(&v, "mode").or_else(|| texto(&v, "modifier")).unwrap_or_default().to_lowercase();
+                        if booleano(&v, "copy", false) || matches!(m.as_str(), "copy" | "ctrl" | "copiar" | "复制") {
+                            Some("ctrl".to_string())
+                        } else if booleano(&v, "move", false) || matches!(m.as_str(), "move" | "shift" | "mover" | "移动") {
+                            Some("shift".to_string())
+                        } else {
+                            None
+                        }
+                    };
+                    let espera_ms = numero(&v, "hold_ms").or_else(|| numero(&v, "espera_ms")).unwrap_or(320).clamp(120, 3000) as u64;
+                    Acao::Arrastar { de, ate, modo, espera_ms }
                 }
                 "focus" => match texto(&v, "window") {
                     Some(t) => Acao::FocarJanela { titulo: t },
