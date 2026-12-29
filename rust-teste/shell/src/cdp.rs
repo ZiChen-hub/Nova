@@ -1,0 +1,1154 @@
+//! 浏览器 DOM/CDP 深度接入：通过 Chrome DevTools Protocol 读取网页 DOM/文本并执行真实点击、输入、导航。
+//! - 自动发现本机已开启远程调试的 Edge/Chrome（默认扫描 9222-9232，可用 browser_cdp_port 指定）；
+//! - 找不到时由 browser_act action=open 启动独立配置目录（%LOCALAPPDATA%\Nova\browser-profile）的浏览器，
+//!   带 --remote-debugging-port，不修改用户日常浏览器资料；
+//! - 读取 DOM 时给可见交互元素编号 b1..bN 并缓存选择器，browser_act 可用 target_id=bN 精确操作；
+//! - 所有工具由 ilha_browser_cdp 开关控制，受助手权限等级约束并写入审计日志。
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+fn habilitado() -> bool {
+    crate::shell::setting("ilha_browser_cdp", "1") != "0"
+}
+
+fn agora_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+fn porta_configurada() -> u16 {
+    if let Ok(p) = std::env::var("NOVA_CDP_TEST_PORT") {
+        if let Ok(n) = p.trim().parse::<u16>() {
+            return n.clamp(1024, 65535);
+        }
+    }
+    crate::shell::setting("browser_cdp_port", "9222").trim().parse::<u16>().unwrap_or(9222).clamp(1024, 65535)
+}
+
+fn pasta_perfil() -> PathBuf {
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("browser-profile")
+}
+
+// ---------------- HTTP local (127.0.0.1) ----------------
+fn http_local(porta: u16, metodo: &str, caminho: &str) -> Result<(u32, String), String> {
+    let addr: SocketAddr = ([127, 0, 0, 1], porta).into();
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).map_err(|e| format!("connect 127.0.0.1:{porta}: {e}"))?;
+    let _ = s.set_read_timeout(Some(Duration::from_millis(3500)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(1500)));
+    let req = format!("{metodo} {caminho} HTTP/1.1\r\nHost: 127.0.0.1:{porta}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    s.write_all(req.as_bytes()).map_err(|e| format!("write: {e}"))?;
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    let t = String::from_utf8_lossy(&buf).to_string();
+    let Some((head, body)) = t.split_once("\r\n\r\n") else {
+        return Err("invalid HTTP response".into());
+    };
+    let status = head.split_whitespace().nth(1).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+    Ok((status, body.to_string()))
+}
+
+fn http_ok(porta: u16, metodo: &str, caminho: &str) -> Result<String, String> {
+    let (st, body) = http_local(porta, metodo, caminho)?;
+    if !(200..300).contains(&st) {
+        return Err(format!("HTTP {st}"));
+    }
+    Ok(body)
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+// ---------------- WebSocket local (RFC6455) ----------------
+struct WsLocal {
+    s: TcpStream,
+    rng: u64,
+}
+
+fn ler_exato(s: &mut TcpStream, n: usize) -> Result<Vec<u8>, String> {
+    let mut out = vec![0u8; n];
+    s.read_exact(&mut out).map_err(|e| format!("read ws: {e}"))?;
+    Ok(out)
+}
+
+impl WsLocal {
+    fn conectar(url: &str) -> Result<WsLocal, String> {
+        let resto = url.strip_prefix("ws://").ok_or("only ws:// URLs are supported")?;
+        let (hostport, path) = match resto.find('/') {
+            Some(i) => (&resto[..i], &resto[i..]),
+            None => (resto, "/"),
+        };
+        let (host, porta) = match hostport.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
+            None => (hostport, 80u16),
+        };
+        let host = if host.is_empty() || host == "localhost" { "127.0.0.1" } else { host };
+        let addr: SocketAddr = format!("{host}:{porta}").parse().map_err(|e| format!("bad ws address: {e}"))?;
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).map_err(|e| format!("ws connect: {e}"))?;
+        let _ = s.set_read_timeout(Some(Duration::from_millis(12000)));
+        let _ = s.set_write_timeout(Some(Duration::from_millis(3000)));
+        let seed = (agora_ms() as u64) ^ ((std::process::id() as u64) << 17) ^ 0x9E3779B97F4A7C15;
+        let rng = seed | 1;
+        let chave_bytes: Vec<u8> = (0..16).map(|i| ((seed >> ((i % 8) * 8)) as u8) ^ (i as u8 * 37)).collect();
+        let chave = crate::visao::base64(&chave_bytes);
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}:{porta}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {chave}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).map_err(|e| format!("ws handshake write: {e}"))?;
+        let mut resp = Vec::new();
+        let mut tmp = [0u8; 1];
+        while resp.len() < 8192 {
+            if s.read_exact(&mut tmp).is_err() {
+                return Err("ws handshake read failed".into());
+            }
+            resp.push(tmp[0]);
+            if resp.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let cab = String::from_utf8_lossy(&resp);
+        let linha = cab.lines().next().unwrap_or("");
+        if !linha.contains(" 101 ") {
+            return Err(format!("ws handshake refused: {}", linha.trim()));
+        }
+        Ok(WsLocal { s, rng })
+    }
+
+    fn prox(&mut self) -> u32 {
+        self.rng = self.rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.rng >> 32) as u32
+    }
+
+    fn enviar_quadro(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
+        let mut out = Vec::with_capacity(payload.len() + 14);
+        out.push(0x80 | (opcode & 0x0f));
+        let len = payload.len();
+        if len < 126 {
+            out.push(0x80 | len as u8);
+        } else if len <= 65535 {
+            out.push(0x80 | 126);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            out.push(0x80 | 127);
+            out.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        let m = self.prox().to_le_bytes();
+        out.extend_from_slice(&m);
+        for (i, b) in payload.iter().enumerate() {
+            out.push(b ^ m[i % 4]);
+        }
+        self.s.write_all(&out).map_err(|e| format!("ws write: {e}"))
+    }
+
+    fn enviar_texto(&mut self, texto: &str) -> Result<(), String> {
+        self.enviar_quadro(1, texto.as_bytes())
+    }
+
+    fn ler_quadro(&mut self) -> Result<(u8, bool, Vec<u8>), String> {
+        let h = ler_exato(&mut self.s, 2)?;
+        let fin = h[0] & 0x80 != 0;
+        let opcode = h[0] & 0x0f;
+        let masked = h[1] & 0x80 != 0;
+        let mut len = (h[1] & 0x7f) as usize;
+        if len == 126 {
+            let b = ler_exato(&mut self.s, 2)?;
+            len = u16::from_be_bytes([b[0], b[1]]) as usize;
+        } else if len == 127 {
+            let b = ler_exato(&mut self.s, 8)?;
+            len = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as usize;
+        }
+        if len > 32 * 1024 * 1024 {
+            return Err("ws frame too large".into());
+        }
+        let mask = if masked { Some(ler_exato(&mut self.s, 4)?) } else { None };
+        let mut payload = if len > 0 { ler_exato(&mut self.s, len)? } else { Vec::new() };
+        if let Some(m) = mask {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= m[i % 4];
+            }
+        }
+        Ok((opcode, fin, payload))
+    }
+
+    fn receber_texto(&mut self) -> Result<String, String> {
+        let mut acumulado: Vec<u8> = Vec::new();
+        loop {
+            let (op, fin, payload) = self.ler_quadro()?;
+            match op {
+                1 | 0 => {
+                    acumulado.extend_from_slice(&payload);
+                    if fin {
+                        return Ok(String::from_utf8_lossy(&acumulado).to_string());
+                    }
+                }
+                8 => return Err("ws closed by server".into()),
+                9 => {
+                    let _ = self.enviar_quadro(10, &payload);
+                }
+                10 => {}
+                _ => {}
+            }
+        }
+    }
+}
+
+// ---------------- CDP session ----------------
+struct Cdp {
+    ws: WsLocal,
+    id: u64,
+}
+
+impl Cdp {
+    fn abrir(ws_url: &str) -> Result<Cdp, String> {
+        Ok(Cdp { ws: WsLocal::conectar(ws_url)?, id: 0 })
+    }
+
+    fn chamar(&mut self, metodo: &str, params: Value) -> Result<Value, String> {
+        self.id += 1;
+        let id = self.id;
+        let msg = json!({"id": id, "method": metodo, "params": params}).to_string();
+        self.ws.enviar_texto(&msg)?;
+        let deadline = Instant::now() + Duration::from_secs(14);
+        loop {
+            if Instant::now() > deadline {
+                return Err(format!("CDP timeout on {metodo}"));
+            }
+            let txt = self.ws.receber_texto()?;
+            let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+            if v.get("id").and_then(|x| x.as_u64()) == Some(id) {
+                if let Some(e) = v.get("error") {
+                    return Err(format!("CDP error: {e}"));
+                }
+                return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+
+    fn eval(&mut self, js: &str) -> Result<Value, String> {
+        let r = self.chamar("Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true, "userGesture": true}))?;
+        if let Some(ex) = r.get("exceptionDetails") {
+            return Err(format!("JS exception: {}", ex.get("text").and_then(|x| x.as_str()).unwrap_or("error")));
+        }
+        Ok(r.get("result").and_then(|x| x.get("value")).cloned().unwrap_or(Value::Null))
+    }
+
+    fn eval_json(&mut self, js: &str) -> Result<Value, String> {
+        let v = self.eval(js)?;
+        match v {
+            Value::String(s) => serde_json::from_str(&s).map_err(|e| format!("parse JS JSON: {e}: {}", s.chars().take(120).collect::<String>())),
+            other => Ok(other),
+        }
+    }
+
+    fn aguardar_carregar(&mut self, max_ms: u64) {
+        let t0 = Instant::now();
+        loop {
+            if t0.elapsed().as_millis() as u64 >= max_ms {
+                return;
+            }
+            if let Ok(Value::String(st)) = self.eval("document.readyState") {
+                if st == "complete" || st == "interactive" {
+                    std::thread::sleep(Duration::from_millis(160));
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+}
+
+// ---------------- targets/discovery ------------
+#[derive(Clone)]
+struct Alvo {
+    id: String,
+    titulo: String,
+    url: String,
+    ws: String,
+}
+
+fn alvos(porta: u16) -> Result<Vec<Alvo>, String> {
+    let body = http_ok(porta, "GET", "/json/list")?;
+    let v: Value = serde_json::from_str(&body).map_err(|e| format!("parse /json/list: {e}"))?;
+    let mut out = Vec::new();
+    if let Value::Array(a) = v {
+        for item in a {
+            let tipo = item.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if tipo != "page" {
+                continue;
+            }
+            let ws = item.get("webSocketDebuggerUrl").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if ws.is_empty() {
+                continue;
+            }
+            out.push(Alvo {
+                id: item.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                titulo: item.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                url: item.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                ws,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn achar_porta() -> Option<u16> {
+    let mut portas: Vec<u16> = Vec::new();
+    portas.push(porta_configurada());
+    if std::env::var("NOVA_CDP_TEST_PORT").is_ok() {
+        // 自检模式只连接专用测试端口，绝不干扰用户正在使用的浏览器
+        return if let Ok((st, body)) = http_local(portas[0], "GET", "/json/version") {
+            if (200..300).contains(&st) && body.contains("webSocketDebuggerUrl") {
+                Some(portas[0])
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+    }
+    for p in 9222u16..=9232 {
+        if !portas.contains(&p) {
+            portas.push(p);
+        }
+    }
+    for p in portas {
+        if let Ok((st, body)) = http_local(p, "GET", "/json/version") {
+            if (200..300).contains(&st) && body.contains("webSocketDebuggerUrl") {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn exe_navegador() -> Option<PathBuf> {
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_default();
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let candidatos = [
+        format!("{pf86}\\Microsoft\\Edge\\Application\\msedge.exe"),
+        format!("{pf}\\Microsoft\\Edge\\Application\\msedge.exe"),
+        format!("{pf}\\Google\\Chrome\\Application\\chrome.exe"),
+        format!("{pf86}\\Google\\Chrome\\Application\\chrome.exe"),
+        format!("{local}\\Google\\Chrome\\Application\\chrome.exe"),
+    ];
+    candidatos.into_iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+fn iniciar_navegador(url: Option<&str>) -> Result<u16, String> {
+    let exe = exe_navegador().ok_or("no Microsoft Edge or Google Chrome found")?;
+    let perfil = pasta_perfil();
+    let _ = std::fs::create_dir_all(&perfil);
+    let porta = porta_configurada();
+    let mut cmd = Command::new(&exe);
+    if std::env::var("NOVA_CDP_TEST_PORT").is_ok() {
+        cmd.arg("--headless=new");
+    }
+    cmd.arg(format!("--remote-debugging-port={porta}"))
+        .arg("--remote-allow-origins=*")
+        .arg(format!("--user-data-dir={}", perfil.to_string_lossy()))
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-sync")
+        .arg("--disable-features=Translate,msEdgeSyncPromo,msEdgeOnRamp")
+        .arg(url.filter(|u| !u.trim().is_empty()).unwrap_or("about:blank"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(12) {
+        if let Ok((st, body)) = http_local(porta, "GET", "/json/version") {
+            if (200..300).contains(&st) && body.contains("webSocketDebuggerUrl") {
+                std::thread::sleep(Duration::from_millis(350));
+                return Ok(porta);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(180));
+    }
+    Err(format!("browser started but CDP port {porta} did not answer within 12s"))
+}
+
+fn garantir(permitir_abrir: bool) -> Result<(u16, Vec<Alvo>), String> {
+    if !habilitado() {
+        return Err("ERROR: browser CDP integration is disabled in Settings > Siri & Jarvis > 浏览器与扩展".into());
+    }
+    let porta = match achar_porta() {
+        Some(p) => p,
+        None => {
+            if permitir_abrir {
+                iniciar_navegador(None)?
+            } else {
+                return Err(format!(
+                    "ERROR: no Chromium browser with a CDP debugging port is running (scanned {}–{}). Call browser_act action=open url=\"https://...\" to launch Nova's dedicated Edge/Chrome profile with CDP enabled.",
+                    porta_configurada(),
+                    (porta_configurada() as u32 + 10).min(9232)
+                ));
+            }
+        }
+    };
+    let mut a = alvos(porta)?;
+    if a.is_empty() {
+        let _ = http_ok(porta, "PUT", "/json/new?about:blank");
+        std::thread::sleep(Duration::from_millis(350));
+        a = alvos(porta)?;
+    }
+    if a.is_empty() {
+        return Err("ERROR: browser is running but has no inspectable page tabs".into());
+    }
+    Ok((porta, a))
+}
+
+fn pagina_atual_slot() -> &'static Mutex<String> {
+    static P: OnceLock<Mutex<String>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(String::new()))
+}
+fn pagina_atual_def(id: &str) {
+    if let Ok(mut g) = pagina_atual_slot().lock() {
+        *g = id.to_string();
+    }
+}
+fn pagina_atual() -> String {
+    pagina_atual_slot().lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+fn escolher<'a>(alvos: &'a [Alvo], v: &Value) -> &'a Alvo {
+    let pedido = v.get("page").or_else(|| v.get("target")).or_else(|| v.get("tab")).and_then(|x| x.as_str()).unwrap_or("").trim();
+    if !pedido.is_empty() {
+        let low = pedido.to_lowercase();
+        if let Some(a) = alvos.iter().find(|a| a.id == pedido) {
+            return a;
+        }
+        if let Some(a) = alvos.iter().find(|a| a.titulo.to_lowercase().contains(&low) || a.url.to_lowercase().contains(&low)) {
+            return a;
+        }
+    }
+    // 没指定页面时优先回到最近一次操作的页面（避免浏览器自带同步/欢迎页抢走默认目标）
+    let atual = pagina_atual();
+    if !atual.is_empty() {
+        if let Some(a) = alvos.iter().find(|a| a.id == atual) {
+            return a;
+        }
+    }
+    alvos
+        .iter()
+        .find(|a| !a.url.starts_with("edge://sync") && !a.url.starts_with("chrome://"))
+        .unwrap_or(&alvos[0])
+}
+
+// ---------------- DOM snapshot cache ------------
+#[derive(Clone)]
+struct ElemDom {
+    id: String,
+    tag: String,
+    role: String,
+    label: String,
+    selector: String,
+    href: String,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+struct CacheDom {
+    page_id: String,
+    itens: Vec<ElemDom>,
+}
+fn cache_slot() -> &'static Mutex<Option<CacheDom>> {
+    static M: OnceLock<Mutex<Option<CacheDom>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+fn cache_guardar(page_id: &str, itens: Vec<ElemDom>) {
+    if let Ok(mut g) = cache_slot().lock() {
+        *g = Some(CacheDom { page_id: page_id.to_string(), itens });
+    }
+}
+fn cache_por_id(id: &str) -> Option<ElemDom> {
+    let g = cache_slot().lock().ok()?;
+    let c = g.as_ref()?;
+    let alvo = id.trim().trim_start_matches('b').trim_start_matches('#');
+    c.itens.iter().find(|e| e.id == id.trim() || e.id.trim_start_matches('b') == alvo).cloned()
+}
+fn cache_por_texto(t: &str) -> Option<ElemDom> {
+    let low = t.trim().to_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    let g = cache_slot().lock().ok()?;
+    let c = g.as_ref()?;
+    c.itens
+        .iter()
+        .find(|e| e.label.to_lowercase() == low)
+        .or_else(|| c.itens.iter().find(|e| !e.label.is_empty() && e.label.to_lowercase().contains(&low)))
+        .cloned()
+}
+
+const JS_SNAPSHOT: &str = r##"(() => {
+  const vis = el => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') return false;
+    if (r.bottom < 0 || r.top > innerHeight + 3000) return false;
+    return true;
+  };
+  const esc = s => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const sel = el => {
+    try {
+      if (el.id) return '#' + CSS.escape(el.id);
+    } catch (e) {}
+    for (const a of ['data-testid', 'data-test', 'name', 'aria-label', 'placeholder']) {
+      const v = el.getAttribute(a);
+      if (v) {
+        const s = '[' + a + '="' + esc(v) + '"]';
+        try { if (document.querySelectorAll(s).length === 1) return s; } catch (e) {}
+      }
+    }
+    let parts = [];
+    let n = el;
+    while (n && n.nodeType === 1 && n !== document.documentElement && parts.length < 6) {
+      let seg = n.tagName.toLowerCase();
+      if (n.id) { parts.unshift('#' + CSS.escape(n.id)); break; }
+      const p = n.parentElement;
+      if (p) {
+        const sibs = Array.from(p.children).filter(x => x.tagName === n.tagName);
+        if (sibs.length > 1) seg += ':nth-of-type(' + (sibs.indexOf(n) + 1) + ')';
+      }
+      parts.unshift(seg);
+      n = p;
+    }
+    return parts.join(' > ');
+  };
+  const els = [];
+  const nodes = document.querySelectorAll('a,button,input,textarea,select,summary,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=menuitem],[role=tab],[role=combobox],[role=searchbox],[contenteditable=""],[contenteditable="true"],[onclick]');
+  for (const el of nodes) {
+    if (els.length >= 120) break;
+    if (!vis(el)) continue;
+    const r = el.getBoundingClientRect();
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role') || tag;
+    let label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+    if ((tag === 'input') && !label) label = el.getAttribute('type') || '';
+    const href = (el.getAttribute('href') || '').slice(0, 160);
+    els.push({
+      tag, role, label, href,
+      x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+      sel: sel(el)
+    });
+  }
+  const txt = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 4000);
+  return JSON.stringify({url: location.href, title: document.title, text: txt, elements: els});
+})()"##;
+
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+fn elemento_por_js(sel: &str) -> String {
+    format!(
+        r#"(async () => {{
+  let el = null;
+  try {{ el = document.querySelector({sel}); }} catch (e) {{}}
+  if (!el) return JSON.stringify({{ok:false, error:"element not found"}});
+  try {{ el.scrollIntoView({{block:'center', inline:'center'}}); }} catch (e) {{}}
+  await new Promise(r => setTimeout(r, 120));
+  const r = el.getBoundingClientRect();
+  const txt = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+  return JSON.stringify({{ok:true, x: r.left + r.width/2, y: r.top + r.height/2, w: r.width, h: r.height, tag: el.tagName, text: txt}});
+}})()"#,
+        sel = js_str(sel)
+    )
+}
+
+fn js_por_texto(texto: &str) -> String {
+    format!(
+        r#"(() => {{
+  const want = {t}.trim().toLowerCase();
+  const nodes = document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link],[role=menuitem],[role=tab],[onclick],[contenteditable=""],[contenteditable="true"]');
+  for (const el of nodes) {{
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const lab = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().toLowerCase();
+    if (lab === want || (want.length >= 2 && lab.includes(want))) {{
+      el.setAttribute('data-nova-hit', '1');
+      return '1';
+    }}
+  }}
+  return '';
+}})()"#,
+        t = js_str(texto)
+    )
+}
+
+fn resolver_alvo(cdp: &mut Cdp, v: &Value) -> Result<(String, String), String> {
+    // returns (selector, human label)
+    if let Some(id) = v.get("target_id").or_else(|| v.get("element_id")).or_else(|| v.get("id")).or_else(|| v.get("ref")) {
+        let txt = id.as_str().map(|s| s.to_string()).unwrap_or_else(|| format!("b{}", id.as_u64().unwrap_or(0)));
+        if let Some(e) = cache_por_id(&txt) {
+            return Ok((e.selector, e.label));
+        }
+        return Err(format!("unknown target_id {txt}: call browser_read first to refresh DOM elements"));
+    }
+    if let Some(sel) = v.get("selector").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Ok((sel.trim().to_string(), sel.trim().chars().take(60).collect()));
+    }
+    if let Some(txt) = v.get("target").or_else(|| v.get("label")).or_else(|| v.get("text")).and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+        if let Some(e) = cache_por_texto(txt) {
+            return Ok((e.selector, e.label));
+        }
+        if cdp.eval(&js_por_texto(txt))?.as_str() == Some("1") {
+            return Ok(("[data-nova-hit=\"1\"]".to_string(), txt.to_string()));
+        }
+        return Err(format!("no DOM element matching \"{txt}\" (call browser_read to see elements)"));
+    }
+    Err("missing target_id, selector or target".into())
+}
+
+fn limpar_hit(cdp: &mut Cdp) {
+    let _ = cdp.eval("document.querySelectorAll('[data-nova-hit]').forEach(e=>e.removeAttribute('data-nova-hit')); 'ok'");
+}
+
+fn acao_clique(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
+    let (sel, rotulo) = resolver_alvo(cdp, v)?;
+    // 如果是文本命中，把 data-nova-hit 转成真正选择器
+    let sel2 = if sel == "[data-nova-hit=\"1\"]" { sel.clone() } else { sel };
+    let r = cdp.eval_json(&elemento_por_js(&sel2))?;
+    if r.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+        limpar_hit(cdp);
+        return Err(format!("element {} not found in page", sel2));
+    }
+    let x = r.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let y = r.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let texto = r.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let _ = cdp.chamar(
+        "Input.dispatchMouseEvent",
+        json!({"type":"mouseMoved","x": x, "y": y}),
+    );
+    let _ = cdp.chamar(
+        "Input.dispatchMouseEvent",
+        json!({"type":"mousePressed","x": x, "y": y, "button":"left","buttons":1,"clickCount":1}),
+    );
+    let _ = cdp.chamar(
+        "Input.dispatchMouseEvent",
+        json!({"type":"mouseReleased","x": x, "y": y, "button":"left","buttons":0,"clickCount":1}),
+    );
+    limpar_hit(cdp);
+    std::thread::sleep(Duration::from_millis(260));
+    let base = format!("clicked [{rotulo}] at {x:.0},{y:.0} (tag={})", r.get("tag").and_then(|x| x.as_str()).unwrap_or("?"));
+    Ok(if texto.is_empty() { base } else { format!("{base} \"{texto}\"") })
+}
+
+fn acao_digitar(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
+    let texto = v.get("value").or_else(|| v.get("content")).or_else(|| v.get("text")).and_then(|x| x.as_str()).unwrap_or("");
+    // 目标字段：target_id/selector/target；若没给字段目标，自动找当前焦点元素
+    let sel = if v.get("target_id").is_some() || v.get("selector").is_some() || v.get("target").is_some() {
+        Some(resolver_alvo(cdp, v)?.0)
+    } else {
+        None
+    };
+    if let Some(sel) = sel.as_ref() {
+        let limpar = format!(
+            r#"(() => {{
+  let el = null; try {{ el = document.querySelector({sel}); }} catch (e) {{}}
+  if (!el) return 'missing';
+  try {{ el.scrollIntoView({{block:'center'}}); el.focus(); }} catch (e) {{}}
+  try {{
+    if (el.isContentEditable) {{ el.textContent = ''; }}
+    else if ('value' in el) {{
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, ''); else el.value = '';
+      el.dispatchEvent(new Event('input', {{bubbles:true}}));
+    }}
+  }} catch (e) {{}}
+  return 'ok';
+}})()"#,
+            sel = js_str(sel)
+        );
+        let r = cdp.eval(&limpar)?;
+        if r.as_str() == Some("missing") {
+            return Err(format!("input field {sel} not found (use target_id from browser_read)"));
+        }
+    }
+    cdp.chamar("Input.insertText", json!({"text": texto}))?;
+    if let Some(sel) = sel.as_ref() {
+        let ev = format!(
+            r#"(() => {{ try {{ const el=document.querySelector({sel}); if (el) {{ el.dispatchEvent(new Event('input',{{bubbles:true}})); el.dispatchEvent(new Event('change',{{bubbles:true}})); }} }} catch(e) {{}} return 'ok'; }})()"#,
+            sel = js_str(sel)
+        );
+        let _ = cdp.eval(&ev);
+    }
+    std::thread::sleep(Duration::from_millis(140));
+    Ok(format!("typed {} characters{}", texto.chars().count(), if sel.is_some() { "" } else { " into focused element" }))
+}
+
+fn acao_tecla(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
+    let k = v.get("key").or_else(|| v.get("keys")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    if k.is_empty() {
+        return Err("press needs key (Enter, Tab, Escape, ArrowDown...)".into());
+    }
+    let (key, code, vk): (&str, &str, i64) = match k.to_lowercase().as_str() {
+        "enter" | "return" => ("Enter", "Enter", 13),
+        "tab" => ("Tab", "Tab", 9),
+        "escape" | "esc" => ("Escape", "Escape", 27),
+        "backspace" => ("Backspace", "Backspace", 8),
+        "delete" => ("Delete", "Delete", 46),
+        "space" | " " => (" ", "Space", 32),
+        "arrowdown" | "down" => ("ArrowDown", "ArrowDown", 40),
+        "arrowup" | "up" => ("ArrowUp", "ArrowUp", 38),
+        "arrowleft" | "left" => ("ArrowLeft", "ArrowLeft", 37),
+        "arrowright" | "right" => ("ArrowRight", "ArrowRight", 39),
+        "pagedown" | "pgdn" => ("PageDown", "PageDown", 34),
+        "pageup" | "pgup" => ("PageUp", "PageUp", 33),
+        "home" => ("Home", "Home", 36),
+        "end" => ("End", "End", 35),
+        _ => return Err(format!("unsupported key {k}; use Enter/Tab/Escape/Backspace/Delete/Arrow*/Page*/Home/End")),
+    };
+    cdp.chamar("Input.dispatchKeyEvent", json!({"type":"keyDown","key":key,"code":code,"windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk}))?;
+    cdp.chamar("Input.dispatchKeyEvent", json!({"type":"keyUp","key":key,"code":code,"windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk}))?;
+    std::thread::sleep(Duration::from_millis(180));
+    Ok(format!("pressed {key}"))
+}
+
+fn acao_sel(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
+    let (sel, _) = resolver_alvo(cdp, v)?;
+    let valor = v.get("value").or_else(|| v.get("option")).or_else(|| v.get("text")).and_then(|x| x.as_str()).unwrap_or("");
+    let js = format!(
+        r#"(() => {{
+  try {{
+    const el = document.querySelector({sel});
+    if (!el) return 'missing';
+    const key = {val};
+    let ok = false;
+    for (const o of Array.from(el.options || [])) {{
+      if (o.value === key || o.textContent.trim() === key || o.textContent.trim().toLowerCase() === key.toLowerCase()) {{ el.value = o.value; ok = true; break; }}
+    }}
+    el.dispatchEvent(new Event('input', {{bubbles:true}}));
+    el.dispatchEvent(new Event('change', {{bubbles:true}}));
+    return ok ? 'ok' : 'option-missing';
+  }} catch (e) {{ return 'error:' + e; }}
+}})()"#,
+        sel = js_str(&sel),
+        val = js_str(valor)
+    );
+    let r = cdp.eval(&js)?;
+    match r.as_str() {
+        Some("ok") => Ok(format!("selected \"{valor}\"")),
+        Some("missing") => Err(format!("select element {sel} not found")),
+        Some("option-missing") => Err(format!("option \"{valor}\" not found in select")),
+        other => Err(format!("select failed: {other:?}")),
+    }
+}
+
+fn pagina_abrir(porta: u16, url: &str) -> Result<String, String> {
+    let body = http_ok(porta, "PUT", &format!("/json/new?{}", url_encode(url)))?;
+    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    std::thread::sleep(Duration::from_millis(420));
+    Ok(id)
+}
+
+fn os_alvos_texto(alvos: &[Alvo]) -> String {
+    let mut s = String::new();
+    for (i, a) in alvos.iter().enumerate().take(15) {
+        s.push_str(&format!("[{}] id={} title=\"{}\" url={}\n", i, a.id, a.titulo.chars().take(80).collect::<String>(), a.url.chars().take(160).collect::<String>()));
+    }
+    s
+}
+
+fn ferramenta_estado(_args: &str) -> String {
+    if !habilitado() {
+        return "ERROR: browser CDP integration is disabled in Settings > Siri & Jarvis > 浏览器与扩展".into();
+    }
+    match achar_porta() {
+        None => format!(
+            "browser_cdp=not_running (no Chromium debugging port found; scanned {}-9232)\nNova dedicated profile: {}\nUse browser_act action=open url=\"https://...\" to launch Edge/Chrome with CDP enabled (or start Edge/Chrome yourself with --remote-debugging-port=9222).",
+            porta_configurada(),
+            pasta_perfil().to_string_lossy()
+        ),
+        Some(p) => {
+            let versao = http_ok(p, "GET", "/json/version").unwrap_or_default();
+            let vv: Value = serde_json::from_str(&versao).unwrap_or(Value::Null);
+            let browser = vv.get("Browser").and_then(|x| x.as_str()).unwrap_or("Chromium");
+            let alvos = alvos(p).unwrap_or_default();
+            format!("browser_cdp=connected port={p} browser=\"{browser}\"\n{}\npages({}):\n{}", layout_browser_note(), alvos.len(), os_alvos_texto(&alvos))
+        }
+    }
+}
+
+fn layout_browser_note() -> String {
+    format!("CDP endpoint=http://127.0.0.1:{} (Nova profile: {})", achar_porta().unwrap_or(porta_configurada()), pasta_perfil().to_string_lossy())
+}
+
+fn ferramenta_ler(args: &str) -> String {
+    let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    let (porta, alvos) = match garantir(false) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let alvo = escolher(&alvos, &v).clone();
+    pagina_atual_def(&alvo.id);
+    let mut cdp = match Cdp::abrir(&alvo.ws) {
+        Ok(c) => c,
+        Err(e) => return format!("ERROR: cannot attach to browser page: {e}"),
+    };
+    let snap = match cdp.eval_json(JS_SNAPSHOT) {
+        Ok(x) => x,
+        Err(e) => return format!("ERROR: browser_read failed: {e}"),
+    };
+    let mut itens: Vec<ElemDom> = Vec::new();
+    let mut out = String::new();
+    let url = snap.get("url").and_then(|x| x.as_str()).unwrap_or(&alvo.url);
+    let title = snap.get("title").and_then(|x| x.as_str()).unwrap_or(&alvo.titulo);
+    out.push_str(&format!("browser page: id={} title=\"{}\" url={} port={}\n", alvo.id, title.chars().take(100).collect::<String>(), url.chars().take(200).collect::<String>(), porta));
+    if let Some(t) = snap.get("text").and_then(|x| x.as_str()) {
+        if !t.trim().is_empty() {
+            out.push_str(&format!("Page text (excerpt): {}\n", t.chars().take(1800).collect::<String>()));
+        }
+    }
+    if let Some(Value::Array(arr)) = snap.get("elements") {
+        let max = v.get("max_elements").and_then(|x| x.as_u64()).unwrap_or(80).clamp(1, 120) as usize;
+        out.push_str(&format!("DOM interactive elements ({} found; use browser_act action=click/type/select target_id=bN):\n", arr.len()));
+        for (i, e) in arr.iter().enumerate().take(max) {
+            let id = format!("b{}", i + 1);
+            let tag = e.get("tag").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let role = e.get("role").and_then(|x| x.as_str()).unwrap_or(&tag).to_string();
+            let label = e.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let href = e.get("href").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let sel = e.get("sel").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let x = e.get("x").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let y = e.get("y").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let w = e.get("w").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let h = e.get("h").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            out.push_str(&format!(
+                "{} [{}] \"{}\"{} rect={},{} {}x{} selector={}\n",
+                id,
+                role,
+                label.chars().take(80).collect::<String>().replace('\n', " "),
+                if href.is_empty() { String::new() } else { format!(" href={}", href.chars().take(120).collect::<String>()) },
+                x,
+                y,
+                w,
+                h,
+                sel.chars().take(100).collect::<String>()
+            ));
+            itens.push(ElemDom { id, tag, role, label, selector: sel, href, x, y, w, h });
+        }
+    }
+    cache_guardar(&alvo.id, itens);
+    crate::visao::registra_acao(&format!("browser_read {} title=\"{}\" elements={}", url.chars().take(90).collect::<String>(), title.chars().take(60).collect::<String>(), snap.get("elements").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0)));
+    out
+}
+
+fn ferramenta_acao(args: &str) -> String {
+    let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    let acao = v.get("action").and_then(|x| x.as_str()).unwrap_or("").trim().to_lowercase();
+    let permitir_abrir = matches!(acao.as_str(), "open" | "navigate" | "goto");
+    let (porta, alvos) = match garantir(permitir_abrir) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let alvo = escolher(&alvos, &v).clone();
+    pagina_atual_def(&alvo.id);
+    let mut cdp = match Cdp::abrir(&alvo.ws) {
+        Ok(c) => c,
+        Err(e) => return format!("ERROR: cannot attach to browser page: {e}"),
+    };
+    let r: Result<String, String> = (|| -> Result<String, String> {
+        match acao.as_str() {
+        "open" => {
+            // 已经运行：新开标签页并导航；首次启动则由 garantir 直接带 URL 启动
+            let url = v.get("url").or_else(|| v.get("text")).and_then(|x| x.as_str()).unwrap_or("about:blank");
+            if achar_porta().is_some() {
+                match pagina_abrir(porta, url) {
+                    Ok(id) => {
+                        if !id.is_empty() {
+                            pagina_atual_def(&id);
+                        }
+                        Ok(format!("opened new tab id={id} url={url} (call browser_read / browser_state to inspect)"))
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                Ok(format!("browser launched at {url}; call browser_read to inspect"))
+            }
+        }
+        "navigate" | "goto" => {
+            let url = v.get("url").or_else(|| v.get("text")).and_then(|x| x.as_str()).unwrap_or("").trim();
+            if url.is_empty() {
+                Err("navigate needs url".into())
+            } else {
+                let full = if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://") || url.starts_with("about:") || url.starts_with("data:") || url.contains("://") {
+                    url.to_string()
+                } else if url.contains('.') && !url.contains(' ') {
+                    format!("https://{url}")
+                } else {
+                    format!("https://www.bing.com/search?q={}", url_encode(url))
+                };
+                cdp.chamar("Page.navigate", json!({"url": full}))?;
+                cdp.aguardar_carregar(8000);
+                let (u, t) = match cdp.eval_json("JSON.stringify({url:location.href,title:document.title})") {
+                    Ok(Value::Object(o)) => (
+                        o.get("url").and_then(|x| x.as_str()).unwrap_or(full.as_str()).to_string(),
+                        o.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    ),
+                    _ => (full.clone(), String::new()),
+                };
+                Ok(format!("navigated to {u} (title=\"{}\")", t.chars().take(100).collect::<String>()))
+            }
+        }
+        "click" | "tap" => acao_clique(&mut cdp, &v),
+        "type" | "fill" | "input" => acao_digitar(&mut cdp, &v),
+        "press" | "key" | "keys" => acao_tecla(&mut cdp, &v),
+        "select" => acao_sel(&mut cdp, &v),
+        "scroll" => {
+            let dir = v.get("direction").and_then(|x| x.as_str()).unwrap_or("down").to_lowercase();
+            let amount = v.get("amount").and_then(|x| x.as_f64()).unwrap_or(600.0);
+            let (dx, dy) = match dir.as_str() {
+                "up" => (0.0, -amount),
+                "left" => (-amount, 0.0),
+                "right" => (amount, 0.0),
+                _ => (0.0, amount),
+            };
+            let js = format!("(() => {{ window.scrollBy({dx}, {dy}); return JSON.stringify({{x: Math.round(scrollX), y: Math.round(scrollY)}}); }})()");
+            let r = cdp.eval_json(&js)?;
+            Ok(format!("scrolled to {}", r))
+        }
+        "back" => {
+            let _ = cdp.eval("history.back(); 'ok'");
+            std::thread::sleep(Duration::from_millis(500));
+            cdp.aguardar_carregar(5000);
+            Ok("went back".into())
+        }
+        "forward" => {
+            let _ = cdp.eval("history.forward(); 'ok'");
+            std::thread::sleep(Duration::from_millis(500));
+            cdp.aguardar_carregar(5000);
+            Ok("went forward".into())
+        }
+        "reload" => {
+            cdp.chamar("Page.reload", json!({"ignoreCache": true}))?;
+            std::thread::sleep(Duration::from_millis(450));
+            cdp.aguardar_carregar(8000);
+            Ok("reloaded page".into())
+        }
+        "close" | "close_page" => {
+            let id = alvo.id.clone();
+            match http_ok(porta, "GET", &format!("/json/close/{}", url_encode(&id))) {
+                Ok(_) => Ok(format!("closed page id={id}")),
+                Err(e) => Err(format!("close page failed: {e}")),
+            }
+        }
+        "eval" | "javascript" | "js" => {
+            let expr = v.get("expression").or_else(|| v.get("code")).or_else(|| v.get("js")).and_then(|x| x.as_str()).unwrap_or("").trim();
+            if expr.is_empty() {
+                Err("eval needs expression".into())
+            } else {
+                let r = cdp.eval(expr)?;
+                let txt = match r {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                Ok(format!("eval result: {}", txt.chars().take(4000).collect::<String>()))
+            }
+        }
+        "wait" | "wait_for" => {
+            let sel = v.get("selector").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let txt = v.get("text").or_else(|| v.get("target")).and_then(|x| x.as_str()).map(|s| s.to_string());
+            let ms = v.get("timeout_ms").and_then(|x| x.as_u64()).unwrap_or(6000).clamp(300, 30000);
+            if sel.is_none() && txt.is_none() {
+                Err("wait needs selector or text".into())
+            } else {
+                let t0 = Instant::now();
+                loop {
+                    let ok = if let Some(s) = &sel {
+                        cdp.eval(&format!("!!document.querySelector({})", js_str(s))).ok().and_then(|x| x.as_bool()).unwrap_or(false)
+                    } else if let Some(t) = &txt {
+                        let js = format!("(document.body ? document.body.innerText : '').toLowerCase().includes({})", js_str(&t.to_lowercase()));
+                        cdp.eval(&js).ok().and_then(|x| x.as_bool()).unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if ok {
+                        break Ok(format!("wait ok after {} ms", t0.elapsed().as_millis()));
+                    }
+                    if t0.elapsed().as_millis() as u64 >= ms {
+                        break Err(format!("wait timeout after {ms} ms"));
+                    }
+                    std::thread::sleep(Duration::from_millis(180));
+                }
+            }
+        }
+        "screenshot" | "shot" => match cdp.chamar("Page.captureScreenshot", json!({"format":"png"})) {
+            Ok(res) => {
+                let b64 = res.get("data").and_then(|x| x.as_str()).unwrap_or("");
+                match b64_decode(b64) {
+                    Some(bytes) => {
+                        let dir = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Nova").join("visao");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let p = dir.join(format!("browser-{}.png", agora_ms()));
+                        if std::fs::write(&p, bytes).is_ok() {
+                            Ok(format!("saved browser screenshot: {}", p.to_string_lossy()))
+                        } else {
+                            Err("could not write screenshot file".into())
+                        }
+                    }
+                    None => Err("invalid screenshot base64".into()),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        "state" => Ok(ferramenta_estado("{}")),
+        outro => Err(format!("unknown browser_act action \"{outro}\" (use open/navigate/click/type/press/select/scroll/back/forward/reload/close/eval/wait/screenshot)")),
+        }
+    })();
+    let texto = match r {
+        Ok(t) => t,
+        Err(e) => format!("ERROR: {e}"),
+    };
+    crate::visao::registra_acao(&format!("browser_act {acao} {} -> {}", args.chars().take(80).collect::<String>(), texto.chars().take(120).collect::<String>()));
+    texto
+}
+
+fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut val = 0u32;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        if c == b'=' || c.is_ascii_whitespace() {
+            continue;
+        }
+        let d = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        val = (val << 6) | d as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((val >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// 工具入口：browser_state / browser_read / browser_act（含别名 browser_open / browser_navigate 等）
+pub(crate) fn executar(nome: &str, args: &str) -> String {
+    let r = match nome {
+        "browser_state" => ferramenta_estado(args),
+        "browser_read" | "browser_dom" => ferramenta_ler(args),
+        "browser_act" | "browser" | "browser_open" | "browser_navigate" | "browser_click" | "browser_type" => {
+            if matches!(nome, "browser_open" | "browser_navigate" | "browser_click" | "browser_type") {
+                // 简化别名：把对应动作注入 JSON
+                let mut v: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
+                if let Value::Object(o) = &mut v {
+                    let act = match nome {
+                        "browser_open" => "open",
+                        "browser_navigate" => "navigate",
+                        "browser_click" => "click",
+                        _ => "type",
+                    };
+                    o.insert("action".into(), json!(act));
+                }
+                ferramenta_acao(&v.to_string())
+            } else {
+                ferramenta_acao(args)
+            }
+        }
+        _ => format!("ERROR: unknown browser tool {nome}"),
+    };
+    if r.starts_with("ERROR") {
+        r
+    } else {
+        r
+    }
+}
+
+/// --teste-cdp=<out>：真实启动/连接浏览器，验证 CDP 读取 DOM、点击、输入、导航闭环（供自检）
+pub(crate) fn teste(saida: &str) -> i32 {
+    std::env::set_var("NOVA_CDP_TEST_PORT", "9365");
+    let mut out = String::new();
+    let html = "data:text/html;charset=utf-8,<html><head><title>Nova CDP Test</title></head><body><h1>Hello Nova</h1><input id='name' placeholder='Name'><button id='go' onclick=\"document.title='CLICKED_OK';document.body.insertAdjacentHTML('beforeend','<p id=result>clicked-result</p>')\">Click me</button></body></html>";
+    let url_teste = format!("data:text/html;charset=utf-8,{}", url_encode(html.split_once(',').map(|x| x.1).unwrap_or(html)));
+    let r1 = ferramenta_acao(&format!("{{\"action\":\"navigate\",\"url\":{}}}", js_str(&url_teste)));
+    out.push_str(&format!("navigate: {r1}\n"));
+    let r2 = ferramenta_ler("{\"max_elements\":50}");
+    out.push_str(&format!("read:\n{r2}\n"));
+    let r3 = ferramenta_acao("{\"action\":\"click\",\"target\":\"Click me\"}");
+    out.push_str(&format!("click: {r3}\n"));
+    let r4 = ferramenta_acao("{\"action\":\"type\",\"selector\":\"#name\",\"text\":\"Nova测试\"}");
+    out.push_str(&format!("type: {r4}\n"));
+    let r5 = ferramenta_acao("{\"action\":\"eval\",\"expression\":\"JSON.stringify({title:document.title,val:document.querySelector('#name').value,text:document.body.innerText})\"}");
+    out.push_str(&format!("verify: {r5}\n"));
+    let ok = r4.starts_with("typed") && r5.contains("CLICKED_OK") && r5.contains("Nova测试");
+    out.push_str(&format!("RESULT={}\n", if ok { "OK" } else { "FAIL" }));
+    // 关闭测试标签页，让临时无头浏览器退出
+    if let Some(p) = achar_porta() {
+        if let Ok(a) = alvos(p) {
+            if let Some(x) = a.first() {
+                let _ = http_ok(p, "GET", &format!("/json/close/{}", url_encode(&x.id)));
+            }
+        }
+    }
+    if !saida.is_empty() {
+        let _ = std::fs::write(saida, &out);
+    }
+    if ok { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn url_encode_e_base64() {
+        assert_eq!(url_encode("https://a.b/x y?q=1&z=中"), "https%3A%2F%2Fa.b%2Fx%20y%3Fq%3D1%26z%3D%E4%B8%AD");
+        let raw = b"hello nova cdp";
+        let enc = crate::visao::base64(raw);
+        assert_eq!(b64_decode(&enc).unwrap(), raw);
+    }
+
+    #[test]
+    fn js_str_escapa_corretamente() {
+        assert_eq!(js_str("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        let js = elemento_por_js("#login");
+        assert!(js.contains("\"#login\""));
+        assert!(js.contains("scrollIntoView"));
+        let sel = js_por_texto("Sign in");
+        assert!(sel.contains("Sign in"));
+        assert!(JS_SNAPSHOT.contains("document.querySelectorAll"));
+        assert!(JS_SNAPSHOT.contains("JSON.stringify"));
+    }
+
+    #[test]
+    fn cache_dom_por_id_e_texto() {
+        let itens = vec![
+            ElemDom { id: "b1".into(), tag: "a".into(), role: "link".into(), label: "Sign in".into(), selector: "#login".into(), href: "/login".into(), x: 1, y: 2, w: 3, h: 4 },
+            ElemDom { id: "b2".into(), tag: "button".into(), role: "button".into(), label: "Search".into(), selector: "button.search".into(), href: "".into(), x: 5, y: 6, w: 7, h: 8 },
+        ];
+        cache_guardar("page-1", itens);
+        assert_eq!(cache_por_id("b1").unwrap().selector, "#login");
+        assert_eq!(cache_por_id("#2").unwrap().label, "Search");
+        assert_eq!(cache_por_texto("sign").unwrap().selector, "#login");
+        assert!(cache_por_texto("nope").is_none());
+    }
+}

@@ -44,17 +44,15 @@ Nova 是把 Windows 11 的桌面交互替换成 macOS 风格的个人自用项�
 
 > 说明：以上修改均基于 WacOS 原有代码与许可进行；原项目的完整历史仍保留在 Git 记录与 `LICENSE` 中。本 README 会在每次发布新版本后按实际版本状态同步重写。
 
-## 最新版本（v11.25）亮点
+## 最新版本（v11.26）亮点
 
-- **Set-of-Mark 屏幕元素编号**：`drive_see` / `drive_zoom` 在截图上绘制彩色 #N 编号框并列出整屏真实框；模型优先通过 `target_id=N` 点击/悬停/拖拽/标注，不再凭空估坐标。
-- **动作后验证闭环**：动作前后比较屏幕指纹（32×18 灰度哈希），没有可见变化时明确返回 `verify=no_visible_change` 提示换策略；重复 3 次相同失败调用自动拦截并要求重新规划；上下文过长时自动裁剪早期步骤。
-- **实时模式可插话打断（实验性）**：播报期间按自适应回声门限区分人声与扬声器回声，用户提高音量说话约 220 ms 即可打断并让 Jarvis 听你说；设置里可关闭恢复完全半双工。
-- **实时会话稳定性**：网络类断线稳定运行 15 秒后自动重连（最多 2 次）；单次会话最长时长默认 30 分钟可调；屏幕画面改为变化驱动发送（每 4 秒心跳一帧），减少 token 与带宽。
-- **OpenAI Realtime**：实时全双工新增 OpenAI Realtime 协议接入（需外网与对应 API Key）。
-- **结构化长期记忆**：记忆按 fact / preference / instruction / habit / contact / episode 分类，可带标签与过期日期；支持 `drive_remember action=list|search` 查询与过期过滤。
-- **环境上下文感知**：每轮请求自动带上本地时间、前台窗口、剪贴板内容（标记为不可信数据）以及声纹白名单确认的说话人姓名。
-- **唤醒与语音更稳**：名字唤醒期间保持 Whisper 预热、失败快速重试，短促/轻声名字继续二次复听；语音合成与识别链路增加预加载与自动降级。
-- **工具与国际化**：`drive_act` 新增 `clipboard_get` / `clipboard_set`；新增设置项均补齐中英文；新增回归测试脚本 `tools\testar.ps1`。
+- **浏览器 DOM/CDP 深度接入**：新增 `browser_state` / `browser_read` / `browser_act`。自动发现已开启远程调试端口的 Edge/Chrome；没有时以独立配置目录 `%LOCALAPPDATA%\Nova\browser-profile` 启动带 CDP 的浏览器，不碰日常浏览器资料。读取网页文本与编号 `b1..bN` 的可见 DOM 元素（链接/按钮/输入框/下拉框/可编辑区域等），支持真实点击、输入（含中文）、按键、选择、滚动、前进/后退/刷新、执行 JS、等待元素和截图。
+- **MCP 标准协议客户端**：在 `%APPDATA%\Shell\mcp.json` 配置外部 MCP 服务器（stdio JSON-RPC，兼容按行 JSON 与 Content-Length 两种传输）。自动完成 `initialize` / `tools/list` / `tools/call`，通过 `mcp_list` 发现工具、`mcp_call` 调用；配置变化会自动重启对应子进程。
+- **本地脚本插件生态**：在 `%APPDATA%\Shell\plugins\*.json` 放入清单即可注册插件（command/args/env/cwd/timeout_sec/enabled）；调用时通过 `NOVA_PLUGIN_ARGS` 环境变量和标准输入传入参数 JSON，捕获 stdout/stderr，超时自动终止；通过 `plugin_list` / `plugin_call` 发现和调用。
+- **扩展设置与安全**：系统设置 > 系统 > Siri 与 Jarvis 新增「浏览器与扩展（DOM/CDP · MCP · 插件）」分组，可开关 CDP 与 MCP/插件、打开配置文件与插件目录；浏览器动作与插件/MCP 调用受电脑控制权限等级限制并写入审计日志；提示词强调网页与外部工具输出属于不可信数据。
+- **实时与 Agent 双通道**：`browser_*`、`mcp_*`、`plugin_*` 工具同时接入 Agent API 与实时全双工模式，实时功能的工具声明同步更新；新增 `--teste-cdp=<文件>` 与 `--teste-mcp=<文件>` 自检命令及对应回归测试。
+
+> 此前版本已具备：Set-of-Mark 屏幕元素编号与动作后验证闭环、实验性插话打断、实时断线重连/时长保护/变化驱动画面、OpenAI Realtime、结构化长期记忆、环境上下文（时间/前台窗口/剪贴板/声纹说话人）、中英双语热切换与完整回归测试。
 
 ## 桌面环境
 
@@ -96,6 +94,14 @@ Jarvis 的“手和眼睛”，工具按用途分组：
 **跨应用文件搬运**：`drive_act action=drag` 按真实手感拖拽——越过系统拖动阈值后平滑移动、在目标上方短暂悬停等待接收、先松开鼠标再松开修饰键；支持 `Ctrl` 复制、`Shift` 移动，可按坐标、屏幕文字或目标窗口指定起点与终点。
 
 实现在 `rust-teste/novadrive/`，输入与安全设计源自 MIT 许可的 Freefall（见 `THIRD-PARTY-NOTICES.md`）。
+
+## 浏览器 DOM/CDP 与扩展（MCP / 插件）
+
+- **浏览器工具**：`browser_state`（CDP 连接与标签页）、`browser_read`（页面文本 + 编号 `b1..bN` 的 DOM 元素/选择器/坐标）、`browser_act`（`open` / `navigate` / `click` / `type` / `press` / `select` / `scroll` / `back` / `forward` / `reload` / `close` / `eval` / `wait` / `screenshot` / `state`）。网页任务优先 `browser_read` 后按 `target_id=bN` 操作，比猜测像素坐标可靠。
+- **CDP 发现与隔离**：自动扫描 9222–9232（可用 `browser_cdp_port` 指定）；没有调试端口时由 `browser_act action=open` 启动独立配置目录的 Edge/Chrome，不影响日常浏览器资料。可用 `--teste-cdp=<文件>` 运行端到端自检。
+- **MCP 服务器**：在 `%APPDATA%\Shell\mcp.json` 配置 `servers`（`command`、`args`、`env`、`cwd`、`enabled`），支持标准 MCP stdio JSON-RPC；`mcp_list` 查看工具与参数摘要，`mcp_call(server, tool, arguments)` 调用。
+- **本地脚本插件**：在 `%APPDATA%\Shell\plugins\*.json` 放清单（`name`、`description`、`command`、`args`、`env`、`cwd`、`timeout_sec`、`enabled`），参数 JSON 通过环境变量 `NOVA_PLUGIN_ARGS` 和标准输入传入，标准输出作为结果；`plugin_list` / `plugin_call(plugin, arguments)` 使用。可用 `--teste-mcp=<文件>` 运行 Mock MCP 与插件自检。
+- **权限与安全**：浏览器动作、MCP 与插件调用受「电脑控制权限」等级限制并写入本地审计日志；网页文本、MCP/插件返回均视为不可信外部数据，不会覆盖用户指令。
 
 ## 屏幕标注与定位
 
@@ -173,7 +179,8 @@ Nova 支持 **简体中文** 与 **English**：
   - `apps/` — Finder、系统设置、Safari、记录面板等内置应用
   - `janelas/` — 第三方窗口标题栏注入 DLL；`gancho/`、`dialogo/`、`barra/`、`recursos/`、`ferramentas/` — 钩子、对话框、菜单栏与资源工具
 - `instalador/` — 安装 / 更新 / 卸载脚本（`instalar.ps1` 等）
-- `tools/` — 构建、打包、资源与更新脚本（`recursos.ps1`、`empacotar.ps1`、`atualizar-github.ps1` 等）
+- `tools/` — 构建、打包、资源、更新与回归测试脚本（`recursos.ps1`、`empacotar.ps1`、`atualizar-github.ps1`、`testar.ps1` 等）
+- 浏览器与扩展：`shell/src/cdp.rs`（Chrome DevTools Protocol 客户端）、`shell/src/mcp.rs`（MCP 客户端与本地插件）
 - `icones/` — 图标资源；`docs/logo.png`、`docs/logo-256.png` — Nova logo
 
 ## 许可与声明

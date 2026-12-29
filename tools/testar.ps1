@@ -15,7 +15,9 @@ $casos = @(
     @('-p', 'nova-shell', '--bin', 'NovaShell', 'visao::testes'),
     @('-p', 'nova-shell', '--bin', 'NovaShell', 'siri::teste_agente_api'),
     @('-p', 'nova-shell', '--bin', 'NovaShell', 'voz::tests'),
-    @('-p', 'nova-shell', '--bin', 'NovaShell', 'anotacao::tests')
+    @('-p', 'nova-shell', '--bin', 'NovaShell', 'anotacao::tests'),
+    @('-p', 'nova-shell', '--bin', 'NovaShell', 'cdp::testes'),
+    @('-p', 'nova-shell', '--bin', 'NovaShell', 'mcp::testes')
 )
 $falhas = 0
 foreach ($c in $casos) {

@@ -1924,6 +1924,44 @@ pub fn siri_jarvis() -> Page {
     p.groups.push(g(tarefas, "后台任务（分身任务）", "长任务在后台由 DSH（DeepSeek Harness）、Trae CN 或内置代理执行，产出文件保存在任务文件夹中（位置可修改）。"));
     p.groups.push(g(anotacoes_rows(), "标注（屏幕圈画 / 文字提示）", "自定义 Jarvis 与 Siri 在屏幕上画圈、方框、箭头、下划线和文字标签的外观；对话中可临时覆盖，只对本次标注生效。"));
     p.groups.push(g(registro_rows(), "记录（对话与调用）", "把 Jarvis 与 Siri 每一轮的问句、回答、工具调用（参数与返回）、截图路径和后台任务记到本地文件，随时在「记录」里查看、筛选、删除或导出。"));
+    // 浏览器与扩展（DOM/CDP · MCP · 本地插件）
+    {
+        let ad = std::env::var("APPDATA").unwrap_or_default();
+        let mcp_p = format!("{ad}\\Shell\\mcp.json");
+        let plug_d = format!("{ad}\\Shell\\plugins");
+        let ad1 = ad.clone();
+        let mcp1 = mcp_p.clone();
+        let plug1 = plug_d.clone();
+        let ext = vec![
+            toggle(
+                "浏览器 DOM/CDP 深度接入（实验性）",
+                is1("ilha_browser_cdp", "1"),
+                flag_set("ilha_browser_cdp"),
+                "允许 Jarvis / Siri 通过 Chrome DevTools Protocol 读取网页 DOM、点击元素、填写表单与导航。会自动连接已开启调试端口的 Edge/Chrome；没有时由 browser_act action=open 启动独立配置目录 %LOCALAPPDATA%\\Nova\\browser-profile 的浏览器，不碰你日常浏览器的资料。",
+            ),
+            toggle(
+                "允许 MCP / 本地插件工具",
+                is1("ilha_mcp", "1"),
+                flag_set("ilha_mcp"),
+                "开启后 AI 可以用 mcp_list / mcp_call 调用 mcp.json 里配置的 MCP 服务器，用 plugin_list / plugin_call 调用本地脚本插件；调用受电脑控制权限等级限制并写入审计日志。",
+            ),
+            button("MCP 配置文件（mcp.json）", "打开 / 编辑", move || {
+                let _ = std::fs::create_dir_all(format!("{ad1}\\Shell"));
+                if !std::path::Path::new(&mcp1).exists() {
+                    let _ = std::fs::write(&mcp1, "{\n  \"servers\": {\n  }\n}\n");
+                }
+                let _ = shell_open(&mcp1, None);
+            }, "编辑 %APPDATA%\\Shell\\mcp.json 配置 MCP 服务器（stdio 命令、参数、环境变量、enabled）。"),
+            button("本地插件目录", "打开", move || {
+                let _ = std::fs::create_dir_all(&plug1);
+                let _ = shell_open(&plug1, None);
+            }, "在 %APPDATA%\\Shell\\plugins\\ 放入 *.json 插件清单即可被 AI 发现与调用。"),
+            note("浏览器工具：browser_state（连接/标签页状态）、browser_read（读取网页文本与编号 b1..bN 的 DOM 元素）、browser_act（open/navigate/click/type/press/select/scroll/back/forward/reload/eval/wait/screenshot）。优先用 browser_read 得到 target_id=bN 再点击，比在浏览器里猜像素坐标准确得多。"),
+            note("MCP 配置示例：{\"servers\":{\"filesystem\":{\"command\":\"npx\",\"args\":[\"-y\",\"@modelcontextprotocol/server-filesystem\",\"C:\\\\Users\\\\你的用户名\"],\"env\":{},\"enabled\":true}}}；支持标准 MCP stdio JSON-RPC（initialize / tools/list / tools/call）。"),
+            note("本地插件清单示例（%APPDATA%\\Shell\\plugins\\hello.json）：{\"name\":\"hello\",\"description\":\"Say hello\",\"command\":\"powershell\",\"args\":[\"-NoProfile\",\"-File\",\"hello.ps1\"],\"timeout_sec\":30,\"enabled\":true}。调用时参数 JSON 通过环境变量 NOVA_PLUGIN_ARGS 和标准输入传入，标准输出作为结果返回。"),
+        ];
+        p.groups.push(g(ext, "浏览器与扩展（DOM/CDP · MCP · 插件）", "把 AI 的手从屏幕像素延伸到网页 DOM 与外部工具生态：CDP 浏览器深度接入、MCP 标准协议服务器、本地脚本插件。"));
+    }
     // Siri 专属
     let siri_rows = vec![
         toggle("Siri 与聚焦的声音", is1("siri_sons", "0"), flag_set("siri_sons"), "打开或使用 Siri、聚焦搜索时播放提示音（存在 sons\\siri\\*.wav 时使用）。"),

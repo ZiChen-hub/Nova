@@ -5,6 +5,8 @@
 mod abrir;
 mod drive; // o braço do Jarvis: UI Automation + mouse/teclado de verdade (crate nova-drive)
 mod visao; // visão e percepção contínua (MiniSkydive): screenshot + OCR com caixas + observador ambiente
+mod cdp; // 浏览器 DOM/CDP 深度接入（Chrome DevTools Protocol）
+mod mcp; // MCP（Model Context Protocol）与本地脚本插件生态
 mod sf_baixar; // a SF-Pro.ttf (SF Symbols) para quem atualizou, baixada da Apple em segundo plano
 mod bolha; // a dica e o aviso rápido do rust-glass em vidro (Animações líquidas)
 mod previa; // prévia das janelas no Dock (issue #467)
@@ -206,6 +208,14 @@ fn main() {
     if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-icone=")) {
         shell::load_settings();
         std::process::exit(visao::teste_icone(q)); // 桌面图标整体定位自检
+    }
+    if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-cdp=")) {
+        shell::load_settings();
+        std::process::exit(cdp::teste(q)); // 浏览器 CDP 深度接入自检
+    }
+    if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-mcp=")) {
+        shell::load_settings();
+        std::process::exit(mcp::teste(q)); // MCP 与本地插件自检
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-live=")) {
         std::process::exit(ilha_live::teste(out)); // o modo ao vivo está configurado? (com chave, abre a sessão)
