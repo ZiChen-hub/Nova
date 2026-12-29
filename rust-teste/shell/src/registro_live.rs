@@ -245,9 +245,11 @@ pub fn termina(resposta_final: Option<&str>, erro: bool, cancelado: bool) {
     }
 }
 
-/// 启动时清理过期记录，之后每 6 小时一次（保留天数在设置里；90 = 默认）
+/// 启动时清理过期记录，之后每 6 小时一次（保留天数在设置里；90 = 默认）。
+/// 先等设置加载完再清理：否则刚启动时读到的是默认 90 天，会把用户设成“永久保留”的老记录删掉。
 pub fn inicia() {
     std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(25));
         loop {
             let n = comum::registro::poda(dias());
             if n > 0 {
