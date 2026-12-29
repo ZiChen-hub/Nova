@@ -44,15 +44,17 @@ Nova 是把 Windows 11 的桌面交互替换成 macOS 风格的个人自用项�
 
 > 说明：以上修改均基于 WacOS 原有代码与许可进行；原项目的完整历史仍保留在 Git 记录与 `LICENSE` 中。本 README 会在每次发布新版本后按实际版本状态同步重写。
 
-## 最新版本（v11.26）亮点
+## 最新版本（v11.27）亮点
 
-- **浏览器 DOM/CDP 深度接入**：新增 `browser_state` / `browser_read` / `browser_act`。自动发现已开启远程调试端口的 Edge/Chrome；没有时以独立配置目录 `%LOCALAPPDATA%\Nova\browser-profile` 启动带 CDP 的浏览器，不碰日常浏览器资料。读取网页文本与编号 `b1..bN` 的可见 DOM 元素（链接/按钮/输入框/下拉框/可编辑区域等），支持真实点击、输入（含中文）、按键、选择、滚动、前进/后退/刷新、执行 JS、等待元素和截图。
-- **MCP 标准协议客户端**：在 `%APPDATA%\Shell\mcp.json` 配置外部 MCP 服务器（stdio JSON-RPC，兼容按行 JSON 与 Content-Length 两种传输）。自动完成 `initialize` / `tools/list` / `tools/call`，通过 `mcp_list` 发现工具、`mcp_call` 调用；配置变化会自动重启对应子进程。
-- **本地脚本插件生态**：在 `%APPDATA%\Shell\plugins\*.json` 放入清单即可注册插件（command/args/env/cwd/timeout_sec/enabled）；调用时通过 `NOVA_PLUGIN_ARGS` 环境变量和标准输入传入参数 JSON，捕获 stdout/stderr，超时自动终止；通过 `plugin_list` / `plugin_call` 发现和调用。
-- **扩展设置与安全**：系统设置 > 系统 > Siri 与 Jarvis 新增「浏览器与扩展（DOM/CDP · MCP · 插件）」分组，可开关 CDP 与 MCP/插件、打开配置文件与插件目录；浏览器动作与插件/MCP 调用受电脑控制权限等级限制并写入审计日志；提示词强调网页与外部工具输出属于不可信数据。
-- **实时与 Agent 双通道**：`browser_*`、`mcp_*`、`plugin_*` 工具同时接入 Agent API 与实时全双工模式，实时功能的工具声明同步更新；新增 `--teste-cdp=<文件>` 与 `--teste-mcp=<文件>` 自检命令及对应回归测试。
+本版是对 v11.26 浏览器 DOM/CDP、MCP 与插件生态的完整代码审查与定向修复：
 
-> 此前版本已具备：Set-of-Mark 屏幕元素编号与动作后验证闭环、实验性插话打断、实时断线重连/时长保护/变化驱动画面、OpenAI Realtime、结构化长期记忆、环境上下文（时间/前台窗口/剪贴板/声纹说话人）、中英双语热切换与完整回归测试。
+- **CDP 端口发现缓存**：`achar_porta` 结果缓存 2 秒，浏览器刚启动后主动写入缓存；连续工具调用不再反复扫描 9222–9232，未开浏览器时也不会每次白等数秒。
+- **`browser_act action=open` 不再多开空白标签**：区分“浏览器已在运行”与“本次刚拉起”，刚启动时直接导航当前空白页并等待加载，已运行才新开标签。
+- **只读权限不再拉起 MCP 子进程**：`mcp_list` 在只读权限下只显示配置（`configured, not started`），不启动任何服务器；`garantir_servidor` 与 `mcp_call` 同权限等级保持一致。
+- **插件输出上限保护**：插件 stdout 仅保留前 1MB、stderr 前 256KB，同时持续排空管道，避免超长输出撑爆内存或写满管道导致子进程卡死。
+- **权限判定一致性**：`browser_act action=state` 在 Agent API 与实时链路中均视为只读操作，只读权限可用且不写审计日志；清理编译告警。
+
+> 此前版本已具备：浏览器 DOM/CDP 深度接入（`browser_state` / `browser_read` / `browser_act`，DOM 编号 `b1..bN`、真实点击/输入/导航/JS/等待/截图、独立浏览器配置目录）、MCP 标准协议客户端（`mcp_list` / `mcp_call`，兼容按行 JSON 与 Content-Length）、本地脚本插件生态（`plugin_list` / `plugin_call`）、扩展设置分组、实时与 Agent 双通道工具接入及 `--teste-cdp` / `--teste-mcp` 自检。
 
 ## 桌面环境
 

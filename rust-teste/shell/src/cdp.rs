@@ -305,7 +305,31 @@ fn alvos(porta: u16) -> Result<Vec<Alvo>, String> {
     Ok(out)
 }
 
+fn porta_cache() -> &'static Mutex<Option<(Instant, Option<u16>)>> {
+    static C: OnceLock<Mutex<Option<(Instant, Option<u16>)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+fn porta_cache_def(v: Option<u16>) {
+    if let Ok(mut g) = porta_cache().lock() {
+        *g = Some((Instant::now(), v));
+    }
+}
+
 fn achar_porta() -> Option<u16> {
+    // 2 秒缓存：连续的工具调用不必每次都扫描 11 个端口（无浏览器时每次扫描最坏会多等数秒）
+    if let Ok(g) = porta_cache().lock() {
+        if let Some((t, v)) = g.as_ref() {
+            if t.elapsed() < Duration::from_secs(2) {
+                return *v;
+            }
+        }
+    }
+    let r = achar_porta_agora();
+    porta_cache_def(r);
+    r
+}
+
+fn achar_porta_agora() -> Option<u16> {
     let mut portas: Vec<u16> = Vec::new();
     portas.push(porta_configurada());
     if std::env::var("NOVA_CDP_TEST_PORT").is_ok() {
@@ -375,6 +399,7 @@ fn iniciar_navegador(url: Option<&str>) -> Result<u16, String> {
         if let Ok((st, body)) = http_local(porta, "GET", "/json/version") {
             if (200..300).contains(&st) && body.contains("webSocketDebuggerUrl") {
                 std::thread::sleep(Duration::from_millis(350));
+                porta_cache_def(Some(porta));
                 return Ok(porta);
             }
         }
@@ -859,6 +884,8 @@ fn ferramenta_acao(args: &str) -> String {
     let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
     let acao = v.get("action").and_then(|x| x.as_str()).unwrap_or("").trim().to_lowercase();
     let permitir_abrir = matches!(acao.as_str(), "open" | "navigate" | "goto");
+    // open 需要知道浏览器是刚被拉起还是一直在运行：刚拉起时直接导航当前空白页，避免多开一个多余标签
+    let ja_havia = achar_porta().is_some();
     let (porta, alvos) = match garantir(permitir_abrir) {
         Ok(x) => x,
         Err(e) => return e,
@@ -872,9 +899,9 @@ fn ferramenta_acao(args: &str) -> String {
     let r: Result<String, String> = (|| -> Result<String, String> {
         match acao.as_str() {
         "open" => {
-            // 已经运行：新开标签页并导航；首次启动则由 garantir 直接带 URL 启动
+            // 已经运行：新开标签页并导航；刚由本调用拉起：直接导航当前页，不留多余空白标签
             let url = v.get("url").or_else(|| v.get("text")).and_then(|x| x.as_str()).unwrap_or("about:blank");
-            if achar_porta().is_some() {
+            if ja_havia {
                 match pagina_abrir(porta, url) {
                     Ok(id) => {
                         if !id.is_empty() {
@@ -885,7 +912,21 @@ fn ferramenta_acao(args: &str) -> String {
                     Err(e) => Err(e),
                 }
             } else {
-                Ok(format!("browser launched at {url}; call browser_read to inspect"))
+                // 浏览器刚启动（about:blank）：把当前页导航到目标，而不是再开一个标签
+                let full = if url.starts_with("http") || url.starts_with("file:") || url.starts_with("about:") || url.starts_with("data:") || url.contains("://") {
+                    url.to_string()
+                } else if url.contains('.') && !url.contains(' ') {
+                    format!("https://{url}")
+                } else {
+                    format!("https://www.bing.com/search?q={}", url_encode(url))
+                };
+                match cdp.chamar("Page.navigate", json!({"url": full})) {
+                    Ok(_) => {
+                        cdp.aguardar_carregar(8000);
+                        Ok(format!("browser launched and navigated to {full}; call browser_read to inspect"))
+                    }
+                    Err(e) => Ok(format!("browser launched at {url} (navigation pending: {e}); call browser_read to inspect")),
+                }
             }
         }
         "navigate" | "goto" => {

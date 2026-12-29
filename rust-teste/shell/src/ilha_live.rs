@@ -1010,11 +1010,19 @@ impl Brain for Cerebro {
             "clear_marks" | "limpar_marcas" => crate::anotacao::ferramenta_clear_marks(),
             "browser_state" | "browser_read" | "browser_dom" => crate::cdp::executar(nome, args),
             "browser_act" | "browser_open" | "browser_navigate" | "browser_click" | "browser_type" => {
-                if !crate::permissoes::pode_agir() {
+                // state 只是读取状态，只读权限也允许
+                let so_leitura = nome == "browser_act"
+                    && serde_json::from_str::<serde_json::Value>(args)
+                        .ok()
+                        .and_then(|v| v.get("action").and_then(|x| x.as_str()).map(|x| x.eq_ignore_ascii_case("state")))
+                        .unwrap_or(false);
+                if !so_leitura && !crate::permissoes::pode_agir() {
                     crate::permissoes::recusa(nome)
                 } else {
                     let s = crate::cdp::executar(nome, args);
-                    crate::permissoes::auditar(nome, args, &s);
+                    if !so_leitura {
+                        crate::permissoes::auditar(nome, args, &s);
+                    }
                     s
                 }
             }

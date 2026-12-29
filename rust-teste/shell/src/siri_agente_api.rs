@@ -413,7 +413,7 @@ fn anexo_da_visao(ver: crate::visao::Ver) -> (String, Option<(String, u32, u32, 
     (ver.texto, imagem)
 }
 
-/// a conversa com ferramentas: pergunta, roda o que o serviço pede, devolve a saída, até a resposta em texto. (texto, erro)
+// a conversa com ferramentas: pergunta, roda o que o serviço pede, devolve a saída, até a resposta em texto. (texto, erro)
 thread_local! {
     static AG_NUM_MEU: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
@@ -729,7 +729,14 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             } else if nome == "drive_macro" && drive_ok {
                 crate::macros::ferramenta(args)
             } else if nome == "browser_state" || nome == "browser_read" || nome == "browser_dom" || nome == "browser_act" || nome == "browser_open" || nome == "browser_navigate" || nome == "browser_click" || nome == "browser_type" {
-                let atua = matches!(nome.as_str(), "browser_act" | "browser_open" | "browser_navigate" | "browser_click" | "browser_type");
+                // 审计细化：browser_act action=state 只是读取连接/标签页状态，不应被只读权限拦截
+                let atua = if nome == "browser_act" {
+                    let v = jv_le(args);
+                    let act = v.as_ref().and_then(|x| x.campo("action")).and_then(|x| x.texto()).unwrap_or("");
+                    act != "state"
+                } else {
+                    matches!(nome.as_str(), "browser_open" | "browser_navigate" | "browser_click" | "browser_type")
+                };
                 if atua && !crate::permissoes::pode_agir() {
                     crate::permissoes::recusa(nome)
                 } else {

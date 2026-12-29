@@ -342,6 +342,10 @@ fn com_servidor<T>(nome: &str, f: impl FnOnce(&mut Servidor) -> Result<T, String
 }
 
 fn garantir_servidor(nome: &str) -> Result<(), String> {
+    // 审计要点：启动 MCP 服务器等同执行外部命令，只读权限下不允许拉起子进程
+    if !crate::permissoes::pode_agir() {
+        return Err("BLOCKED by permission level: starting MCP servers is not allowed in read-only mode".into());
+    }
     com_servidor(nome, |_| Ok(()))
 }
 
@@ -438,6 +442,11 @@ fn ferramenta_mcp_list() -> String {
         for c in &cfgs {
             if !c.ativo {
                 out.push_str(&format!("- {} [disabled] command={} {}\n", c.nome, c.comando, c.args.join(" ")));
+                continue;
+            }
+            // 只读权限：只显示配置，不启动服务器；需要调用或发现工具时再提示切换权限
+            if !crate::permissoes::pode_agir() {
+                out.push_str(&format!("- {} [configured, not started: read-only permission level]\n", c.nome));
                 continue;
             }
             match garantir_servidor(&c.nome).and_then(|_| {
@@ -579,17 +588,41 @@ fn rodar_com_timeout(mut cmd: Command, stdin_data: Option<String>, timeout: Dura
     }
     let mut so = child.stdout.take();
     let mut se = child.stderr.take();
+    // 读取上限：插件可能输出巨量内容，只保留前 1MB（继续排空管道，避免子进程写满管道卡死）
+    const LIMITE_SAIDA: usize = 1024 * 1024;
     let t_out = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(s) = so.as_mut() {
-            let _ = s.read_to_end(&mut buf);
+            let mut tmp = [0u8; 8192];
+            loop {
+                match s.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if buf.len() < LIMITE_SAIDA {
+                            let room = LIMITE_SAIDA - buf.len();
+                            buf.extend_from_slice(&tmp[..n.min(room)]);
+                        }
+                    }
+                }
+            }
         }
         String::from_utf8_lossy(&buf).to_string()
     });
     let t_err = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(s) = se.as_mut() {
-            let _ = s.read_to_end(&mut buf);
+            let mut tmp = [0u8; 8192];
+            loop {
+                match s.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if buf.len() < 256 * 1024 {
+                            let room = 256 * 1024 - buf.len();
+                            buf.extend_from_slice(&tmp[..n.min(room)]);
+                        }
+                    }
+                }
+            }
         }
         String::from_utf8_lossy(&buf).to_string()
     });
