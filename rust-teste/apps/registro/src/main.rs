@@ -1,10 +1,12 @@
 //! 记录面板（NovaRegistro.exe）：看 Jarvis 与 Siri 的每一轮对话——问句、回答、工具调用链（参数与返回）、
-//! 截图路径、后台任务，可按调用者/模式/状态/时间筛选与全文搜索，支持单条/多条删除、清空与导出 Markdown。
+//! 截图路径、后台任务；可按调用者 / 模式 / 服务商 / 模型 / 时间 / 状态筛选，支持全文搜索（边打边筛）、
+//! 日期分组、↑↓ 换条、调用链时间线（点开看参数与返回）、单条/多条删除、清空与导出 Markdown。
 //!
-//! 数据只在 `%APPDATA%\Shell\registro-ia.jsonl`（Shell 追加写，这里只读 + 删除/导出）；关掉窗口不占内存。
+//! 数据只在 `%APPDATA%\Shell\registro-ia.jsonl`（Shell 追加写，这里只读 + 删除/导出）；文件一变就自动刷新，
+//! 所以 Jarvis / Siri 那边刚说完话，这边就能看到。关掉窗口不占内存。
 #![windows_subsystem = "windows"]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use comum::app2d::{self, *};
@@ -18,6 +20,7 @@ use comum::*;
 
 const TOOL: f32 = 56.0; // 顶部工具条高
 const ROW: f32 = 68.0; // 列表行高
+const CAB: f32 = 24.0; // 列表里的日期分组标题高
 const PAD: f32 = 16.0;
 
 const QUEM_TODOS: u8 = 0;
@@ -47,6 +50,8 @@ const H_BUSCAR: u8 = 6;
 const H_BOTAO: u8 = 7;
 const H_PASSO: u8 = 8;
 const H_CAPTURA: u8 = 9;
+const H_PROV: u8 = 10;
+const H_MODELO: u8 = 11;
 
 #[derive(Clone, Copy)]
 struct Hit {
@@ -79,24 +84,40 @@ fn lay(w: f32, h: f32) -> Lay {
     Lay { sb, list, item, item_gap, top, compact, sem_status: h < 560.0 }
 }
 
+#[derive(Clone)]
+enum Linha {
+    Dia(String),
+    Item(usize),
+}
+
 struct St {
     w: f32,
     h: f32,
     todos: Vec<Chamada>,
     vis: Vec<usize>,
+    /// 列表里真正画出来的行（日期分组标题 + 记录），滚动与命中都按它算
+    linhas: Vec<Linha>,
     sel: Option<usize>,
     multi: HashSet<u64>,
     quem: u8,
     modo: u8,
     status: u8,
     dias: u8,
+    /// 服务商 / 模型的筛选值（空 = 全部）与统计出来的可选值
+    prov: String,
+    modelo: String,
+    provedores: Vec<(String, usize)>,
+    modelos: Vec<(String, usize)>,
     busca: String,
+    scroll_s: f32,
     scroll_l: f32,
     scroll_d: f32,
     hot: i32,
     hits: Vec<Hit>,
     abertos: HashSet<u64>,
     aviso: (String, Option<Instant>),
+    /// 上次读到的 (修改时间, 大小)：变了就自动刷新（边聊边看）
+    marca: Option<(u64, u64)>,
 }
 
 impl Default for St {
@@ -106,19 +127,26 @@ impl Default for St {
             h: 760.0,
             todos: Vec::new(),
             vis: Vec::new(),
+            linhas: Vec::new(),
             sel: None,
             multi: HashSet::new(),
             quem: QUEM_TODOS,
             modo: MODO_TODOS,
             status: ST_TODOS,
             dias: D_TODOS,
+            prov: String::new(),
+            modelo: String::new(),
+            provedores: Vec::new(),
+            modelos: Vec::new(),
             busca: String::new(),
+            scroll_s: 0.0,
             scroll_l: 0.0,
             scroll_d: 0.0,
             hot: 0,
             hits: Vec::new(),
             abertos: HashSet::new(),
             aviso: (String::new(), None),
+            marca: None,
         }
     }
 }
@@ -203,17 +231,78 @@ fn passos_txt(n: usize) -> String {
     }
 }
 
-fn recarrega() {
+/// 文件指纹（修改时间 + 大小）：自动刷新用它判断有没有新记录
+fn marca_arquivo() -> Option<(u64, u64)> {
+    let md = std::fs::metadata(comum::registro::arquivo()).ok()?;
+    let t = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+    Some((t, md.len()))
+}
+
+/// 服务商 / 模型的可选值（按条数多的排前面）；筛选值失效时回到“全部”
+fn catalogo() {
     let st = a();
-    st.todos = comum::registro::le();
-    // 后台任务收尾、上一轮补写都会让追加顺序和时间不完全一致，按时间排一次更稳
-    st.todos.sort_by_key(|c| c.ts_ms);
-    refaz();
-    st.scroll_l = 0.0;
-    st.scroll_d = 0.0;
-    if st.sel.map(|i| i >= st.todos.len()).unwrap_or(false) {
-        st.sel = None;
+    let mut prov: HashMap<String, usize> = HashMap::new();
+    let mut mod_: HashMap<String, usize> = HashMap::new();
+    for c in &st.todos {
+        if !c.provedor.trim().is_empty() {
+            *prov.entry(c.provedor.clone()).or_default() += 1;
+        }
+        if !c.modelo.trim().is_empty() {
+            *mod_.entry(c.modelo.clone()).or_default() += 1;
+        }
     }
+    let mut pv: Vec<(String, usize)> = prov.into_iter().collect();
+    pv.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    let mut mv: Vec<(String, usize)> = mod_.into_iter().collect();
+    mv.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    if !st.prov.is_empty() && !pv.iter().any(|(n, _)| *n == st.prov) {
+        st.prov.clear();
+    }
+    if !st.modelo.is_empty() && !mv.iter().any(|(n, _)| *n == st.modelo) {
+        st.modelo.clear();
+    }
+    st.provedores = pv;
+    st.modelos = mv;
+}
+
+fn recarrega() {
+    a().marca = marca_arquivo();
+    let mut v = comum::registro::le();
+    v.sort_by_key(|c| c.ts_ms);
+    a().todos = v;
+    catalogo();
+    refaz();
+    a().scroll_l = 0.0;
+    a().scroll_d = 0.0;
+    if a().sel.map(|i| i >= a().todos.len()).unwrap_or(false) {
+        a().sel = None;
+    }
+    invalidate();
+}
+
+/// 后台自动刷新：文件变了就重载，尽量保持当前选中与滚动位置
+fn recarrega_auto() {
+    let m = marca_arquivo();
+    if m == a().marca {
+        return;
+    }
+    let id_sel = a().sel.map(|i| a().todos[i].id);
+    let abertos = a().abertos.clone();
+    a().marca = m;
+    let mut v = comum::registro::le();
+    v.sort_by_key(|c| c.ts_ms);
+    a().todos = v;
+    catalogo();
+    refaz();
+    if let Some(id) = id_sel {
+        let st = a();
+        if let Some(p) = st.todos.iter().position(|c| c.id == id) {
+            if st.vis.contains(&p) {
+                st.sel = Some(p);
+            }
+        }
+    }
+    a().abertos = abertos;
     invalidate();
 }
 
@@ -229,6 +318,25 @@ fn texto_bate(c: &Chamada, q: &str) -> bool {
         return true;
     }
     c.passos.iter().any(|p| p.nome.to_lowercase().contains(&q) || p.args.to_lowercase().contains(&q) || p.saida.to_lowercase().contains(&q))
+}
+
+fn so_dia(s: &str) -> &str {
+    s.get(..10).unwrap_or(s)
+}
+
+/// 列表里的日期分组标题：今天 / 昨天 / 具体日期
+fn rotulo_dia(ts: u64, agora: u64) -> String {
+    let ds = comum::registro::data_hora(ts);
+    let hs = comum::registro::data_hora(agora);
+    let ys = comum::registro::data_hora(agora.saturating_sub(86_400_000));
+    let dia = so_dia(&ds);
+    if dia == so_dia(&hs) {
+        tr_pick("今天", "Today").to_string()
+    } else if dia == so_dia(&ys) {
+        tr_pick("昨天", "Yesterday").to_string()
+    } else {
+        dia.to_string()
+    }
 }
 
 fn refaz() {
@@ -260,17 +368,59 @@ fn refaz() {
                 _ => true,
             };
             let tempo_ok = limite == 0 || c.ts_ms >= limite;
-            quem_ok && modo_ok && st_ok && tempo_ok && texto_bate(c, &st.busca)
+            let prov_ok = st.prov.is_empty() || c.provedor == st.prov;
+            let modelo_ok = st.modelo.is_empty() || c.modelo == st.modelo;
+            quem_ok && modo_ok && st_ok && tempo_ok && prov_ok && modelo_ok && texto_bate(c, &st.busca)
         })
         .collect();
     v.reverse();
     st.vis = v;
+    // 按日期插小标题，列表读起来有段落
+    let mut linhas = Vec::with_capacity(st.vis.len() + 4);
+    let mut ultimo = String::new();
+    for idx in &st.vis {
+        let rot = rotulo_dia(st.todos[*idx].ts_ms, agora);
+        if rot != ultimo {
+            linhas.push(Linha::Dia(rot.clone()));
+            ultimo = rot;
+        }
+        linhas.push(Linha::Item(*idx));
+    }
+    st.linhas = linhas;
     if st.sel.is_some_and(|i| !st.vis.contains(&i)) {
         st.sel = None;
     }
     if st.sel.is_none() {
         st.sel = st.vis.first().copied();
     }
+}
+
+fn altura_lista(st: &St) -> f32 {
+    st.linhas
+        .iter()
+        .map(|l| match l {
+            Linha::Dia(_) => CAB,
+            Linha::Item(_) => ROW,
+        })
+        .sum()
+}
+
+/// 侧栏内容总高（分组：调用者 / 模式 / 时间 / 状态 / 服务商 / 模型）
+fn altura_sidebar(l: &Lay, st: &St) -> f32 {
+    let mut h = 0.0;
+    h += 17.0 + 3.0 * l.item_gap + 6.0;
+    h += 17.0 + 4.0 * l.item_gap + 6.0;
+    h += 17.0 + 4.0 * l.item_gap + 6.0;
+    if !l.sem_status {
+        h += 17.0 + 3.0 * l.item_gap + 6.0;
+    }
+    if !st.provedores.is_empty() {
+        h += 17.0 + (st.provedores.len() as f32 + 1.0) * l.item_gap + 6.0;
+    }
+    if !st.modelos.is_empty() {
+        h += 17.0 + (st.modelos.len() as f32 + 1.0) * l.item_gap + 6.0;
+    }
+    h
 }
 
 fn aviso(msg: &str) {
@@ -284,6 +434,42 @@ fn ids_selecionados() -> Vec<u64> {
         return st.multi.iter().copied().collect();
     }
     st.sel.map(|i| vec![st.todos[i].id]).unwrap_or_default()
+}
+
+/// ↑/↓ 在列表里换一条，让选中行始终留在可见范围内
+fn passo_selecao(d: i32) {
+    let st = a();
+    if st.vis.is_empty() {
+        return;
+    }
+    let pos = st.sel.and_then(|i| st.vis.iter().position(|x| *x == i));
+    let novo = match pos {
+        Some(p) => (p as i32 + d).clamp(0, st.vis.len() as i32 - 1) as usize,
+        None => 0,
+    };
+    let idx = st.vis[novo];
+    st.sel = Some(idx);
+    st.scroll_d = 0.0;
+    let mut y = 0.0;
+    let mut topo = 0.0;
+    for linha in st.linhas.clone() {
+        match linha {
+            Linha::Dia(_) => y += CAB,
+            Linha::Item(i) => {
+                if i == idx {
+                    topo = y;
+                }
+                y += ROW;
+            }
+        }
+    }
+    let area = (st.h - TOOL - 8.0).max(40.0);
+    if topo < st.scroll_l {
+        st.scroll_l = topo;
+    } else if topo + ROW > st.scroll_l + area {
+        st.scroll_l = topo + ROW - area;
+    }
+    invalidate();
 }
 
 fn apaga_selecionados() {
@@ -432,7 +618,6 @@ fn paint() {
             tinta(escuro, 0.42),
         );
     }
-    let mut y = l.top;
     let itens_quem: [(String, u8); 3] = [(tr_pick("全部", "All"), QUEM_TODOS), ("Jarvis".into(), QUEM_JARVIS), ("Siri".into(), QUEM_SIRI)];
     let itens_modo: [(String, u8); 4] = [
         (tr_pick("全部", "All"), MODO_TODOS),
@@ -451,6 +636,13 @@ fn paint() {
         (tr_pick("近 7 天", "7 days"), D_7),
         (tr_pick("近 30 天", "30 days"), D_30),
     ];
+    // 侧栏可滚动：服务商 / 模型是从数据里长出来的分组，条目多时靠滚轮看
+    let sb_top = l.top - 4.0;
+    let sb_bot = st_h - 26.0;
+    let total_s = altura_sidebar(&l, st);
+    st.scroll_s = st.scroll_s.clamp(0.0, (total_s - (sb_bot - sb_top)).max(0.0));
+    push_clip(rf(0.0, sb_top, l.sb, sb_bot));
+    let mut y = l.top - st.scroll_s;
     {
         let grupos: [(&str, &[(String, u8)], u8, u8); 3] = [
             (&tr_pick("调用者", "Caller"), &itens_quem, st.quem, H_QUEM),
@@ -462,31 +654,74 @@ fn paint() {
             y += 17.0;
             for (rot, val) in itens {
                 let r = rf(10.0, y, l.sb - 10.0, y + l.item);
-                pill(r, rot, atual == *val, escuro, eh_hot(st, tipo, *val as u32), l.item, &f_chip);
-                st.hits.push(Hit { k: tipo, a: *val as u32, b: 0, r });
+                if r.bottom >= sb_top && r.top <= sb_bot {
+                    pill(r, rot, atual == *val, escuro, eh_hot(st, tipo, *val as u32), l.item, &f_chip);
+                    if r.top >= sb_top && r.bottom <= sb_bot {
+                        st.hits.push(Hit { k: tipo, a: *val as u32, b: 0, r });
+                    }
+                }
                 y += l.item_gap;
             }
             y += 6.0;
         }
-        // 状态放最后：窗口够高才显示（小屏时用工具条里的“失败/取消”按钮）
+        // 状态：窗口够高才显示（小屏时收起来）
         if !l.sem_status {
             text(&tr_pick("状态", "Status"), &f_grp, rf(PAD, y, l.sb - PAD, y + 14.0), tinta(escuro, 0.40));
             y += 17.0;
             for (rot, val) in itens_status {
                 let r = rf(10.0, y, l.sb - 10.0, y + l.item);
-                pill(r, &rot, st.status == val, escuro, eh_hot(st, H_STATUS, val as u32), l.item, &f_chip);
-                st.hits.push(Hit { k: H_STATUS, a: val as u32, b: 0, r });
+                if r.bottom >= sb_top && r.top <= sb_bot {
+                    pill(r, &rot, st.status == val, escuro, eh_hot(st, H_STATUS, val as u32), l.item, &f_chip);
+                    if r.top >= sb_top && r.bottom <= sb_bot {
+                        st.hits.push(Hit { k: H_STATUS, a: val as u32, b: 0, r });
+                    }
+                }
                 y += l.item_gap;
             }
+            y += 6.0;
         }
     }
-    if y < st_h - 26.0 {
-        text(
-            &tr_pick(&format!("共 {} 条 · 显示 {} 条", st.todos.len(), st.vis.len()), &format!("{} total · {} shown", st.todos.len(), st.vis.len())),
-            &f_mini,
-            rf(PAD, st_h - 26.0, l.sb - PAD, st_h - 8.0),
-            tinta(escuro, 0.45),
+    // 服务商 / 模型（谁答的、用的哪个模型）
+    for (titulo, lista, tipo, atual) in [
+        (tr_pick("服务商", "Provider"), st.provedores.clone(), H_PROV, st.prov.clone()),
+        (tr_pick("模型", "Model"), st.modelos.clone(), H_MODELO, st.modelo.clone()),
+    ] {
+        if lista.is_empty() {
+            continue;
+        }
+        text(&titulo, &f_grp, rf(PAD, y, l.sb - PAD, y + 14.0), tinta(escuro, 0.40));
+        y += 17.0;
+        let mut itens: Vec<(String, String)> = vec![(tr_pick("全部", "All"), String::new())];
+        itens.extend(lista.iter().map(|(n, c)| (format!("{n} · {c}"), n.clone())));
+        for (i, (rot, val)) in itens.iter().enumerate() {
+            let r = rf(10.0, y, l.sb - 10.0, y + l.item);
+            if r.bottom >= sb_top && r.top <= sb_bot {
+                pill(r, rot, *val == atual, escuro, eh_hot(st, tipo, i as u32), l.item, &f_chip);
+                if r.top >= sb_top && r.bottom <= sb_bot {
+                    st.hits.push(Hit { k: tipo, a: i as u32, b: 0, r });
+                }
+            }
+            y += l.item_gap;
+        }
+        y += 6.0;
+    }
+    pop_clip();
+    if total_s > (sb_bot - sb_top) + 1.0 {
+        let vh = sb_bot - sb_top;
+        let hgt = (vh * vh / total_s).max(30.0);
+        let pos = sb_top + (vh - hgt) * (st.scroll_s / (total_s - vh));
+        fill(rf(l.sb - 7.0, pos, l.sb - 3.0, pos + hgt), tinta(escuro, 0.22), 2.0);
+    }
+    {
+        let mut linha = tr_pick(
+            &format!("共 {} 条 · 显示 {}", st.todos.len(), st.vis.len()),
+            &format!("{} total · {} shown", st.todos.len(), st.vis.len()),
         );
+        let falhas = st.todos.iter().filter(|c| c.erro()).count();
+        if falhas > 0 {
+            linha += &tr_pick(&format!(" · {falhas} 失败"), &format!(" · {falhas} failed"));
+        }
+        text(&linha, &f_mini, rf(PAD, st_h - 22.0, l.sb - PAD, st_h - 6.0), tinta(escuro, 0.45));
     }
 
     // ---------- 顶部工具条
@@ -523,11 +758,19 @@ fn paint() {
     // ---------- 列表
     fill(rf(l.sb, TOOL, l.sb + l.list, st_h), if escuro { rgb(0, 0, 0, 0.10) } else { rgb(255, 255, 255, 0.45) }, 0.0);
     let area_lista = st_h - TOOL - 8.0;
-    let total_h = st.vis.len() as f32 * ROW;
+    let total_h = altura_lista(st);
     st.scroll_l = st.scroll_l.clamp(0.0, (total_h - area_lista).max(0.0));
     push_clip(rf(l.sb, TOOL, l.sb + l.list, st_h));
     let mut yy = TOOL + 6.0 - st.scroll_l;
-    for idx in st.vis.clone() {
+    for linha in st.linhas.clone() {
+        if let Linha::Dia(rot) = &linha {
+            if yy + CAB >= TOOL && yy <= st_h {
+                text(rot, &f_grp, rf(l.sb + 14.0, yy + 3.0, l.sb + l.list - 10.0, yy + CAB - 2.0), tinta(escuro, 0.42));
+            }
+            yy += CAB;
+            continue;
+        }
+        let Linha::Item(idx) = linha else { continue };
         let r = rf(l.sb + 6.0, yy, l.sb + l.list - 6.0, yy + ROW - 6.0);
         if r.bottom >= TOOL && r.top <= st_h {
             let c = &st.todos[idx];
@@ -752,6 +995,9 @@ fn paint_passo(x0: f32, y: f32, largura: f32, p: &Passo, i: usize, aberto: bool,
         text(saida, &f_mono, rf(x0 + 9.0, yy + 3.0, x0 + largura - 9.0, yy + h_s + 6.0), tinta(escuro, 0.66));
         yy += h_s + 16.0;
     }
+    // 时间线：左边一条细线 + 圆点，复杂任务一眼看出先后
+    fill(rf(x0 - 15.0, y + 13.0, x0 - 13.5, yy - 2.0), tinta(escuro, 0.12), 0.0);
+    circle(pt(x0 - 14.2, y + 13.0), 3.0, if p.ok { cor_ok() } else { cor_erro() }, true, 0.0);
     yy + 2.0
 }
 
@@ -813,6 +1059,23 @@ fn ao_clicar(x: f32, y: f32) {
             refaz();
             invalidate();
         }
+        H_PROV | H_MODELO => {
+            let st = a();
+            let lista = if h.k == H_PROV { st.provedores.clone() } else { st.modelos.clone() };
+            let v = if h.a == 0 {
+                String::new()
+            } else {
+                lista.get(h.a as usize - 1).map(|(n, _)| n.clone()).unwrap_or_default()
+            };
+            if h.k == H_PROV {
+                st.prov = v;
+            } else {
+                st.modelo = v;
+            }
+            st.scroll_l = 0.0;
+            refaz();
+            invalidate();
+        }
         H_BUSCAR => {
             let atual = a().busca.clone();
             field_open(h.r, &atual, 12.5, false, |t: String, k: i32| {
@@ -828,21 +1091,37 @@ fn ao_clicar(x: f32, y: f32) {
             2 => apaga_selecionados(),
             3 => limpa_tudo(),
             9 => {
-                if let Some(idx) = a().sel {
-                    let c = a().todos[idx].clone();
-                    let txt = format!(
-                        "{} · {} · {} / {}\n\n{}：{}\n\n{}：{}\n",
-                        comum::registro::data_hora(c.ts_ms),
-                        if c.quem == "jarvis" { "Jarvis" } else { "Siri" },
-                        c.provedor,
-                        c.modelo,
-                        tr_pick("你", "You"),
-                        c.pedido,
-                        tr_pick("回复", "Reply"),
-                        c.resposta
-                    );
+                // 单选复制这一条；多选就把选中的都拼起来（按列表顺序，新→旧）
+                let (txt, n) = {
+                    let st = a();
+                    let alvos: Vec<usize> = if st.multi.is_empty() {
+                        st.sel.map(|i| vec![i]).unwrap_or_default()
+                    } else {
+                        st.vis.iter().copied().filter(|i| st.multi.contains(&st.todos[*i].id)).collect()
+                    };
+                    let mut s = String::new();
+                    for i in alvos.iter() {
+                        let c = &st.todos[*i];
+                        s += &format!(
+                            "{} · {} · {} / {}\n\n{}：{}\n\n{}：{}\n\n",
+                            comum::registro::data_hora(c.ts_ms),
+                            if c.quem == "jarvis" { "Jarvis" } else { "Siri" },
+                            c.provedor,
+                            c.modelo,
+                            tr_pick("你", "You"),
+                            c.pedido,
+                            tr_pick("回复", "Reply"),
+                            c.resposta
+                        );
+                        if alvos.len() > 1 && i != alvos.last().unwrap() {
+                            s += "---\n\n";
+                        }
+                    }
+                    (s, alvos.len())
+                };
+                if n > 0 {
                     let _ = clipboard_set_text(app2d::wnd(), &txt);
-                    aviso(&tr_pick("已复制到剪贴板", "Copied to clipboard"));
+                    aviso(&tr_pick(&format!("已复制 {n} 条到剪贴板"), &format!("Copied {n} record(s)")));
                 }
             }
             _ => {}
@@ -937,19 +1216,32 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let d = wheel_delta(w_);
                 let st = a();
                 let l2 = lay(st.w, st.h);
-                if mx >= l2.sb && mx <= l2.sb + l2.list {
-                    st.scroll_l -= d * 0.9;
-                    let total = st.vis.len() as f32 * ROW;
+                if mx < l2.sb {
+                    st.scroll_s = (st.scroll_s - d * 0.9).max(0.0);
+                } else if mx <= l2.sb + l2.list {
+                    st.scroll_l = (st.scroll_l - d * 0.9).max(0.0);
+                    let total = altura_lista(st);
                     st.scroll_l = st.scroll_l.clamp(0.0, (total - (st.h - TOOL - 8.0)).max(0.0));
-                } else if mx > l2.sb + l2.list {
+                } else {
                     st.scroll_d = (st.scroll_d - d * 0.9).max(0.0);
                 }
                 invalidate();
+            }
+            WM_TIMER => {
+                // 最小化时不用跟着文件变化重排
+                if !IsIconic(h).as_bool() {
+                    recarrega_auto();
+                }
+                return LRESULT(0);
             }
             WM_KEYDOWN => {
                 let vk = w_.0 as u16;
                 if vk == VK_DELETE.0 || vk == VK_BACK.0 {
                     apaga_selecionados();
+                } else if vk == VK_UP.0 {
+                    passo_selecao(-1);
+                } else if vk == VK_DOWN.0 {
+                    passo_selecao(1);
                 } else if vk == VK_ESCAPE.0 {
                     a().multi.clear();
                     invalidate();
@@ -984,6 +1276,10 @@ fn main() {
         st.h = h0 as f32;
     }
     let Some(h) = create_main("NovaRegistroJanela", &tr_pick("记录", "Records"), proc_, w0, h0) else { std::process::exit(1) };
+    unsafe {
+        // 每 1.5 秒看一次文件：Jarvis / Siri 那边刚说完话，这里就能看到新记录
+        let _ = SetTimer(h, 1, 1500, None);
+    }
     show(h, SW_SHOWNORMAL);
     std::process::exit(app2d::run());
 }

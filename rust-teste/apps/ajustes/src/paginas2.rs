@@ -1833,7 +1833,7 @@ fn registro_rows() -> Vec<Row> {
             rebuild();
         }
     }, "相当于在「记录」面板里点“清空”，立即删除 registro-ia.jsonl。"));
-    r.push(note("记录保存在 %APPDATA%\\Shell\\registro-ia.jsonl（一轮一行，追加写）。默认保留 90 天，启动时与每 6 小时自动清理一次过期记录。"));
+    r.push(note("记录保存在 %APPDATA%\\Shell\\registro-ia.jsonl（一轮一行，追加写）。默认保留 90 天，启动时与每 6 小时自动清理一次过期记录。面板会盯着这个文件，Jarvis / Siri 那边一有新记录就自动刷新。"));
     r
 }
 
