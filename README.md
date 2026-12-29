@@ -4,7 +4,7 @@
 
 # Nova
 
-**Windows 11 上的 macOS 风格桌面环境，原生 Rust 实现。**
+**Windows 11 上的 macOS 风格桌面环境，原生 Rust 实现，内置能看屏幕、会动手的 AI 助理。**
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=flat&logo=windows11&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-native-B7410E?style=flat&logo=rust&logoColor=white)
@@ -16,17 +16,89 @@
 
 ## 什么是 Nova
 
-Nova 是基于原项目源码的个人自用、非商业修改版，把 Windows 11 的桌面交互替换成 macOS 风格：菜单栏、Dock、Finder、Spotlight、控制中心、通知中心、Mission Control、Launchpad、灵动岛、窗口标题栏，以及一整套内置应用。它运行在 Windows 之上，原有程序、游戏和驱动不受影响。
+Nova 是基于原项目源码的个人自用、非商业修改版。它把 Windows 11 的桌面交互替换成 macOS 风格：菜单栏、Dock、Finder、Spotlight、控制中心、通知中心、Mission Control、Launchpad、灵动岛、窗口标题栏，以及一整套内置应用。它运行在 Windows 之上，原有程序、游戏和驱动不受影响。
+
+与只做外观的主题壳不同，Nova 还内置了一对 AI 助理 **Jarvis 与 Siri**：同一个大脑、同一份持久记忆、同一套能力，能读取屏幕与控件、移动鼠标和键盘、在屏幕上画标注，并把每一轮对话与工具调用记录在本地随时回看。
 
 - **主题**：macOS 27 Golden Gate、macOS Tahoe（Liquid Glass）、macOS Sequoia、Mac OS X Leopard、System 1。
 - **原生 Rust**：Win32 + Direct2D + DirectComposition，不用 Electron，不依赖 WebView 外壳，空闲时 CPU 占用约 1%。
-- **内置应用**：Finder、系统设置、备忘录、日历、音乐、照片、预览、终端、天气、地图、Safari、计算器、时钟、提醒事项、文本编辑、Activity Monitor、Time Machine 等。
+- **中英双语**：安装时选择语言，之后可在设置里随时切换，Shell 与已打开的 Nova 应用立即跟随。
 - **本修改版已做**：全量更名为 Nova 并换用原创 logo/图标；修复系统自带中文输入法在完整模式下无法输入的问题；更新源改为本仓库 `ZiChen-hub/Nova`；采用 `vX.Y` 版本号与全自动静默更新。
+
+## 桌面环境
+
+- 菜单栏、Dock、Finder、Spotlight、控制中心、通知中心、Mission Control、Launchpad、灵动岛、窗口标题栏注入。
+- 多显示器：控制中心可分别调节每块屏幕的亮度；跨屏混合缩放（100% / 125% / 150% / 200%）下坐标统一。
+- 窗口标题栏与玻璃材质跟随所选主题，切换主题无需重启。
+
+## 内置应用
+
+Finder、系统设置、Safari、备忘录、日历、提醒事项、音乐、照片、预览、QuickTime、地图、天气、时钟、计算器、终端、文本编辑、活动监视器、时间机器、截图、Photo Booth、联系人、App Store、归档实用工具、强制退出，以及若干工具类小应用（见 `rust-teste/apps/`）。
+
+## Jarvis 与 Siri
+
+在 **系统设置 > 系统 > Siri 与 Jarvis** 里配置。两者共用一个大脑、一份记忆和一套能力：Jarvis 会朗读回答，Siri 只输出文字。
+
+- **快捷键**：`Win+J` 聆听（再按一次取消）；`Win+Shift+J` 直接用键盘提问，`Enter` 发送、`Esc` 关闭。
+- **大脑服务**：DeepSeek、OpenAI、Gemini、通义千问、豆包、Groq、OpenRouter、Mistral、xAI、LM Studio 等；Key 用 DPAPI 加密保存在当前 Windows 账户，不进仓库、不进安装包。
+- **实时全双工（Realtime）**：Gemini Live、通义千问 Qwen-Omni-Realtime（阿里云百炼）、豆包实时（火山引擎）。麦克风与屏幕持续送入模型，模型边说边调用工具操作电脑，字幕与其他输出同步显示。
+- **语音输出**：Edge Neural（免费、自然）、Azure 神经语音、OpenAI、ElevenLabs、Fish Audio、Gemini、Qwen3 TTS、Piper（190+ 本地音色，可在线试听下载）、Windows 本地语音；失败时自动降级，不会卡住回答。
+- **语音识别**：本机 Whisper（Base / Small / Turbo，有 NVIDIA 显卡时走 CUDA）、Groq 云端、Qwen3-ASR；按可用性自动切换。
+- **叫名字唤醒**：说「Jarvis」「贾维斯」等常见音译即可；使用设置中选择的麦克风，短促轻声的呼叫会带提示词二次复听，减少“有时能叫醒、有时不能”。
+- **连续对话与打断**：回答后继续聆听；你开口说话时它会立即停下听你讲。
+- **声纹白名单**：本机运行的 CAM++ 神经网络声纹（192 维，ONNX Runtime 推理）。同一人可在不同语调/语速下多次录入并追加样本，录入时自动生成音高与语速增强模板、过滤稳态噪声，因此感冒、压低声音或换麦克风后仍能通过；实时模式首次判定约 0.8 秒，可疑时延长复核。
+- **自定义指令**：告诉它你的身份、偏好与回答风格，随每轮请求发送给所选服务商。
+
+## Nova Drive：电脑操控
+
+Jarvis 的“手和眼睛”，工具按用途分组：
+
+- **感知**：`drive_state`、`drive_windows`、`drive_tree`、`drive_find`、`drive_see`、`drive_zoom`、`drive_screenshot`、`drive_recall`。
+- **动作**：`drive_act`（点击、真实打字含中文、组合键、滚轮、拖拽）、`drive_wait`、`drive_resume`。
+- **记忆与任务**：`drive_remember`、`drive_forget`、`drive_note`、`drive_task`、`drive_watch`、`drive_macro`。
+- **标注**：`drive_mark`、`drive_clear_marks`。
+- **脚本**：`run_powershell`（可执行本机 PowerShell 命令）。
+
+**权限与安全**：电脑控制权限分「只读 / 受限（可操作界面，不能运行脚本）/ 完全控制」三档，同时约束 Jarvis 与 Siri，实际动作写入本地审计日志。密码框的值永不读取；删除、发送、购买、卸载等风险操作会弹出 Nova 自己的确认框，拒绝即终止；连按两次 `Esc` 立即停止并松开所有按住的键；你碰鼠标或键盘时它会自动暂停。
+
+**跨应用文件搬运**：`drive_act action=drag` 按真实手感拖拽——越过系统拖动阈值后平滑移动、在目标上方短暂悬停等待接收、先松开鼠标再松开修饰键；支持 `Ctrl` 复制、`Shift` 移动，可按坐标、屏幕文字或目标窗口指定起点与终点。
+
+实现在 `rust-teste/novadrive/`，输入与安全设计源自 MIT 许可的 Freefall（见 `THIRD-PARTY-NOTICES.md`）。
+
+## 屏幕标注与定位
+
+Jarvis 与 Siri 可以直接在你的屏幕上画圈、方框、箭头、下划线、文字标签和坐标系网格，点击穿透、不抢焦点。
+
+- **桌面快捷方式整体定位**：说“标注微信”时，定位的是「上方图标 + 下方名称」的整个快捷方式，而不是名称那一行文字，也不会误标到旁边的图标。
+- **不认错目标**：定位与 OCR 会排除 Nova 自己的对话窗口和面板，不会把发给它的那句话里的词当成屏幕目标；不确定时先 `find` / `see` / `zoom` 拿到整屏物理像素框再标注，而不是凭空猜坐标。
+- **坐标系网格**：支持 `type:'grid'`（网格 + 坐标轴）与 `type:'axes'`（仅坐标轴），以左上角为原点、向右为 +X、向下为 +Y，带箭头和像素刻度标签。整屏 1 像素网格会有数百万条线、任何渲染都画不出来，工具会自动放宽步长并如实告知实际步长；需要更细时传 `region=[x,y,w,h]` 做局部网格。
+- **样式**：主题、主辅色、背景、字体与字号、整体缩放、线宽、圆角、填充与透明度、显示时长、阴影、默认位置都可在设置里保存为默认值；对话中也能临时覆盖，只对本次标注生效，不改保存的设置。
+
+## 记录面板
+
+每一轮 Jarvis / Siri 的问句、回答、工具调用（参数与返回）、截图路径和后台任务都会写入本地文件：
+
+- 位置 `%APPDATA%\Shell\registro-ia.jsonl`，一轮一行、追加写。
+- 默认保留 **90 天**（可改，`0` 表示永久），启动时与每 6 小时自动清理过期记录。
+- 面板会盯着该文件，新记录一到就自动刷新；支持筛选、搜索、单条或多条删除、清空，以及导出 Markdown。
+- 可分别开关「记录对话与调用」「记录工具参数与 PowerShell 命令原样」「记录截图路径」。入口：**系统设置 > Siri 与 Jarvis > 记录（对话与调用）> 打开「记录」**。
+
+## 后台任务
+
+耗时较长的请求（整理书稿、生成 PDF/HTML、编写项目等）会自动转入后台队列：Jarvis / Siri 先立即回复“已转到后台”，你可以继续聊天；完成后在灵动岛通知，Jarvis 还会语音播报摘要。执行方可选 **DSH（DeepSeek Harness）**、**Trae CN** 或内置代理，产出文件保存在任务文件夹（默认 `%LOCALAPPDATA%\Nova\tarefas`，可修改）。
+
+## 语言
+
+Nova 支持 **简体中文** 与 **English**：
+
+- 安装时选择；之后可在 **系统设置 > 通用 > 语言** 切换。
+- 切换后 Shell 立即生效，记录面板、系统设置等已打开的 Nova 应用自动跟随重绘；其余应用重新打开后生效。
+- 专有名词保持原文，不翻译，例如 Siri、Jarvis、Finder、Spotlight、Dock、Safari。
 
 ## 安装
 
 1. 到 [Releases](https://github.com/ZiChen-hub/Nova/releases/latest) 下载最新 `Nova-vX.Y.zip` 并解压。
-2. 运行 `NovaSetup.exe`（或 `instalar.cmd`），选择安装模式。
+2. 运行 `NovaSetup.exe`（或 `instalar.cmd`），选择语言与安装模式。
 3. 在 **系统设置 > 外观 > 主题** 选择主题。
 
 安装位置 `%LOCALAPPDATA%\Programs\Nova`，设置保存在 `%APPDATA%\Shell\ajustes.txt`；仅安装给当前用户，无需管理员权限。退出快捷键 `Ctrl+Alt+Shift+F12`，紧急退出并恢复 Explorer 为 `Ctrl+Alt+Shift+F11`。卸载可再次运行 `NovaSetup.exe`，或在 Windows「设置 > 应用 > 已安装的应用」中卸载 Nova。
@@ -39,6 +111,17 @@ Nova 是基于原项目源码的个人自用、非商业修改版，把 Windows 
 - 安全校验失败（缺少 SHA-256、包内 `bin\versao.txt` 第一行与 tag 不一致、缺少 `instalar.ps1` 等）会拒绝安装。
 - 手动检查：**系统设置 > 通用 > 软件更新**，或运行 `powershell -ExecutionPolicy Bypass -File tools\atualizar-github.ps1 -Verificar`。
 
+## 快捷键
+
+| 快捷键 | 作用 |
+| --- | --- |
+| `Win+J` | 开始聆听 Jarvis（再按一次取消；实时模式下开关实时会话） |
+| `Win+Shift+J` | 直接打开输入框用键盘提问 |
+| `Win+F12` | Dashboard 小组件（Leopard 主题） |
+| `Esc` 连按两次 | 立即停止 AI 正在执行的动作并松开所有按键 |
+| `Ctrl+Alt+Shift+F12` | 退出 Nova |
+| `Ctrl+Alt+Shift+F11` | 紧急退出并恢复 Explorer |
+
 ## 版本规则
 
 从 `v1.0` 开始，格式为 `vMAJOR.MINOR`。一次修改修复 N 个 bug：
@@ -48,41 +131,17 @@ Nova 是基于原项目源码的个人自用、非商业修改版，把 Windows 
 
 每次发版保持三处一致：Git tag `vX.Y`、Release 资产名 `Nova-vX.Y.zip`、包内 `bin\versao.txt` 第一行为 `vX.Y`。
 
-## Jarvis 语音助理（语音与打字）
-
-- `Win+J`：开始聆听（再按一次取消）。说完自动回答并朗读。
-- `Win+Shift+J`：直接打开输入框用键盘提问，不用先按 `Win+J` 再点键盘图标；输入期间灵动岛保持展开，不会被语音超时回调收回。`Enter` 发送，`Esc` 关闭。
-- 唤醒词：在 设置 → 灵动岛 → 助理 打开「按名字呼叫」，说「Jarvis / 贾维斯」即可（支持常见中文音译变体）。
-- 语音（朗读）：设置 → 灵动岛 → 声音 可选 **Edge Neural**（微软神经网络音色，免费、无需 key、需联网），默认中文男声 `zh-CN-YunxiNeural`，也可选云扬、云健、晓晓、晓伊、英式男声 `en-GB-OliverNeural` 等。连接失败或无网时自动改用 Windows 本地语音，并在 5 分钟内直接走本地语音，避免每句都等超时。
-- 记忆：对话与 `@remember` 记住的内容会写入 `%APPDATA%\Shell`，重启或间隔较久后仍能接上；Siri 与 Jarvis 共享这份记忆。
-- 麦克风无声时，回答会直接提示「输入电平几乎为 0」，并推荐改用 `Win+Shift+J` 打字。
-
-## 内置 Nova Drive（Jarvis 的“手”）
-
-从 v1.1 起，语音助理 Jarvis 自带原生电脑操控层（不再需要额外安装 Stormrider）：
-
-- `drive_tree` / `drive_find`：读取窗口的 UI Automation 控件树、按可见文字定位按钮
-- `drive_act`：点击（优先使用 InvokePattern，尽量不移动指针）、真实打字（支持中文）、组合键、滚轮、拖拽
-- `drive_state` / `drive_resume`：状态查询与恢复
-
-安全规则：密码框的值永不读取；发送、购买、删除等风险操作会弹出 Nova 的确认对话框，拒绝即终止；按两次 `Esc` 立即停止并松开所有按下的键；你碰鼠标或键盘时它会自动暂停。开关在 设置 → 灵动岛 → 助理 的 `ilha_ia_agente_drive`（默认开启）。实现在 `rust-teste/novadrive/`，输入与安全设计源自 MIT 许可的 Freefall（见 `THIRD-PARTY-NOTICES.md`）。
-
-## 实时模式（Realtime，可选）
-
-在 **系统设置 > Siri** 页底部的 **Tempo real (Realtime)** 分组里：
-
-1. 打开 **Modo em tempo real (Live)**
-2. 选择服务（目前支持 **Gemini Live**）
-3. 点 **Colar chave** 粘贴你自己的 Gemini API key（用 DPAPI 加密保存在本机，不进仓库、不进安装包）
-4. 点 **Iniciar (10 min)** 开始一次 10 分钟的实时会话
-
-会话期间麦克风与屏幕（约 1 fps、半尺寸 JPEG）持续发给模型，模型可以边说边调用 `act / find / read` 直接操作桌面；按两次 `Esc` 立即停止动作。没有 key 时按钮会直接给出提示，不会静默失败。
-
 ## 源码结构
 
-- `rust-teste/` — Rust 工作区：`shell/`（桌面主程序 NovaShell）、`comum/`（公共库与多语言资源）、`apps/`（Finder、系统设置、Safari 等内置应用）、`janelas/`（第三方窗口标题栏注入 DLL）、`gancho/`、`dialogo/`、`barra/`、`recursos/`、`ferramentas/`
+- `rust-teste/` — Rust 工作区：
+  - `shell/` — 桌面主程序 NovaShell（菜单栏、Dock、Finder 集成、灵动岛、Jarvis/Siri、标注、视觉与电脑操控调度）
+  - `comum/` — 公共库：绘制与控件、多语言（`idioma`）、声纹（`vozprint`）、记录（`registro`）
+  - `novadrive/` — 电脑操控引擎（UI Automation、真实输入、安全确认）
+  - `novalive/` — 实时全双工会话（Gemini Live / Qwen-Omni / 豆包）
+  - `apps/` — Finder、系统设置、Safari、记录面板等内置应用
+  - `janelas/` — 第三方窗口标题栏注入 DLL；`gancho/`、`dialogo/`、`barra/`、`recursos/`、`ferramentas/` — 钩子、对话框、菜单栏与资源工具
 - `instalador/` — 安装 / 更新 / 卸载脚本（`instalar.ps1` 等）
-- `tools/` — 构建、打包、资源与更新脚本（`recursos.ps1`、`atualizar-github.ps1` 等）
+- `tools/` — 构建、打包、资源与更新脚本（`recursos.ps1`、`empacotar.ps1`、`atualizar-github.ps1` 等）
 - `icones/` — 图标资源；`docs/logo.png`、`docs/logo-256.png` — Nova logo
 
 ## 许可与声明
