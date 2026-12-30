@@ -37,8 +37,8 @@ pub(crate) fn garantir_modelo() -> (PathBuf, PathBuf) {
     let _ = std::fs::create_dir_all(pasta_plugins());
     let f = caminho_mcp();
     if !f.exists() {
-        let modelo = "{\n  \"servers\": {\n  }\n}\n";
-        let _ = std::fs::write(&f, modelo);
+        // 模板预置 Playwright / Chrome DevTools（默认 enabled=false：不下载、不启动）
+        let _ = std::fs::write(&f, comum::mcp_modelo::MODELO_MCP);
     }
     (f, pasta_plugins())
 }
@@ -777,6 +777,17 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(r, ensure_ascii=False)+"\n"); sys.stdout.flush()
 "#;
     let _ = std::fs::write(&script, py);
+    // 模板预置自检：新装模板应带 playwright / chrome-devtools，且默认全部禁用（不下载、不启动）
+    let cfg_modelo = parsear_servidores(comum::mcp_modelo::MODELO_MCP);
+    let tpl_ok = cfg_modelo.len() == 2
+        && cfg_modelo.iter().all(|c| !c.ativo)
+        && cfg_modelo.iter().any(|c| c.nome == "playwright")
+        && cfg_modelo.iter().any(|c| c.nome == "chrome-devtools");
+    out.push_str(&format!(
+        "template: {} (all disabled={})\n",
+        cfg_modelo.iter().map(|c| c.nome.as_str()).collect::<Vec<_>>().join(", "),
+        cfg_modelo.iter().all(|c| !c.ativo)
+    ));
     let cfg_txt = json!({"servers":{"teste":{"command":"python","args":[script.to_string_lossy().to_string()],"enabled":true}}}).to_string();
     let _ = std::fs::write(&f_mcp, &cfg_txt);
     // 临时本地插件
@@ -791,7 +802,7 @@ for line in sys.stdin:
     out.push_str(&format!("mcp_call: {c1}\n"));
     let c2 = ferramenta_plugin_call(r#"{"plugin":"__nova_teste__","arguments":{"x":"ok"}}"#);
     out.push_str(&format!("plugin_call: {c2}\n"));
-    let ok = l.contains("teste") && l.contains("echo") && c1.contains("ECHO:你好") && c2.contains("PLUGIN:ok");
+    let ok = l.contains("teste") && l.contains("echo") && c1.contains("ECHO:你好") && c2.contains("PLUGIN:ok") && tpl_ok;
     out.push_str(&format!("RESULT={}\n", if ok { "OK" } else { "FAIL" }));
     // 清理测试痕迹并恢复原配置
     if let Ok(mut srv) = servidores_slot().lock() {
@@ -804,7 +815,8 @@ for line in sys.stdin:
             let _ = std::fs::write(&f_mcp, b);
         }
         None => {
-            let _ = std::fs::remove_file(&f_mcp);
+            // 本来没有配置（首次运行）：留下带预设的模板，和真实首次运行一致，而不是删掉文件
+            let _ = std::fs::write(&f_mcp, comum::mcp_modelo::MODELO_MCP);
         }
     }
     if !saida.is_empty() {
@@ -841,6 +853,20 @@ mod testes {
         assert_eq!(c3[0].nome, "only");
         assert_eq!(c3[0].args, vec!["a.js".to_string(), "--x".to_string()]);
         assert!(parsear_servidores("not json").is_empty());
+    }
+
+    #[test]
+    fn modelo_presetado_tem_playwright_e_chrome_devtools_desligados() {
+        let c = parsear_servidores(comum::mcp_modelo::MODELO_MCP);
+        assert_eq!(c.len(), 2, "o modelo deve ter os dois presets");
+        let nomes: Vec<&str> = c.iter().map(|s| s.nome.as_str()).collect();
+        assert!(nomes.contains(&"playwright"));
+        assert!(nomes.contains(&"chrome-devtools"));
+        // 默认关闭：新装时不能自动拉起 npx（既不下载也不占资源）
+        assert!(c.iter().all(|s| !s.ativo));
+        let pw = c.iter().find(|s| s.nome == "playwright").unwrap();
+        assert_eq!(pw.comando, "npx");
+        assert!(pw.args.iter().any(|a| a.contains("@playwright/mcp")));
     }
 
     #[test]

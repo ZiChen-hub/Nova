@@ -44,19 +44,13 @@ Nova 是把 Windows 11 的桌面交互替换成 macOS 风格的个人自用项�
 
 > 说明：以上修改均基于 WacOS 原有代码与许可进行；原项目的完整历史仍保留在 Git 记录与 `LICENSE` 中。本 README 会在每次发布新版本后按实际版本状态同步重写。
 
-## 最新版本（v11.29）亮点
+## 最新版本（v11.30）亮点
 
-本版把「执行能力」按 P0/P1 计划往前推了一步：浏览器接入无障碍树与表单能力，动作后有可核对的断言，长任务有状态清单，实时语音加了噪声门控，记录面板可以做量化评测。
+- **MCP 模板预置**：首次生成 `%APPDATA%\Shell\mcp.json` 时直接写入模板，预置两个官方 MCP 服务器——Playwright（`@playwright/mcp`）与 Chrome DevTools（`chrome-devtools-mcp`）。两者默认 `enabled: false`：不会下载、不会启动子进程、不影响 AI，需要时把 `enabled` 改成 `true` 即可。
+- **增量添加预设**：设置里新增「推荐 MCP 服务器（Playwright / Chrome DevTools）→ 添加…」，会把这两项合并进已有 `mcp.json`，**同名项不会被覆盖**，其余配置原样保留；「MCP 配置文件」按钮在文件缺失时也会写入带预设的模板。
+- **说明更清楚**：配置里带 `_notas`（解析时忽略）说明怎么启用、各自适合什么任务；设置页同步提示「默认关闭、需要 Node.js / npx」。
 
-- **浏览器无障碍树**：`browser_read` 新增 `ax: true`，通过 CDP Accessibility 域读取控件角色与可访问名称，并统一映射成 `b1..bN`；自定义组件、纯图标按钮、只有视觉标签的表单因此可以被准确定位（DOM 快照元素太少时会主动提示改用无障碍树）。
-- **表单一次填完并回读**：`browser_act action=fill_form` 支持 `fields:[{target_id|selector|target, value}]` 按顺序填写，字段逐个「聚焦 → 清空 → 输入 → 回读」，`submit:true` 自动回车提交；`type` 也支持 `submit:true`。
-- **动作后可断言**：`browser_read` 现在显示每个元素的当前值与 `[disabled]`；`type` 返回 `verify=ok` / `verify=mismatch expected=… got=…`；`click` 返回 `page_changed=yes` 或 `page_changed=no`（没变化时提示等待或换目标）；`select` 返回 `verify=ok` / `verify=partial current=…`。
-- **连续失败自动拦截**：同一动作同一参数连续失败两次后，第三次直接 `BLOCKED` 并提示先 `browser_read` 刷新或换策略；成功的重复操作（如连按方向键）不受影响。
-- **任务状态清单**：Agent 每一步都会收到 Nova 维护的 `TASK STATE`（目标、第几步/上限、工具调用次数、最近一次失败），配合原有重规划提示，减少跑了几十步还在空转的情况。
-- **实时语音噪声门控**：纯标点/符号、同一个字重复多遍的转写（`。。。。`、`啊啊啊啊`）不再触发模型回答，减少对电视声、咳嗽声的「一本正经回应」。
-- **记录面板可量化评测**：底部显示当前筛选的成功率、平均步数与平均耗时；调用链每一步前用 `✓`（有断言通过）/`⚠`（断言未通过或无变化）/`✕`（失败）区分，方便对比改动前后。
-
-> 此前版本已具备：记录面板 Ctrl+Alt+R 快捷键与复选框多选、实时记录不再误合并、只读命令不再被误判为破坏性操作、CDP 端口并行探测（失败调用从约 7 秒降到亚秒级）、`target_id` 过期自动刷新 DOM、设置页按开关折叠无关选项、浏览器 DOM/CDP 深度接入、MCP 标准协议客户端与本地脚本插件生态。
+> 此前版本（v11.29）已具备：浏览器无障碍树（`browser_read ax`）、`fill_form` 逐字段回读、`verify=ok/mismatch` 与 `page_changed=yes/no` 断言、连续失败自动拦截、Agent 任务状态清单、实时语音噪声门控、记录面板成功率/步数/耗时统计与每步 ✓/⚠/✕ 标记、CDP 端口并行探测、`target_id` 过期自动刷新 DOM、设置页按开关折叠无关选项、记录面板快捷键与多选、MCP 标准协议客户端与本地脚本插件生态。
 
 ## 桌面环境
 

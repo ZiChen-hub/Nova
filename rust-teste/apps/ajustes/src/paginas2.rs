@@ -1958,6 +1958,7 @@ pub fn siri_jarvis() -> Page {
         let ad1 = ad.clone();
         let mcp1 = mcp_p.clone();
         let plug1 = plug_d.clone();
+        let mcp2 = mcp_p.clone();
         let cdp_on = setting("ilha_browser_cdp", "1") != "0";
         let mcp_on = setting("ilha_mcp", "1") != "0";
         let mut ext = vec![
@@ -1983,14 +1984,51 @@ pub fn siri_jarvis() -> Page {
             ext.push(button("MCP 配置文件（mcp.json）", "打开 / 编辑", move || {
                 let _ = std::fs::create_dir_all(format!("{ad1}\\Shell"));
                 if !std::path::Path::new(&mcp1).exists() {
-                    let _ = std::fs::write(&mcp1, "{\n  \"servers\": {\n  }\n}\n");
+                    let _ = std::fs::write(&mcp1, comum::mcp_modelo::MODELO_MCP);
                 }
                 let _ = shell_open(&mcp1, None);
             }, "编辑 %APPDATA%\\Shell\\mcp.json 配置 MCP 服务器（stdio 命令、参数、环境变量、enabled）。"));
+            // 模板预置：把两个官方 MCP 增量写进现有配置（已存在的同名项不动），默认 enabled=false
+            ext.push(button("推荐 MCP 服务器（Playwright / Chrome DevTools）", "添加…", move || {
+                let dir = format!("{}\\Shell", std::env::var("APPDATA").unwrap_or_default());
+                let _ = std::fs::create_dir_all(&dir);
+                let atual = std::fs::read_to_string(&mcp2).unwrap_or_default();
+                let mut raiz: serde_json::Value = serde_json::from_str(&atual).unwrap_or_else(|_| serde_json::json!({}));
+                if !raiz.is_object() {
+                    raiz = serde_json::json!({});
+                }
+                let obj = raiz.as_object_mut().unwrap();
+                if !obj.contains_key("servers") || !obj.get("servers").map(|s| s.is_object()).unwrap_or(false) {
+                    obj.insert("servers".into(), serde_json::json!({}));
+                }
+                let mut novos: Vec<String> = Vec::new();
+                if let Some(srvs) = obj.get_mut("servers").and_then(|s| s.as_object_mut()) {
+                    let presets: [(&str, serde_json::Value); 2] = [
+                        ("playwright", serde_json::json!({"command":"npx","args":["-y","@playwright/mcp@latest"],"env":{},"enabled":false})),
+                        ("chrome-devtools", serde_json::json!({"command":"npx","args":["-y","chrome-devtools-mcp@latest"],"env":{},"enabled":false})),
+                    ];
+                    for (nome, cfg) in presets {
+                        if !srvs.contains_key(nome) {
+                            srvs.insert(nome.to_string(), cfg);
+                            novos.push(nome.to_string());
+                        }
+                    }
+                }
+                let texto = serde_json::to_string_pretty(&raiz).unwrap_or_else(|_| comum::mcp_modelo::MODELO_MCP.to_string());
+                let _ = std::fs::write(&mcp2, format!("{texto}\n"));
+                let msg = if novos.is_empty() {
+                    "推荐服务器已经存在，配置没有改动。".to_string()
+                } else {
+                    format!("已添加：{}。默认 enabled=false（不下载、不启动）；把 enabled 改成 true 后 AI 才能调用。", novos.join("、"))
+                };
+                app2d::message_box(&msg, "Nova", MB_OK | MB_ICONINFORMATION);
+                rebuild();
+            }, "把 Playwright 与 Chrome DevTools 两个官方 MCP 服务器增量写入 mcp.json（默认关闭，需要 Node.js / npx）。"));
             ext.push(button("本地插件目录", "打开", move || {
                 let _ = std::fs::create_dir_all(&plug1);
                 let _ = shell_open(&plug1, None);
             }, "在 %APPDATA%\\Shell\\plugins\\ 放入 *.json 插件清单即可被 AI 发现与调用。"));
+            ext.push(note("mcp.json 模板已预置 Playwright（@playwright/mcp）与 Chrome DevTools（chrome-devtools-mcp）两个官方服务器，默认 enabled=false：不会下载、不会启动，改 true 才生效。也可以用上面的「添加…」把这两项补进已有配置（同名项不会被覆盖）。"));
             ext.push(note("MCP 配置示例：{\"servers\":{\"filesystem\":{\"command\":\"npx\",\"args\":[\"-y\",\"@modelcontextprotocol/server-filesystem\",\"C:\\\\Users\\\\你的用户名\"],\"env\":{},\"enabled\":true}}}；支持标准 MCP stdio JSON-RPC（initialize / tools/list / tools/call）。"));
             ext.push(note("本地插件清单示例（%APPDATA%\\Shell\\plugins\\hello.json）：{\"name\":\"hello\",\"description\":\"Say hello\",\"command\":\"powershell\",\"args\":[\"-NoProfile\",\"-File\",\"hello.ps1\"],\"timeout_sec\":30,\"enabled\":true}。调用时参数 JSON 通过环境变量 NOVA_PLUGIN_ARGS 和标准输入传入，标准输出作为结果返回。"));
         } else {
