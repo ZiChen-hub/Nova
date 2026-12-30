@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod abrir;
+mod avaliacao; // --avaliacao=<arquivo>：固定任务的量化报告与基线对比
 mod drive; // o braço do Jarvis: UI Automation + mouse/teclado de verdade (crate nova-drive)
 mod visao; // visão e percepção contínua (MiniSkydive): screenshot + OCR com caixas + observador ambiente
 mod cdp; // 浏览器 DOM/CDP 深度接入（Chrome DevTools Protocol）
@@ -190,6 +191,9 @@ fn main() {
     }
     if let Some(r) = imprimir::ajudante(&args) {
         std::process::exit(r);
+    }
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--avaliacao=")) {
+        std::process::exit(avaliacao::cli(out)); // 量化评测报告（固定 20 任务）
     }
     if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-indice=")) {
         indice::teste(q); // só lê o indice.db salvo

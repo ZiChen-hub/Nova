@@ -997,7 +997,7 @@ impl Brain for Cerebro {
     }
 
     fn passo_stream(&self, chave: &str, nome: &str, indice: usize, passo: &str) -> bool {
-        if !matches!(nome, "act" | "drive_act") {
+        if comum::ferramentas::canonico(nome) != Some("drive_act") {
             return false;
         }
         if serde_json::from_str::<serde_json::Value>(passo).is_err() {
@@ -1103,7 +1103,8 @@ impl Brain for Cerebro {
         }
         // 不抢鼠标（SayHand 风格）：用户正在操作鼠标/键盘时先让开；等用户停手约 1–3 秒后自动继续，
         // 超过 3.5 秒还在操作才交还给模型/用户。motor 自己也会在每次动作前检查 pausado()。
-        if matches!(nome, "act" | "drive_act") {
+        let canon = comum::ferramentas::canonico(nome).unwrap_or(nome);
+        if canon == "drive_act" {
             if crate::drive::usuario_assumiu() {
                 let t0 = Instant::now();
                 let mut avisou = false;
@@ -1143,15 +1144,15 @@ impl Brain for Cerebro {
         if cancelado() {
             return "CANCELLED: the user said stop/cancel. Do nothing; wait for their next instruction.".into();
         }
-        let saida = match nome {
-            "act" => act_e_vista(args),
-            "find" => crate::drive::executar("drive_find", args),
-            "read" => crate::drive::executar("drive_tree", args),
-            "state" => crate::drive::executar("drive_state", args),
-            "windows" => crate::drive::executar("drive_windows", args),
-            "wait" => crate::drive::executar("drive_wait", args),
-            "see" => ver_e_vista(crate::visao::ferramenta_see(args)),
-            "screenshot" | "capture" | "screenshot_save" => {
+        let saida = match canon {
+            "drive_act" => act_e_vista(args),
+            "drive_find" => crate::drive::executar("drive_find", args),
+            "drive_tree" => crate::drive::executar("drive_tree", args),
+            "drive_state" => crate::drive::executar("drive_state", args),
+            "drive_windows" => crate::drive::executar("drive_windows", args),
+            "drive_wait" => crate::drive::executar("drive_wait", args),
+            "drive_see" => ver_e_vista(crate::visao::ferramenta_see(args)),
+            "drive_screenshot" => {
                 // 用户说“打开/查看刚才的截图”时，模型若仍误调用 screenshot，立即纠正为查看上一张，绝不重新截图
                 let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
                 let pede_nova = v.get("region").is_some()
@@ -1167,23 +1168,22 @@ impl Brain for Cerebro {
                     crate::visao::ferramenta_screenshot(args)
                 }
             }
-            "zoom" => ver_e_vista(crate::visao::ferramenta_zoom(args)),
-            "recall" => crate::visao::ferramenta_recall(args),
-            "watch" => crate::visao::ferramenta_watch(args),
-            "note" => crate::visao::ferramenta_note(args),
-            "task" => crate::visao::ferramenta_task(args),
-            "remember" => crate::assistente::lembrar_de_args(args),
-            "forget" => crate::assistente::esquecer(&crate::visao::texto_arg_pub(args, "text")),
-            "mark" | "annotate" | "draw" => crate::anotacao::ferramenta_mark(args),
-            "clear_marks" | "limpar_marcas" => crate::anotacao::ferramenta_clear_marks(),
-            "browser_state" | "browser_read" | "browser_dom" => crate::cdp::executar(nome, args),
-            "browser_act" | "browser_open" | "browser_navigate" | "browser_click" | "browser_type" => {
+            "drive_zoom" => ver_e_vista(crate::visao::ferramenta_zoom(args)),
+            "drive_recall" => crate::visao::ferramenta_recall(args),
+            "drive_watch" => crate::visao::ferramenta_watch(args),
+            "drive_note" => crate::visao::ferramenta_note(args),
+            "drive_task" => crate::visao::ferramenta_task(args),
+            "drive_remember" => crate::assistente::lembrar_de_args(args),
+            "drive_forget" => crate::assistente::esquecer(&crate::visao::texto_arg_pub(args, "text")),
+            "drive_mark" => crate::anotacao::ferramenta_mark(args),
+            "drive_clear_marks" => crate::anotacao::ferramenta_clear_marks(),
+            "browser_state" | "browser_read" => crate::cdp::executar(nome, args),
+            "browser_act" => {
                 // state 只是读取状态，只读权限也允许
-                let so_leitura = nome == "browser_act"
-                    && serde_json::from_str::<serde_json::Value>(args)
-                        .ok()
-                        .and_then(|v| v.get("action").and_then(|x| x.as_str()).map(|x| x.eq_ignore_ascii_case("state")))
-                        .unwrap_or(false);
+                let so_leitura = serde_json::from_str::<serde_json::Value>(args)
+                    .ok()
+                    .and_then(|v| v.get("action").and_then(|x| x.as_str()).map(|x| x.eq_ignore_ascii_case("state")))
+                    .unwrap_or(false);
                 if !so_leitura && !crate::permissoes::pode_agir() {
                     crate::permissoes::recusa(nome)
                 } else {
@@ -1194,8 +1194,8 @@ impl Brain for Cerebro {
                     s
                 }
             }
-            "mcp_list" | "mcp_call" | "plugin_list" | "plugin_call" | "plugins" => crate::mcp::executar(nome, args),
-            "powershell" | "run_powershell" => crate::siri::ferramenta_powershell(args),
+            "mcp_list" | "mcp_call" | "plugin_list" | "plugin_call" => crate::mcp::executar(nome, args),
+            "run_powershell" => crate::siri::ferramenta_powershell(args),
             outro => crate::drive::executar(outro, args),
         };
         crate::log!("live: ferramenta {nome} ({} letras na saída)", saida.chars().count());

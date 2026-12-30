@@ -712,6 +712,62 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
     }
     None
 }
+/// 叫名字唤醒的复核策略：噪声门限之上的第二道闸。
+/// 每条超过门限、像人声的片段不再无条件送 Whisper 识别，而是受：
+/// - 最小间隔（0.9 秒）与连续未唤醒后的退避（1.5 / 2.0 / 2.5 秒，防抖动的误触发刷识别）；
+/// - 60 秒窗口内最多 6 次复核（稳态噪声、电视声不会持续占用 Whisper）；
+/// - 成功唤醒后 1.2 秒冷却（避免同一句话的尾巴又触发一次）。
+struct PoliticaRevisao {
+    revisoes: std::collections::VecDeque<u64>,
+    ultima_revisao: Option<u64>,
+    falhas_seguidas: u32,
+    cooldown_ate: u64,
+}
+impl PoliticaRevisao {
+    const JANELA_MS: u64 = 60_000;
+    const MAX_JANELA: usize = 6;
+    const INTERVALO_MIN_MS: u64 = 900;
+    const COOLDOWN_ACERTO_MS: u64 = 1200;
+    fn novo() -> Self {
+        Self { revisoes: std::collections::VecDeque::new(), ultima_revisao: None, falhas_seguidas: 0, cooldown_ate: 0 }
+    }
+    /// 现在能不能送一次复核？（会顺手清掉窗口外的旧记录）
+    fn pode(&mut self, agora_ms: u64) -> bool {
+        if agora_ms < self.cooldown_ate {
+            return false;
+        }
+        if let Some(u) = self.ultima_revisao {
+            let extra = match self.falhas_seguidas {
+                0 | 1 => 0,
+                2 => 600,
+                3 => 1100,
+                _ => 1600,
+            };
+            if agora_ms.saturating_sub(u) < Self::INTERVALO_MIN_MS + extra {
+                return false;
+            }
+        }
+        while let Some(&t) = self.revisoes.front() {
+            if agora_ms.saturating_sub(t) >= Self::JANELA_MS {
+                self.revisoes.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.revisoes.len() < Self::MAX_JANELA
+    }
+    fn registra_envio(&mut self, agora_ms: u64) {
+        self.ultima_revisao = Some(agora_ms);
+        self.revisoes.push_back(agora_ms);
+    }
+    fn registra_falha(&mut self) {
+        self.falhas_seguidas = self.falhas_seguidas.saturating_add(1);
+    }
+    fn registra_acerto(&mut self, agora_ms: u64) {
+        self.falhas_seguidas = 0;
+        self.cooldown_ate = agora_ms.saturating_add(Self::COOLDOWN_ACERTO_MS);
+    }
+}
 /// a escuta do nome pelo Whisper; devolve quanto esperar para tentar de novo (0 = parada)
 fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
     // modo jogo: a escuta do nome pausa (o Whisper fica fora da placa de vídeo) e volta quando o jogo fechar
@@ -757,6 +813,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
         let mut pre: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new(); // 0,3 s antes da fala
         let mut fala: Vec<u8> = Vec::new();
         let (mut falando, mut seguidos, mut silencio) = (false, 0, 0);
+        let mut revisao = PoliticaRevisao::novo();
         let mut jogo = false;
         let mut ocioso = false;
         while gen == PAL_GEN.load(Ordering::SeqCst) {
@@ -830,6 +887,12 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                 if !fala_provavel(&trecho, lim) {
                     continue;
                 }
+                // 复核限流：间隔、退避、60 秒配额、唤醒后冷却（把每 7 秒一次的识别峰值压下去）
+                let agora_rev = agora();
+                if !revisao.pode(agora_rev) {
+                    continue;
+                }
+                revisao.registra_envio(agora_rev);
                 // 叫名字不再做声纹拦截：名字本身是很强的信号，短促的“Jarvis”声纹相似度天生偏低，
                 // 之前这一步会把本人的唤醒大量误杀（有时能唤醒、有时不能）
                 match transcreve_wake(&trecho, nome) {
@@ -837,6 +900,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                         let t = limpa_whisper(&t);
                         match acha_nome(&t, nome) {
                             Some(resto) => {
+                                revisao.registra_acerto(agora());
                                 log!("voz: nome ouvido (\"{t}\")");
                                 WSERV_USO.store(agora(), Ordering::SeqCst); // chamar pelo nome é uso de verdade
                                 if gen == PAL_GEN.load(Ordering::SeqCst) {
@@ -845,6 +909,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                                 }
                             }
                             None => {
+                                revisao.registra_falha();
                                 if !t.trim().is_empty() && !eh_enchimento(&t) {
                                     let amostra: String = t.chars().take(80).collect();
                                     log!("voz: escuta ouviu \"{amostra}\" (sem o nome)");
@@ -852,7 +917,10 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                             }
                         }
                     }
-                    Err(e) => log!("voz: a escuta do nome não transcreveu ({e})"),
+                    Err(e) => {
+                        revisao.registra_falha();
+                        log!("voz: a escuta do nome não transcreveu ({e})");
+                    }
                 }
             }
         }
@@ -1162,5 +1230,43 @@ mod tests {
         // 句中闲聊提到名字不算唤醒（避免误唤醒）
         assert_eq!(acha_nome("今天我在看贾维斯的视频", "Jarvis"), None);
         assert_eq!(acha_nome("打开浏览器", "Jarvis"), None);
+    }
+
+    #[test]
+    fn revisao_respeita_intervalo_cooldown_e_quota() {
+        let mut p = PoliticaRevisao::novo();
+        assert!(p.pode(1_000));
+        p.registra_envio(1_000);
+        // 间隔不足 0.9 秒 → 拒绝
+        assert!(!p.pode(1_500));
+        assert!(p.pode(1_900));
+        p.registra_envio(1_900);
+        // 连续未命中两次 → 退避到 1.5 秒
+        p.registra_falha();
+        p.registra_falha();
+        assert!(!p.pode(3_000));
+        assert!(p.pode(3_400));
+        // 成功唤醒后冷却 1.2 秒
+        p.registra_envio(3_400);
+        p.registra_acerto(3_400);
+        assert!(!p.pode(4_200));
+        assert!(p.pode(4_600));
+    }
+
+    #[test]
+    fn revisao_limita_seis_por_minuto() {
+        let mut p = PoliticaRevisao::novo();
+        let mut t = 10_000u64;
+        for i in 0..6u64 {
+            // 连续未命中退避逐渐拉长，间距要能通过：900 / 1500 / 2000 / 2500 / 2500 ms
+            t = if i == 0 { 10_000 } else { t + 2_500 + i * 500 };
+            assert!(p.pode(t), "第 {i} 次应放行 (t={t})");
+            p.registra_envio(t);
+            p.registra_falha();
+        }
+        // 60 秒窗口内第 7 次 → 拒绝
+        assert!(!p.pode(t + 3_000));
+        // 窗口滑出最早的记录后恢复
+        assert!(p.pode(72_000));
     }
 }

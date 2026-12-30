@@ -11,9 +11,11 @@ pub use windows;
 pub mod abrircom;
 pub mod ado;
 pub mod edicao;
+pub mod ferramentas; // 单一工具注册表（Agent / 实时共用名称、参数、权限与描述）
 pub mod versao;
 pub mod associacoes; // os apps do Nova em "Abrir com" e em Aplicativos padrão do Windows
 pub mod ajustes;
+pub mod avaliacao; // 量化评测：固定 20 任务与指标/基线对比
 pub mod ampliacao;
 pub mod barravideo;
 pub mod btaudio;

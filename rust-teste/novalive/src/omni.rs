@@ -9,7 +9,7 @@ use crate::{base64, de_base64, Brain, Config, Provedor};
 
 /// as mesmas ferramentas do modo ao vivo do Gemini (`act`, `find`, `read`, `see`, `recall`, `state`)
 fn ferramentas_qwen() -> Value {
-    let lista: Value = serde_json::from_str(crate::gemini::FERRAMENTAS).unwrap_or(Value::Array(vec![]));
+    let lista: Value = serde_json::from_str(&crate::gemini::ferramentas()).unwrap_or(Value::Array(vec![]));
     let mut out = Vec::new();
     if let Value::Array(items) = lista {
         for it in items {
@@ -20,7 +20,7 @@ fn ferramentas_qwen() -> Value {
 }
 /// no豆包 a declaracao e plana: `type=function` com `name`/`description`/`parameters` no mesmo nivel
 fn ferramentas_doubao() -> Value {
-    let lista: Value = serde_json::from_str(crate::gemini::FERRAMENTAS).unwrap_or(Value::Array(vec![]));
+    let lista: Value = serde_json::from_str(&crate::gemini::ferramentas()).unwrap_or(Value::Array(vec![]));
     let mut out = Vec::new();
     if let Value::Array(items) = lista {
         for mut it in items {
