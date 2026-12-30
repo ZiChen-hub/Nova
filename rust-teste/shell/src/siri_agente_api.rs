@@ -593,6 +593,24 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             return (tr("Não deu para falar com o serviço. Confira a internet."), true);
         }
         if !(200..300).contains(&r.status) {
+            // diagnóstico: sequência de papéis da conversa enviada (S=system U=user A=assistant A*=com tool_calls T=tool)
+            let seq: Vec<&str> = msgs
+                .iter()
+                .map(|m| {
+                    if m.starts_with("{\"role\":\"system\"") {
+                        "S"
+                    } else if m.starts_with("{\"role\":\"user\"") {
+                        "U"
+                    } else if m.starts_with("{\"role\":\"assistant\"") {
+                        if m.contains("\"tool_calls\"") { "A*" } else { "A" }
+                    } else if m.starts_with("{\"role\":\"tool\"") {
+                        "T"
+                    } else {
+                        "?"
+                    }
+                })
+                .collect();
+            log!("siri agente: HTTP {} msgs=[{}]", r.status, seq.join(" "));
             // o modelo não aceitou a imagem do drive_see: tira a imagem, avisa e tenta de novo só com o texto do OCR
             let baixo = r.corpo.to_lowercase();
             if pode_imagem && msgs.iter().any(|m| m.contains("\"image_url\""))
@@ -659,6 +677,9 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
         // a mensagem do assistente com os pedidos, como veio
         let tc: Vec<String> = chamadas.iter().map(|(id, nome, args)| format!("{{\"id\":{},\"type\":\"function\",\"function\":{{\"name\":{},\"arguments\":{}}}}}", sr::jstr(id), sr::jstr(nome), sr::jstr(args))).collect();
         msgs.push(format!("{{\"role\":\"assistant\",\"content\":{},\"tool_calls\":[{}]}}", if texto.is_empty() { "null".to_string() } else { sr::jstr(&texto) }, tc.join(",")));
+        // 多工具调用时，assistant(tool_calls) 后面必须紧跟全部 tool 消息；图片与循环提示等 user 消息
+        // 先攒在这里，等这一批工具调用全部回完再追加（否则会插在 tool 消息中间，服务端直接报错）
+        let mut extras: Vec<String> = Vec::new();
         for (id, nome, args) in &chamadas {
             let ponto = std::time::Instant::now();
             let args_limpos = normaliza_args(args);
@@ -840,12 +861,11 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 resultados_recentes.clear();
                 falhas += 1;
                 ultima_falha = format!("polling loop: {nome} returned the same result {n_igual} times");
-                msgs.push(format!(
+                extras.push(format!(
                     "{{\"role\":\"user\",\"content\":{}}}",
                     sr::jstr("[LOOP-GUARD] This tool keeps returning the exact same result (possible polling loop). Do NOT poll it again: decide whether the awaited condition is already met (if so, verify and finish the task) or use a different check/approach (drive_wait, drive_see, browser_read, a different command) — or tell the user exactly what is blocking you.")
                 ));
             }
-            podar_contexto(&mut msgs);
             if let Some((b64, lw, lh, legenda)) = imagem {
                 if pode_imagem {
                     // 附图片说明：有坐标换算就带着（区域放大图），没有就用整屏截图的老说明
@@ -854,13 +874,16 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                     } else {
                         legenda
                     };
-                    msgs.push(format!(
+                    extras.push(format!(
                         "{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":{}}},{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:image/jpeg;base64,{b64}\"}}}}]}}",
                         sr::jstr(&legenda)
                     ));
                 }
             }
         }
+        // 这一批工具调用的 tool 消息都补完了，再追加提示/图片并裁剪上下文
+        msgs.extend(extras);
+        podar_contexto(&mut msgs);
         // duas tentativas seguidas sem efeito: nada de repetir a mesma chamada — replanejar de verdade
         if falhas >= 2 {
             log!("siri agente: {falhas} passos sem efeito; pedindo um novo plano");

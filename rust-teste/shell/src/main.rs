@@ -192,8 +192,20 @@ fn main() {
     if let Some(r) = imprimir::ajudante(&args) {
         std::process::exit(r);
     }
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--avaliacao-tarefa=")) {
+        shell::load_settings();
+        let alvo = args.iter().find_map(|a| a.strip_prefix("--avaliacao-tarefa-saida=")).unwrap_or("");
+        std::process::exit(avaliacao::tarefa(out, alvo)); // 评测子进程：跑单个固定任务
+    }
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--avaliacao-executar=")) {
+        shell::load_settings();
+        let ids = args.iter().find_map(|a| a.strip_prefix("--avaliacao-ids=")).unwrap_or("");
+        let pausa: u64 = args.iter().find_map(|a| a.strip_prefix("--avaliacao-pausa-ms=")).and_then(|s| s.parse().ok()).unwrap_or(1200);
+        std::process::exit(avaliacao::executar(out, ids, pausa)); // 无界面跑固定任务并生成基线
+    }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--avaliacao=")) {
-        std::process::exit(avaliacao::cli(out)); // 量化评测报告（固定 20 任务）
+        let desde: u64 = args.iter().find_map(|a| a.strip_prefix("--avaliacao-desde=")).and_then(|s| s.parse().ok()).unwrap_or(0);
+        std::process::exit(avaliacao::cli(out, desde)); // 量化评测报告（固定 20 任务）
     }
     if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-indice=")) {
         indice::teste(q); // só lê o indice.db salvo
