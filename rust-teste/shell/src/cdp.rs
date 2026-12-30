@@ -1115,6 +1115,9 @@ fn elementos_ax(cdp: &mut Cdp) -> Result<Vec<ElemDom>, String> {
     }
     // 先清掉上次的标记，再把本轮的节点逐个打上 data-nova-ax="序号"
     let _ = cdp.eval("document.querySelectorAll('[data-nova-ax]').forEach(e=>e.removeAttribute('data-nova-ax')); 'ok'");
+    let _ = cdp.chamar("DOM.enable", json!({}));
+    // pushNodesByBackendIdsToFrontend 需要先取一次文档根（否则服务端回 "Document needs to be requested first"）
+    let _ = cdp.chamar("DOM.getDocument", json!({"depth": 0}));
     let ids: Vec<i64> = escolhidos.iter().map(|(b, _, _)| *b).collect();
     let pushed = cdp.chamar("DOM.pushNodesByBackendIdsToFrontend", json!({"backendNodeIds": ids}))?;
     let node_ids = pushed.get("nodeIds").and_then(|x| x.as_array()).cloned().unwrap_or_default();
@@ -1188,9 +1191,10 @@ fn ferramenta_ler(args: &str) -> String {
         Err(e) => return format!("ERROR: cannot attach to browser page: {e}"),
     };
     // ax=true：用无障碍树（可访问名称）列控件，自定义组件/图标按钮/表单比 innerText 更准；失败则回退 DOM 快照
+    let mut ax_erro: Option<String> = None;
     if v.get("ax").and_then(|x| x.as_bool()).unwrap_or(false) {
-        if let Ok(itens) = elementos_ax(&mut cdp) {
-            if !itens.is_empty() {
+        match elementos_ax(&mut cdp) {
+            Ok(itens) if !itens.is_empty() => {
                 let mut out = format!(
                     "browser page (accessibility): id={} title=\"{}\" url={} port={}\n",
                     alvo.id,
@@ -1226,6 +1230,8 @@ fn ferramenta_ler(args: &str) -> String {
                 ));
                 return out;
             }
+            Ok(_) => ax_erro = Some("empty accessibility tree".to_string()),
+            Err(e) => ax_erro = Some(e),
         }
     }
     let snap = match cdp.eval_json(JS_SNAPSHOT) {
@@ -1278,6 +1284,9 @@ fn ferramenta_ler(args: &str) -> String {
         if arr.len() < 8 {
             out.push_str("Few interactive elements: for custom widgets or icon buttons try browser_read {\"ax\":true} (accessibility tree, roles/accessible names).\n");
         }
+    }
+    if let Some(e) = ax_erro {
+        out.push_str(&format!("(ax=true was requested but the accessibility tree was unavailable: {e}; showing the DOM snapshot instead)\n"));
     }
     cache_guardar(&alvo.id, itens);
     crate::visao::registra_acao(&format!("browser_read {} title=\"{}\" elements={}", url.chars().take(90).collect::<String>(), title.chars().take(60).collect::<String>(), snap.get("elements").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0)));
@@ -1600,7 +1609,53 @@ pub(crate) fn teste(saida: &str) -> i32 {
     out.push_str(&format!("type: {r4}\n"));
     let r5 = ferramenta_acao("{\"action\":\"eval\",\"expression\":\"JSON.stringify({title:document.title,val:document.querySelector('#name').value,text:document.body.innerText})\"}");
     out.push_str(&format!("verify: {r5}\n"));
-    let ok = r4.starts_with("typed") && r4.contains("verify=ok") && r5.contains("CLICKED_OK") && r5.contains("Nova测试");
+    // 无障碍树：真实 CDP Accessibility 域（角色 + 可访问名称），必须能列出输入框与按钮
+    let r6 = ferramenta_ler("{\"ax\":true}");
+    out.push_str(&format!("ax:\n{r6}\n"));
+    // 诊断：无障碍树原始返回（节点数、角色样例、错误原因），AX 不可用时能直接看到原因
+    if let Ok((porta2, alvos2)) = garantir(false) {
+        if let Some(alvo2) = alvos2.first() {
+            if let Ok(mut c2) = Cdp::abrir(&alvo2.ws) {
+                let _ = c2.chamar("Accessibility.enable", json!({}));
+                match c2.chamar("Accessibility.getFullAXTree", json!({})) {
+                    Ok(vv) => {
+                        let n = vv.get("nodes").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                        let mut roles: Vec<String> = Vec::new();
+                        if let Some(a) = vv.get("nodes").and_then(|x| x.as_array()) {
+                            for node in a.iter() {
+                                let r = node.get("role").and_then(|r| r.get("value")).and_then(|x| x.as_str()).unwrap_or("");
+                                let ign = node.get("ignored").and_then(|x| x.as_bool()).unwrap_or(false);
+                                if !r.is_empty() && !ign && !roles.iter().any(|x| x == r) {
+                                    roles.push(r.to_string());
+                                }
+                                if roles.len() >= 12 {
+                                    break;
+                                }
+                            }
+                        }
+                        out.push_str(&format!("ax_diag: port={porta2} nodes={n} roles={roles:?}\n"));
+                    }
+                    Err(e) => out.push_str(&format!("ax_diag: getFullAXTree error: {e}\n")),
+                }
+            }
+        }
+    }
+    let ax_ok = r6.contains("accessibility") && r6.contains("[textbox]") && r6.contains("[button]");
+    // 表单批量填写：两个字段逐个回读，第二个覆盖第一个
+    let r7 = ferramenta_acao(
+        "{\"action\":\"fill_form\",\"fields\":[{\"selector\":\"#name\",\"value\":\"表单一\"},{\"selector\":\"#name\",\"value\":\"表单二\"}]}",
+    );
+    out.push_str(&format!("fill_form: {r7}\n"));
+    let form_ok = r7.contains("filled 2/2") && r7.matches("verify=ok").count() >= 2;
+    let r5b = ferramenta_acao("{\"action\":\"eval\",\"expression\":\"document.querySelector('#name').value\"}");
+    out.push_str(&format!("form value: {r5b}\n"));
+    let ok = r4.starts_with("typed")
+        && r4.contains("verify=ok")
+        && r5.contains("CLICKED_OK")
+        && r5.contains("Nova测试")
+        && ax_ok
+        && form_ok
+        && r5b.contains("表单二");
     out.push_str(&format!("RESULT={}\n", if ok { "OK" } else { "FAIL" }));
     // 关闭测试标签页，让临时无头浏览器退出
     if let Some(p) = achar_porta() {
