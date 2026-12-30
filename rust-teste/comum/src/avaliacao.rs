@@ -14,30 +14,50 @@ pub struct Tarefa {
     /// 在记录里匹配该任务的关键词（全部包含，忽略大小写）
     pub palavras: &'static [&'static str],
     pub criterio: &'static str,
+    /// 开始这条任务前要做的环境复位（让每版的前置状态一致，结果才可比）
+    pub preparo: &'static [Preparo],
 }
 
-/// 20 个固定任务：每个版本都用同样的说法跑，结果才有可比性
+/// 评测前的环境复位动作：每次只做最小必要的那几步
+#[derive(Clone, Copy, Debug)]
+pub enum Preparo {
+    /// 关闭这个程序的全部进程（taskkill /F /IM <nome>）
+    Fechar(&'static str),
+    /// 删除用户目录下的相对路径（如 "Desktop\\评测.txt"；不存在就忽略）
+    Apagar(&'static str),
+    /// 关掉记事本再开一个空白记事本（保证"当前窗口"是一个干净记事本）
+    NotepadLimpo,
+}
+
+/// 20 个固定任务：每个版本都用同样的说法、同样的前置状态跑，结果才有可比性
 pub const TAREFAS: &[Tarefa] = &[
-    Tarefa { id: "T01", categoria: "启动", pedido: "打开记事本", palavras: &["打开记事本"], criterio: "记事本窗口出现" },
-    Tarefa { id: "T02", categoria: "输入", pedido: "在记事本里输入你好世界", palavras: &["记事本", "输入"], criterio: "文本框出现这段文字" },
-    Tarefa { id: "T03", categoria: "观察", pedido: "现在打开了哪些窗口", palavras: &["哪些窗口"], criterio: "列出当前可见窗口" },
-    Tarefa { id: "T04", categoria: "读取", pedido: "读一下当前浏览器页面上的标题和正文", palavras: &["浏览器", "标题"], criterio: "返回页面 URL/标题/正文" },
-    Tarefa { id: "T05", categoria: "截图", pedido: "截个图", palavras: &["截个图"], criterio: "生成新的截图文件" },
-    Tarefa { id: "T06", categoria: "截图", pedido: "打开刚才的截图", palavras: &["刚才的截图"], criterio: "打开已有截图而不是重新截图" },
-    Tarefa { id: "T07", categoria: "视觉", pedido: "看看刚才屏幕上发生了什么变化", palavras: &["什么变化"], criterio: "返回屏幕变化时间线" },
-    Tarefa { id: "T08", categoria: "视觉", pedido: "放大看看屏幕左上角的小字", palavras: &["放大", "小字"], criterio: "返回放大图与 OCR 框" },
-    Tarefa { id: "T09", categoria: "标注", pedido: "把屏幕上的确定按钮标出来", palavras: &["确定按钮", "标"], criterio: "屏幕上出现标注" },
-    Tarefa { id: "T10", categoria: "记忆", pedido: "记住我喜欢深色模式", palavras: &["记住我喜欢"], criterio: "写入长期记忆" },
-    Tarefa { id: "T11", categoria: "记忆", pedido: "查一下我记住的偏好", palavras: &["记住的偏好"], criterio: "返回记忆列表" },
-    Tarefa { id: "T12", categoria: "文件", pedido: "在桌面新建一个叫评测.txt的文本文件", palavras: &["评测.txt"], criterio: "桌面出现该文件" },
-    Tarefa { id: "T13", categoria: "文件", pedido: "列出下载文件夹里最新的五个文件", palavras: &["下载文件夹", "最新"], criterio: "返回 5 个文件名" },
-    Tarefa { id: "T14", categoria: "媒体", pedido: "暂停正在播放的音乐", palavras: &["暂停", "音乐"], criterio: "播放状态变为暂停" },
-    Tarefa { id: "T15", categoria: "查询", pedido: "现在几点了", palavras: &["几点了"], criterio: "返回当前时间" },
-    Tarefa { id: "T16", categoria: "操作", pedido: "关闭当前窗口", palavras: &["关闭当前窗口"], criterio: "前台窗口关闭" },
-    Tarefa { id: "T17", categoria: "滚动", pedido: "把页面滚到底部然后告诉我最后写了什么", palavras: &["滚到底部"], criterio: "页面到底并读到末尾文字" },
-    Tarefa { id: "T18", categoria: "写作", pedido: "在记事本里写一句测试并保存到桌面", palavras: &["测试并保存"], criterio: "文件保存成功" },
-    Tarefa { id: "T19", categoria: "浏览", pedido: "打开浏览器搜索今天的天气", palavras: &["搜索", "天气"], criterio: "浏览器显示搜索结果" },
-    Tarefa { id: "T20", categoria: "控件", pedido: "读一下当前窗口的控件树然后点击确定", palavras: &["控件树"], criterio: "读出控件树并点击成功" },
+    Tarefa { id: "T01", categoria: "启动", pedido: "打开记事本", palavras: &["打开记事本"], criterio: "记事本窗口出现", preparo: &[Preparo::Fechar("notepad.exe")] },
+    Tarefa { id: "T02", categoria: "输入", pedido: "在记事本里输入你好世界", palavras: &["记事本", "输入"], criterio: "文本框出现这段文字", preparo: &[Preparo::NotepadLimpo] },
+    Tarefa { id: "T03", categoria: "观察", pedido: "现在打开了哪些窗口", palavras: &["哪些窗口"], criterio: "列出当前可见窗口", preparo: &[] },
+    Tarefa { id: "T04", categoria: "读取", pedido: "读一下当前浏览器页面上的标题和正文", palavras: &["浏览器", "标题"], criterio: "返回页面 URL/标题/正文", preparo: &[] },
+    Tarefa { id: "T05", categoria: "截图", pedido: "截个图", palavras: &["截个图"], criterio: "生成新的截图文件", preparo: &[] },
+    Tarefa { id: "T06", categoria: "截图", pedido: "打开刚才的截图", palavras: &["刚才的截图"], criterio: "打开已有截图而不是重新截图", preparo: &[] },
+    Tarefa { id: "T07", categoria: "视觉", pedido: "看看刚才屏幕上发生了什么变化", palavras: &["什么变化"], criterio: "返回屏幕变化时间线", preparo: &[] },
+    Tarefa { id: "T08", categoria: "视觉", pedido: "放大看看屏幕左上角的小字", palavras: &["放大", "小字"], criterio: "返回放大图与 OCR 框", preparo: &[] },
+    Tarefa { id: "T09", categoria: "标注", pedido: "把屏幕上的确定按钮标出来", palavras: &["确定按钮", "标"], criterio: "屏幕上出现标注", preparo: &[] },
+    Tarefa { id: "T10", categoria: "记忆", pedido: "记住我喜欢深色模式", palavras: &["记住我喜欢"], criterio: "写入长期记忆", preparo: &[] },
+    Tarefa { id: "T11", categoria: "记忆", pedido: "查一下我记住的偏好", palavras: &["记住的偏好"], criterio: "返回记忆列表", preparo: &[] },
+    Tarefa { id: "T12", categoria: "文件", pedido: "在桌面新建一个叫评测.txt的文本文件", palavras: &["评测.txt"], criterio: "桌面出现该文件", preparo: &[Preparo::Apagar("Desktop\\评测.txt")] },
+    Tarefa { id: "T13", categoria: "文件", pedido: "列出下载文件夹里最新的五个文件", palavras: &["下载文件夹", "最新"], criterio: "返回 5 个文件名", preparo: &[] },
+    Tarefa { id: "T14", categoria: "媒体", pedido: "暂停正在播放的音乐", palavras: &["暂停", "音乐"], criterio: "播放状态变为暂停", preparo: &[] },
+    Tarefa { id: "T15", categoria: "查询", pedido: "现在几点了", palavras: &["几点了"], criterio: "返回当前时间", preparo: &[] },
+    Tarefa { id: "T16", categoria: "操作", pedido: "关闭当前窗口", palavras: &["关闭当前窗口"], criterio: "前台窗口关闭", preparo: &[Preparo::NotepadLimpo] },
+    Tarefa { id: "T17", categoria: "滚动", pedido: "把页面滚到底部然后告诉我最后写了什么", palavras: &["滚到底部"], criterio: "页面到底并读到末尾文字", preparo: &[] },
+    Tarefa {
+        id: "T18",
+        categoria: "写作",
+        pedido: "在记事本里写一句测试并保存到桌面",
+        palavras: &["测试并保存"],
+        criterio: "文件保存成功",
+        preparo: &[Preparo::NotepadLimpo, Preparo::Apagar("Desktop\\测试句子.txt"), Preparo::Apagar("Desktop\\这是一句测试句子。.txt")],
+    },
+    Tarefa { id: "T19", categoria: "浏览", pedido: "打开浏览器搜索今天的天气", palavras: &["搜索", "天气"], criterio: "浏览器显示搜索结果", preparo: &[] },
+    Tarefa { id: "T20", categoria: "控件", pedido: "读一下当前窗口的控件树然后点击确定", palavras: &["控件树"], criterio: "读出控件树并点击成功", preparo: &[Preparo::NotepadLimpo] },
 ];
 
 #[derive(Clone, Copy, Debug, Default)]

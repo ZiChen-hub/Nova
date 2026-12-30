@@ -6,6 +6,7 @@
 //! 每个任务在独立子进程里运行（--avaliacao-tarefa=T0x），单个任务崩溃或超时不会拖垮整轮评测，
 //! 父进程会为它补记一条失败轮次。运行进度写在 <报告文件>.progresso 末尾（追加）。
 
+use comum::avaliacao::Preparo;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,45 @@ fn anexa_linha(arquivo: &str, linha: &str) {
         let _ = f.flush();
     }
     println!("{linha}");
+}
+
+/// 结束这个程序的全部进程（评测自己打开的窗口，别让它污染下一条任务的前置状态）
+fn fecha_processo(nome: &str) {
+    use std::process::Stdio;
+    let _ = std::process::Command::new("taskkill").args(["/F", "/IM", nome]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// 删除用户目录下的相对路径；返回是否真的删掉了
+fn apaga_arquivo(rel: &str) -> bool {
+    let Some(home) = std::env::var_os("USERPROFILE") else { return false };
+    std::fs::remove_file(std::path::PathBuf::from(home).join(rel)).is_ok()
+}
+
+/// 每条任务开始前把它要的环境复位做掉（关残留窗口、删临时产物、备一个空白记事本），
+/// 这样每版跑同一批任务时的起点一致，步数/耗时才有可比性
+fn aplica_preparo(t: &comum::avaliacao::Tarefa) -> Vec<String> {
+    let mut feitos = Vec::new();
+    for a in t.preparo {
+        match a {
+            Preparo::Fechar(nome) => {
+                fecha_processo(nome);
+                std::thread::sleep(Duration::from_millis(300));
+                feitos.push(format!("关闭 {nome}"));
+            }
+            Preparo::Apagar(rel) => {
+                let saiu = apaga_arquivo(rel);
+                feitos.push(if saiu { format!("删除 {rel}") } else { format!("{rel} 本来不存在") });
+            }
+            Preparo::NotepadLimpo => {
+                fecha_processo("notepad.exe");
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = std::process::Command::new("notepad.exe").spawn();
+                std::thread::sleep(Duration::from_millis(1600));
+                feitos.push("重置为空白记事本".to_string());
+            }
+        }
+    }
+    feitos
 }
 
 /// 上一版基线：优先 <报告>.resumo；没有就取同目录里最新的其它 .resumo（上一版的基线文件）
@@ -117,6 +157,11 @@ pub fn executar(saida: &str, ids_txt: &str, pausa_ms: u64) -> i32 {
     let exe = std::env::current_exe().unwrap_or_default();
     anexa_linha(&prog, &format!("开始评测：{} 个任务（记录起始 {}）", alvo.len(), inicio));
     for (i, t) in alvo.iter().enumerate() {
+        // 环境复位：保证每条任务的起点与上一版一致（否则残留窗口会把步数/耗时带偏）
+        let feitos = aplica_preparo(t);
+        if !feitos.is_empty() {
+            anexa_linha(&prog, &format!("[前置复位] {} {}", t.id, feitos.join("；")));
+        }
         let sub = format!("{pasta}\\{}.txt", t.id);
         let _ = std::fs::remove_file(&sub);
         let t0 = Instant::now();
