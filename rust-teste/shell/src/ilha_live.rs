@@ -423,7 +423,68 @@ fn nome_do_app_pedido(t: &str) -> Option<String> {
     }
     None
 }
-/// 话说到一半就命中可逆动作时先执行（每次说话里同一个应用只预判一次）
+/// 从部分转写里提取“打开/访问 某个网址”（只认明确的域名或带协议的 URL，避免把普通词当网址）
+fn url_do_pedido(t: &str) -> Option<String> {
+    let low = t.to_lowercase();
+    for kw in ["打开网站", "打开网页", "访问", "打开", "去"] {
+        let pos = if kw.is_ascii() { low.find(kw) } else { t.find(kw) };
+        let Some(pos) = pos else { continue };
+        if !t.is_char_boundary(pos) {
+            continue;
+        }
+        let antes = &t[..pos];
+        if ["不要", "不用", "无需", "别", "取消", "don't", "do not", "não", "nao"].iter().any(|n| antes.to_lowercase().contains(n)) {
+            continue;
+        }
+        let mut rest = t[pos + kw.len()..].trim_start_matches(|c: char| c.is_whitespace() || "“\"'「『《".contains(c));
+        for w in ["一下", "下 "] {
+            if let Some(r) = rest.strip_prefix(w) {
+                rest = r.trim_start();
+            }
+        }
+        let corte = rest.find(|c: char| "，,。！!？?；;：\n".contains(c) || c.is_whitespace()).unwrap_or(rest.len());
+        let cand = rest[..corte].trim_matches(|c: char| "”\"'」』》.,。".contains(c));
+        let lowc = cand.to_lowercase();
+        let com_esquema = lowc.starts_with("http://") || lowc.starts_with("https://") || lowc.starts_with("www.");
+        let tld_ok = cand.rsplit('.').next().map(|tld| {
+            matches!(tld.to_lowercase().as_str(), "com" | "cn" | "org" | "net" | "io" | "dev" | "co" | "gov" | "edu" | "me" | "app" | "ai" | "tv" | "cc" | "top" | "xyz" | "info")
+        }).unwrap_or(false);
+        let dominio = cand.contains('.') && !cand.contains(' ') && !cand.chars().all(|c| c.is_ascii_digit() || c == '.') && tld_ok;
+        if cand.chars().count() >= 4 && (com_esquema || dominio) {
+            if com_esquema {
+                return Some(cand.to_string());
+            }
+            return Some(format!("https://{cand}"));
+        }
+    }
+    None
+}
+
+/// 从部分转写里提取“切换到/切到 某个窗口”的目标（只聚焦已存在的窗口，完全可逆）
+fn janela_do_pedido(t: &str) -> Option<String> {
+    for kw in ["切换到", "切换至", "切到", "换到", "回到"] {
+        let Some(pos) = t.find(kw) else { continue };
+        let antes = &t[..pos];
+        if ["不要", "不用", "别", "取消", "don't", "do not", "não", "nao"].iter().any(|n| antes.to_lowercase().contains(n)) {
+            continue;
+        }
+        let mut rest = t[pos + kw.len()..].trim_start_matches(|c: char| c.is_whitespace() || "“\"'「『《".contains(c));
+        for w in ["一下", "那个", "那个窗口", "窗口"] {
+            if let Some(r) = rest.strip_prefix(w) {
+                rest = r.trim_start();
+            }
+        }
+        let corte = rest.find(|c: char| "，,。！!？?；;：:\n".contains(c)).unwrap_or(rest.len());
+        let nome = rest[..corte].trim();
+        if nome.chars().count() >= 2 && nome.chars().count() <= 40 {
+            return Some(nome.to_string());
+        }
+    }
+    None
+}
+
+/// 话说到一半就命中可逆动作时先执行（每次说话里同一个动作只预判一次）：
+/// 打开应用 / 打开网址 / 切换到已存在的窗口；否定句与不可逆动作一律不预判。
 fn especula_parcial(t: &str, acumular: bool) {
     {
         let mut g = parcial_slot().lock().unwrap();
@@ -433,31 +494,79 @@ fn especula_parcial(t: &str, acumular: bool) {
             g.0 = t.trim().to_string();
         }
     }
-    let (texto, pedido_anterior) = {
+    let (texto, anterior) = {
         let g = parcial_slot().lock().unwrap();
         (g.0.clone(), g.2.clone())
     };
-    let Some(pedido) = nome_do_app_pedido(&texto) else { return; };
-    if pedido == pedido_anterior {
-        return;
-    }
-    let Some((alvo, nome)) = crate::ilha::resolve_app_nome(&pedido) else { return; };
-    {
-        let mut g = parcial_slot().lock().unwrap();
-        if g.1 == nome && g.2 == pedido {
+    // 1) 打开应用（原有能力）
+    if let Some(pedido) = nome_do_app_pedido(&texto) {
+        let chave = format!("app:{pedido}");
+        if chave != anterior {
+            if let Some((alvo, nome)) = crate::ilha::resolve_app_nome(&pedido) {
+                {
+                    let mut g = parcial_slot().lock().unwrap();
+                    if g.2 == chave {
+                        return;
+                    }
+                    g.1 = nome.clone();
+                    g.2 = chave.clone();
+                }
+                crate::log!("live: 预判动作（sayhand）先打开应用 {nome}（听到的片段：{pedido}，完整话到达后再核对）");
+                crate::assistente::registra_uso(&format!("app {nome}"));
+                let alvo_f = format!("shell:AppsFolder\\{alvo}");
+                crate::apps::espera_abrir();
+                if !alvo.contains('!') || !crate::apps::activate_packaged(&alvo_f, "") {
+                    crate::shell::abrir(Some("open"), &alvo_f, "", "", comum::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+                }
+                crate::visao::registra_acao(&format!("live sayhand: abriu {nome} por previsão ({pedido})"));
+                return;
+            }
+        } else {
             return;
         }
-        g.1 = nome.clone();
-        g.2 = pedido.clone();
     }
-    crate::log!("live: 预判动作（sayhand）先打开应用 {nome}（听到的片段：{pedido}，完整话到达后再核对）");
-    crate::assistente::registra_uso(&format!("app {nome}"));
-    let alvo_f = format!("shell:AppsFolder\\{alvo}");
-    crate::apps::espera_abrir();
-    if !alvo.contains('!') || !crate::apps::activate_packaged(&alvo_f, "") {
-        crate::shell::abrir(Some("open"), &alvo_f, "", "", comum::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    // 2) 打开网址（可逆：只打开网页，不输入/不提交）
+    if let Some(url) = url_do_pedido(&texto) {
+        let chave = format!("url:{url}");
+        if chave == anterior {
+            return;
+        }
+        {
+            let mut g = parcial_slot().lock().unwrap();
+            if g.2 == chave {
+                return;
+            }
+            g.1.clear();
+            g.2 = chave.clone();
+        }
+        crate::log!("live: 预判动作（sayhand）先打开网址 {url}（听到的片段：{texto}，完整话到达后再核对）");
+        crate::shell::abrir(Some("open"), &url, "", "", comum::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+        crate::visao::registra_acao(&format!("live sayhand: abriu {url} por previsão ({texto})"));
+        return;
     }
-    crate::visao::registra_acao(&format!("live sayhand: abriu {nome} por previsão ({pedido})"));
+    // 3) 切换到已存在的窗口（可逆：只聚焦窗口，不点击/不输入）
+    if let Some(nome_janela) = janela_do_pedido(&texto) {
+        let chave = format!("win:{nome_janela}");
+        if chave == anterior {
+            return;
+        }
+        // 只有确实存在标题包含该文本的窗口时才预判，避免对不存在的目标做动作
+        if nova_drive::uia::achar_janela(&nome_janela).is_none() {
+            return;
+        }
+        {
+            let mut g = parcial_slot().lock().unwrap();
+            if g.2 == chave {
+                return;
+            }
+            g.1.clear();
+            g.2 = chave.clone();
+        }
+        crate::log!("live: 预判动作（sayhand）先切换到窗口 {nome_janela}（听到的片段：{texto}）");
+        let args = serde_json::json!({"action":"focus","window": nome_janela}).to_string();
+        crate::drive::executar("drive_act", &args);
+        crate::visao::registra_acao(&format!("live sayhand: focou janela {nome_janela} por previsão ({texto})"));
+    }
 }
 
 static REPETIDA: OnceLock<Mutex<(String, u32)>> = OnceLock::new();
@@ -1790,7 +1899,7 @@ pub fn teste(saida: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::colapsa_repeticao;
-    use super::{estado_reset, estado_sufixo, intencao_abrir_ultima, transcricao_sem_conteudo};
+    use super::{estado_reset, estado_sufixo, intencao_abrir_ultima, janela_do_pedido, transcricao_sem_conteudo, url_do_pedido};
 
     #[test]
     fn estado_do_passo_avisa_depois_de_duas_falhas() {
@@ -1839,6 +1948,19 @@ mod tests {
         assert_eq!(colapsa_repeticao("帮我打开浏览器"), "帮我打开浏览器");
         assert_eq!(colapsa_repeticao("哈哈哈"), "哈哈哈");
         assert_eq!(colapsa_repeticao("在吗"), "在吗");
+    }
+
+    #[test]
+    fn especulacao_reconhece_url_e_janela_sem_aceitar_negacao() {
+        assert_eq!(url_do_pedido("帮我打开 github.com 看看"), Some("https://github.com".into()));
+        assert_eq!(url_do_pedido("访问 https://example.com/docs"), Some("https://example.com/docs".into()));
+        assert_eq!(url_do_pedido("打开微信"), None);
+        assert_eq!(url_do_pedido("不要打开 github.com"), None);
+        assert_eq!(url_do_pedido("打开一下 bilibili.com"), Some("https://bilibili.com".into()));
+        assert_eq!(janela_do_pedido("切换到 记事本"), Some("记事本".into()));
+        assert_eq!(janela_do_pedido("帮我把窗口切到 VS Code"), Some("VS Code".into()));
+        assert_eq!(janela_do_pedido("不要切到记事本"), None);
+        assert_eq!(janela_do_pedido("打开微信"), None);
     }
 
     #[test]

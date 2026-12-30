@@ -53,6 +53,21 @@ fn normaliza_args(args: &str) -> String {
     out
 }
 
+/// 工具结果指纹：用于检测“轮询同一个状态”的长任务空转（例如不断等几秒再读同一个文件，输出全文相同）
+fn resultado_assinatura(nome: &str, saida: &str) -> String {
+    let limpo: String = saida.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{nome}|{}", limpo.chars().take(160).collect::<String>())
+}
+/// 在最近结果窗口里统计同一指纹出现次数并登记当前这次；返回当前累计次数
+fn detectar_resultado_repetido(hist: &mut std::collections::VecDeque<String>, fp: &str) -> usize {
+    let n = hist.iter().filter(|x| x.as_str() == fp).count() + 1;
+    hist.push_back(fp.to_string());
+    while hist.len() > 12 {
+        hist.pop_front();
+    }
+    n
+}
+
 /// 上下文过长时裁剪最早的工具往返，保留 system、最近的有效消息与工具调用配对
 fn podar_contexto(msgs: &mut Vec<String>) {
     let total: usize = msgs.iter().map(|m| m.len()).sum();
@@ -397,7 +412,7 @@ const AG_TOOLS_DRIVE2: &str = r#",{"type":"function","function":{"name":"drive_w
 /// 2026-12 (MiniSkydive): visão e percepção contínua — drive_see (screenshot + OCR com caixas) e drive_recall (histórico ambiente e de ações)
 const AG_TOOLS_ZOOM: &str = r#",{"type":"function","function":{"name":"drive_zoom","description":"Zoom into a screen region [x,y,w,h] or a window: captures it, enlarges it up to 3x as its own picture (attached as visual input when the model has vision, with a mapping note: the point (u,v) on that picture is screen (x + a*u, y + b*v); always give coordinates in whole-screen pixels) and returns precise screen-pixel OCR boxes for words/lines. Use it for small text, small icons or details before clicking small/uncertain targets; then click with drive_act by target or x,y.","parameters":{"type":"object","properties":{"region":{"type":"array","items":{"type":"integer"},"description":"[x,y,w,h] screen pixels."},"window":{"type":"string","description":"Optional window title substring, or 'foreground'."}}}}}"#;
 
-const AG_TOOLS_EXTRA: &str = r#",{"type":"function","function":{"name":"drive_watch","description":"Look back at what changed on screen in the last seconds (screen-change timeline with OCR text and recent actions). Optional seconds (3-120, default 20) and query.","parameters":{"type":"object","properties":{"seconds":{"type":"integer"},"query":{"type":"string"}}}}},{"type":"function","function":{"name":"drive_note","description":"Save a task note for later turns/sessions (progress, key results, user preferences).","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_task","description":"Start/name a task (name=...), mark it done (action=done), or view recent task notes/actions (action=history|replay|again).","parameters":{"type":"object","properties":{"name":{"type":"string"},"action":{"type":"string"}}}}},{"type":"function","function":{"name":"drive_remember","description":"Save a durable user preference or fact the user asks you to remember.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_forget","description":"Forget remembered facts/preferences matching the given text.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_mark","description":"Draw Nova-styled screen annotations (circle/box/highlight/underline/arrow/line/text/grid/axes) on top of the screen without stealing focus. target='<name>' resolves to the whole desktop icon+label shortcut box automatically (never mark only the label or Nova's own chat text). Placement is flexible: target='visible text', exact screen-pixel x,y,w,h from drive_see/drive_zoom/drive_find, or position='center|top|bottom|top_left|top_right|bottom_left|bottom_right|left|right'. Coordinate grid: type='grid' with step (pixels), major (label every N px), region=[x,y,w,h] optional, labels=true; origin is top-left, +X right, +Y down; a 1-pixel full-screen grid is auto-widened to a drawable step and the result reports the real step. For a desktop icon with explicit x,y,w,h, include both the icon above and the name below. Per-call style overrides (do NOT change settings): theme/tema, color/cor, background/fundo, font_color/texto_cor, font_size/fonte_tamanho, size/escala, line_width/espessura, corner_radius/raio, opacity/opacidade, duration/duracao (seconds), shape_style/forma (vidro|neon|solido|contorno|minimal), position/posicao, shadow/sombra, padding/margem. Items: [{type,target,x,y,w,h,to_x,to_y,text,label,...style overrides}].","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object"}},"theme":{"type":"string"},"color":{"type":"string"},"background":{"type":"string"},"font_size":{"type":"number"},"size":{"type":"number"},"duration":{"type":"number"},"position":{"type":"string"},"shape_style":{"type":"string"}}}}},{"type":"function","function":{"name":"drive_screenshot","description":"Capture the real screen and save PNG in Pictures\\Nova截图, excluding Siri/Jarvis windows automatically (Siri minimizes; Jarvis folds to Dynamic Island; both return right after). Call action='take' (default) ONLY to take a NEW screenshot now. If the user says 打开/查看/看看/显示 刚才的截图/上一张截图/open the previous screenshot, use action='latest' with open=true and NEVER recapture. Scope: full screen (default), window=<title|foreground>, region=[x,y,w,h], target='text' (mode='target'), or mode='paragraph'|'section' with target='anchor text' to crop a paragraph/region of a web page.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["take","latest","list","open"]},"open":{"type":"boolean"},"region":{"type":"array","items":{"type":"integer"}},"window":{"type":"string"},"target":{"type":"string"},"mode":{"type":"string"},"paragraph":{"type":"string"},"section":{"type":"string"},"padding":{"type":"integer"}}}}},{"type":"function","function":{"name":"drive_clear_marks","description":"Remove all screen annotations drawn by drive_mark.","parameters":{"type":"object","properties":{}}}}"#;
+const AG_TOOLS_EXTRA: &str = r#",{"type":"function","function":{"name":"drive_watch","description":"Look back at what changed on screen in the last seconds (screen-change timeline with OCR text and recent actions). Optional seconds (3-120, default 20) and query. Pass action='replay' (or replay=true) to play a visual replay overlay that highlights each changed region in order with its text (great for showing the user what just happened); action='stop' ends it.","parameters":{"type":"object","properties":{"seconds":{"type":"integer"},"query":{"type":"string"},"action":{"type":"string","description":"'replay' to play the visual region replay, 'stop' to stop it."},"replay":{"type":"boolean"}}}}},{"type":"function","function":{"name":"drive_note","description":"Save a task note for later turns/sessions (progress, key results, user preferences).","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_task","description":"Start/name a task (name=...), mark it done (action=done), or view recent task notes/actions (action=history|replay|again).","parameters":{"type":"object","properties":{"name":{"type":"string"},"action":{"type":"string"}}}}},{"type":"function","function":{"name":"drive_remember","description":"Save a durable user preference or fact the user asks you to remember.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_forget","description":"Forget remembered facts/preferences matching the given text.","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},{"type":"function","function":{"name":"drive_mark","description":"Draw Nova-styled screen annotations (circle/box/highlight/underline/arrow/line/text/grid/axes) on top of the screen without stealing focus. target='<name>' resolves to the whole desktop icon+label shortcut box automatically (never mark only the label or Nova's own chat text). Placement is flexible: target='visible text', exact screen-pixel x,y,w,h from drive_see/drive_zoom/drive_find, or position='center|top|bottom|top_left|top_right|bottom_left|bottom_right|left|right'. Coordinate grid: type='grid' with step (pixels), major (label every N px), region=[x,y,w,h] optional, labels=true; origin is top-left, +X right, +Y down; a 1-pixel full-screen grid is auto-widened to a drawable step and the result reports the real step. For a desktop icon with explicit x,y,w,h, include both the icon above and the name below. Per-call style overrides (do NOT change settings): theme/tema, color/cor, background/fundo, font_color/texto_cor, font_size/fonte_tamanho, size/escala, line_width/espessura, corner_radius/raio, opacity/opacidade, duration/duracao (seconds), shape_style/forma (vidro|neon|solido|contorno|minimal), position/posicao, shadow/sombra, padding/margem. Items: [{type,target,x,y,w,h,to_x,to_y,text,label,...style overrides}].","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object"}},"theme":{"type":"string"},"color":{"type":"string"},"background":{"type":"string"},"font_size":{"type":"number"},"size":{"type":"number"},"duration":{"type":"number"},"position":{"type":"string"},"shape_style":{"type":"string"}}}}},{"type":"function","function":{"name":"drive_screenshot","description":"Capture the real screen and save PNG in Pictures\\Nova截图, excluding Siri/Jarvis windows automatically (Siri minimizes; Jarvis folds to Dynamic Island; both return right after). Call action='take' (default) ONLY to take a NEW screenshot now. If the user says 打开/查看/看看/显示 刚才的截图/上一张截图/open the previous screenshot, use action='latest' with open=true and NEVER recapture. Scope: full screen (default), window=<title|foreground>, region=[x,y,w,h], target='text' (mode='target'), or mode='paragraph'|'section' with target='anchor text' to crop a paragraph/region of a web page.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["take","latest","list","open"]},"open":{"type":"boolean"},"region":{"type":"array","items":{"type":"integer"}},"window":{"type":"string"},"target":{"type":"string"},"mode":{"type":"string"},"paragraph":{"type":"string"},"section":{"type":"string"},"padding":{"type":"integer"}}}}},{"type":"function","function":{"name":"drive_clear_marks","description":"Remove all screen annotations drawn by drive_mark.","parameters":{"type":"object","properties":{}}}}"#;
 
 /// 真人式 GUI 操作与确认规则（所有带工具的模式共用）
 const AG_TOOLS_GUI: &str = "\n\nHUMAN-LIKE COMPUTER CONTROL (must follow): Operate this PC like a real human sitting at the computer, using real mouse and keyboard actions in the GUI — not shell commands. Prefer clicking visible buttons/text, double_click to open apps/files/icons, right_click for context menus, drag, scroll, hold/release keys for multi-select, and shortcuts (ctrl+c/v/a, alt+tab, win). To close a window/app the user asked to close, click its visible close button (top-right X / 关闭 / 退出) or use window_state close/alt+f4 — never PowerShell for closing, and do NOT ask the user to confirm closing windows they asked you to close. To open/launch an app, file, folder, link or URL, use drive_act action=launch or double_click its visible icon/shortcut — never PowerShell to launch normal apps. If Windows or an app shows a confirmation dialog matching the user's intent (是否运行/打开文件安全警告/允许/是(Y)/运行/仍然运行/更多信息->仍要运行), read it and click the confirm/yes/run button yourself; never type passwords or admin credentials (if a UAC password prompt appears tell the user). Ask the user before ONLY truly irreversible actions: sending messages/email, posting/publishing, paying/buying/ordering, deleting or overwriting files / emptying recycle bin, uninstalling, changing system/security/password/boot settings, shutting down/restarting the PC. Ordinary open/close/switch/click/type/drag/scroll/maximize actions you do directly without asking. Use run_powershell only for tasks that truly need files/scripts/system/batch work, never as a substitute for normal GUI actions; risky scripts need user_confirmed=true only after the user clearly agreed. For small targets/text call drive_zoom and click the precise word box; before acting inspect (drive_state/windows/tree/see/zoom), after acting read the result and verify; if nothing changed or verify=failed do not repeat the same call — try another target/shortcut/strategy. Never click title bars or randomly guessed nearby spots. SET-OF-MARK: drive_see and drive_zoom draw numbered colored boxes (#N) directly on the attached picture and list each as #N [kind] text box x,y w×h center; click/double_click/right_click/move/hover/type/scroll/drag or annotate by passing target_id=N to drive_act / drive_mark. Use target_id from the latest see/zoom whenever the element is listed — it uses the exact whole-screen box and is far more reliable than estimating coordinates. If the screen fingerprint line reports verify=no_visible_change, do not repeat the same call blindly: re-check with drive_see/zoom or change approach. CROSS-APP FILE MOVING: to move/copy a file between apps (Explorer, desktop, WeChat, mail, chat, etc.) use drive_act action=drag with from=[x,y] and to=[x,y] (or x,y,to_x,to_y), or from_target='<file/label>' / to_target='<target text>' / from_id=N / to_id=N / to_window='<window title>', optional copy=true (Ctrl-copy) or move=true (Shift-move), hold_ms=320 (hover before drop). The drag engine starts slowly past the drag threshold, moves smoothly, hovers over the target, then releases the button before the modifier — like a real hand. Open the source window, confirm the file item is visible, drag its icon/row box, and verify the target received it; never replace a requested GUI drag with PowerShell copy.";
@@ -491,6 +506,9 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
     // 重复调用拦截：连续 3 次完全相同的 tool 调用（同一工具+同一参数）直接拦截并要求换策略（scroll/pause 等可重复动作除外）
     let mut ultima_assinatura = String::new();
     let mut repetidas: u32 = 0;
+    // 早失败早重来：同一调用在最近 10 步内已失败 2 次就不再真正执行；相同结果指纹在最近 12 步内出现 3 次判为轮询空转
+    let mut assinaturas_falhas: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut resultados_recentes: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     // 任务状态清单（计划层）：目标 / 已走步数 / 工具调用数 / 最近一次失败，每一步都随请求发给模型，
     // 让它跑了几十步也不会忘记在做什么、也不会重复同一个失败调用。
     let mut chamadas_feitas: u32 = 0;
@@ -514,7 +532,7 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
         // 任务状态清单：替换上一步的那份，保持只有一份
         msgs.retain(|m| !m.starts_with("{\"role\":\"user\",\"content\":\"[TASK STATE"));
         let estado = format!(
-            "[TASK STATE - maintained by Nova, refreshed each step]\ngoal=\"{}\"\nstep={}/{} tool_calls={}{}\nRules: keep ONE short numbered plan; a step only counts as done when a tool result confirmed it (verify/screen block); never repeat a call that already failed twice - change the target or the strategy; if blocked, say exactly what is missing instead of looping.",
+            "[TASK STATE - maintained by Nova, refreshed each step]\ngoal=\"{}\"\nstep={}/{} tool_calls={}{}\nRules: keep ONE short numbered plan (2-4 steps per chunk); after each chunk re-check the screen and adjust - never commit to a long blind sequence; a step only counts as done when a tool result confirmed it (verify/screen block); never repeat a call that already failed twice - change the target or the strategy; if blocked, say exactly what is missing instead of looping.{}",
             q.chars().take(160).collect::<String>(),
             passo,
             ag_passos,
@@ -523,6 +541,11 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 String::new()
             } else {
                 format!("\nlast_failure={}", ultima_falha.chars().take(200).collect::<String>())
+            },
+            if passo < ag_passos && ag_passos.saturating_sub(passo) <= 4 {
+                "\n[WRAP UP] Step budget nearly exhausted: finish or verify the current step, then answer now with what was accomplished and what remains."
+            } else {
+                ""
             }
         );
         msgs.push(format!("{{\"role\":\"user\",\"content\":{}}}", sr::jstr(&estado)));
@@ -674,7 +697,7 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             if assinatura == ultima_assinatura {
                 repetidas += 1;
             } else {
-                ultima_assinatura = assinatura;
+                ultima_assinatura = assinatura.clone();
                 repetidas = 1;
             }
             let repetivel = nome == "drive_wait"
@@ -682,8 +705,14 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                     let act = a.as_ref().and_then(|x| x.campo("action")).and_then(|x| x.texto()).unwrap_or("");
                     matches!(act, "scroll" | "pause" | "hover" | "move" | "mouse_down" | "mouse_up" | "hold" | "release")
                 });
-            let bloqueio_repeticao = if repetidas >= 3 && !repetivel {
-                Some(format!("BLOCKED: the exact same call ({nome}) was already executed {repetidas} times in a row with the same arguments. Do NOT repeat it: inspect the current screen (drive_see/drive_zoom/drive_tree) and change your approach, or explain the blocker to the user."))
+            let falhas_mesma = assinaturas_falhas.iter().filter(|x| **x == assinatura).count();
+            let bloqueio_repeticao = if !repetivel && (repetidas >= 3 || falhas_mesma >= 2) {
+                let motivo = if repetidas >= 3 {
+                    format!("the exact same call ({nome}) was already executed {repetidas} times in a row with the same arguments")
+                } else {
+                    format!("the exact same call ({nome}) already failed {falhas_mesma} times in recent steps")
+                };
+                Some(format!("BLOCKED: {motivo}. Do NOT repeat it: inspect the current state (drive_see/drive_zoom/drive_tree/browser_read) and change your approach, or explain the blocker to the user."))
             } else {
                 None
             };
@@ -812,12 +841,34 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 || saida.contains("verify=failed");
             falhas = if ruim { falhas + 1 } else { 0 };
             chamadas_feitas += 1;
+            let mut saida_modelo = saida.clone();
             if ruim {
                 ultima_falha = format!("{nome}: {}", saida.chars().take(160).collect::<String>());
+                assinaturas_falhas.push_back(assinatura.clone());
+                while assinaturas_falhas.len() > 10 {
+                    assinaturas_falhas.pop_front();
+                }
+                // 早失败早重来（SayHand 短计划思路）：第一次失败就提醒模型别把后面的长计划盲跑完
+                if falhas == 1 {
+                    saida_modelo.push_str("\n[FAIL-FAST] This step failed. Stop the rest of the long plan here: diagnose briefly (current screen/tree/error), fix ONLY this step with a different target or method, verify it, and then continue with the next short chunk (2-4 steps).");
+                }
             }
             crate::visao::registra_acao(&format!("{nome} {} -> {}", args.chars().take(90).collect::<String>(), saida.chars().take(110).collect::<String>()));
             crate::registro_live::passo(nome, args, &saida, !ruim, ponto.elapsed().as_millis() as u64);
-            msgs.push(format!("{{\"role\":\"tool\",\"tool_call_id\":{},\"content\":{}}}", sr::jstr(id), sr::jstr(&saida)));
+            msgs.push(format!("{{\"role\":\"tool\",\"tool_call_id\":{},\"content\":{}}}", sr::jstr(id), sr::jstr(&saida_modelo)));
+            // 轮询空转检测：同一工具连续返回相同结果 3 次（等待几秒再读同一状态），明确要求结束轮询
+            let fp = resultado_assinatura(nome, &saida);
+            let n_igual = detectar_resultado_repetido(&mut resultados_recentes, &fp);
+            if n_igual >= 3 {
+                log!("siri agente: resultado repetido {n_igual} vezes para {nome}; pedindo saída do loop");
+                resultados_recentes.clear();
+                falhas += 1;
+                ultima_falha = format!("polling loop: {nome} returned the same result {n_igual} times");
+                msgs.push(format!(
+                    "{{\"role\":\"user\",\"content\":{}}}",
+                    sr::jstr("[LOOP-GUARD] This tool keeps returning the exact same result (possible polling loop). Do NOT poll it again: decide whether the awaited condition is already met (if so, verify and finish the task) or use a different check/approach (drive_wait, drive_see, browser_read, a different command) — or tell the user exactly what is blocking you.")
+                ));
+            }
             podar_contexto(&mut msgs);
             if let Some((b64, lw, lh, legenda)) = imagem {
                 if pode_imagem {
@@ -900,6 +951,21 @@ mod teste_agente_api {
             assert!(nomes.iter().any(|x| x == n), "missing {n}");
         }
     }
+    #[test]
+    fn detecta_polling_com_resultado_igual() {
+        let mut hist = std::collections::VecDeque::new();
+        let fp = resultado_assinatura("run_powershell", "  a   b\nc  ");
+        let fp2 = resultado_assinatura("run_powershell", "a b c");
+        assert_eq!(fp, fp2, "espaços/quebras de linha não podem esconder o mesmo resultado");
+        assert_eq!(detectar_resultado_repetido(&mut hist, &fp), 1);
+        assert_eq!(detectar_resultado_repetido(&mut hist, &fp2), 2);
+        assert_eq!(detectar_resultado_repetido(&mut hist, &fp), 3);
+        // outro resultado quebra a contagem do mesmo fingerprint
+        let outro = resultado_assinatura("run_powershell", "done");
+        assert_eq!(detectar_resultado_repetido(&mut hist, &outro), 1);
+        assert_eq!(detectar_resultado_repetido(&mut hist, &fp), 4);
+    }
+
     #[test]
     fn destrutivos() {
         assert!(ag_destrutivo(r"Remove-Item C:\x -Recurse"));

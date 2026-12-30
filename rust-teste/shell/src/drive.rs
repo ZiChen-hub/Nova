@@ -807,7 +807,10 @@ pub fn executar(tool: &str, args: &str) -> String {
             let olhar_depois = !matches!(acao, Acao::Pausa { .. } | Acao::Hover { .. } | Acao::Mover { .. });
             // 自绘指针显示目标位置 + 滚动时让已有标注跟着内容移动（SayHand track）
             match &acao {
-                Acao::Click { x, y } | Acao::DuploClick { x, y } | Acao::BotaoDireito { x, y } | Acao::MeioClick { x, y } | Acao::Mover { x, y } | Acao::Hover { x, y } => {
+                Acao::Click { x, y } | Acao::DuploClick { x, y } | Acao::BotaoDireito { x, y } | Acao::MeioClick { x, y } => {
+                    crate::anotacao::mostrar_ponteiro_clique(*x, *y);
+                }
+                Acao::Mover { x, y } | Acao::Hover { x, y } => {
                     crate::anotacao::mostrar_ponteiro(*x, *y);
                 }
                 Acao::RolarEm { x, y, .. } => {

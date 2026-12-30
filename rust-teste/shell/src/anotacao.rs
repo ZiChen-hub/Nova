@@ -406,7 +406,12 @@ struct Grade {
 struct Ponteiro {
     x: i32,
     y: i32,
+    de_x: i32,
+    de_y: i32,
+    inicio_em: u64,
     expira_em: u64,
+    /// 点击类动作：显示更强的涟漪与十字刻度
+    forte: bool,
 }
 
 fn ponteiro() -> &'static Mutex<Option<Ponteiro>> {
@@ -416,8 +421,86 @@ fn ponteiro() -> &'static Mutex<Option<Ponteiro>> {
 
 /// 自绘私有指针（SayHand pointer 思路）：不移动/不隐藏系统指针，只在目标位置画醒目的环（样式可设置）
 pub(crate) fn mostrar_ponteiro(x: i32, y: i32) {
+    mostrar_ponteiro_ex(x, y, false);
+}
+/// 点击类动作专用：更强的高亮与十字刻度，让“点哪儿”一目了然
+pub(crate) fn mostrar_ponteiro_clique(x: i32, y: i32) {
+    mostrar_ponteiro_ex(x, y, true);
+}
+fn mostrar_ponteiro_ex(x: i32, y: i32, forte: bool) {
     let e = Estilo::de_settings();
-    *trava_ponteiro() = Some(Ponteiro { x, y, expira_em: agora_ms().saturating_add(e.ponteiro_ms) });
+    let agora = agora_ms();
+    {
+        let mut g = trava_ponteiro();
+        let antigo = g.filter(|p| p.expira_em > agora && (p.x - x).abs() + (p.y - y).abs() > 8).map(|p| (p.x, p.y));
+        *g = Some(Ponteiro {
+            x,
+            y,
+            de_x: antigo.map(|p| p.0).unwrap_or(x),
+            de_y: antigo.map(|p| p.1).unwrap_or(y),
+            inicio_em: agora,
+            expira_em: agora.saturating_add(e.ponteiro_ms),
+            forte,
+        });
+    }
+    crate::shell::na_interface(Box::new(redesenha));
+}
+
+/// 20 秒逐区域回放（SayHand 演示张力）：把最近屏幕变化区域按时间顺序做成动画，区域逐个高亮 + 说明气泡 + 顶部进度条。
+#[derive(Clone, Debug)]
+struct QuadroReplay {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    texto: String,
+    inicio: u64,
+}
+#[derive(Clone, Debug)]
+struct Replay {
+    quadros: Vec<QuadroReplay>,
+    inicio_em: u64,
+    duracao_ms: u64,
+}
+
+fn replay() -> &'static Mutex<Option<Replay>> {
+    static R: OnceLock<Mutex<Option<Replay>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(None))
+}
+fn trava_replay() -> std::sync::MutexGuard<'static, Option<Replay>> {
+    replay().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 计算每个回放区域在时间轴上的起点（毫秒）：均匀铺开、每段至少 380ms，整段不超过 max(dur, 总步长+尾段)
+fn passos_replay(n: usize, duracao_ms: u64) -> (Vec<u64>, u64) {
+    if n == 0 {
+        return (Vec::new(), duracao_ms);
+    }
+    let base = duracao_ms.clamp(1500, 60_000);
+    let passo = ((base as f64 * 0.78) / n as f64).max(380.0).min(8_000.0) as u64;
+    let inicios: Vec<u64> = (0..n).map(|i| i as u64 * passo).collect();
+    let dur_final = base.max(passo * n as u64 + passo.min(2_200));
+    (inicios, dur_final)
+}
+
+/// 开始逐区域可视化回放：itens = [(x,y,w,h,说明)]，按顺序播放，时长默认 20 秒
+pub(crate) fn iniciar_replay(itens: Vec<(i32, i32, i32, i32, String)>, duracao_ms: u64) -> bool {
+    let validos: Vec<_> = itens.into_iter().filter(|(_, _, w, h, _)| *w > 0 && *h > 0).take(24).collect();
+    if validos.is_empty() {
+        return false;
+    }
+    let (inicios, dur_final) = passos_replay(validos.len(), duracao_ms);
+    let quadros = validos
+        .into_iter()
+        .zip(inicios)
+        .map(|((x, y, w, h, texto), inicio)| QuadroReplay { x, y, w, h, texto, inicio })
+        .collect();
+    *trava_replay() = Some(Replay { quadros, inicio_em: agora_ms(), duracao_ms: dur_final });
+    crate::shell::na_interface(Box::new(redesenha));
+    true
+}
+pub(crate) fn parar_replay() {
+    *trava_replay() = None;
     crate::shell::na_interface(Box::new(redesenha));
 }
 
@@ -932,9 +1015,18 @@ fn redesenha_impl() {
         }
         *g
     };
+    let replay_ativo = {
+        let mut g = trava_replay();
+        if let Some(r) = g.as_ref() {
+            if agora >= r.inicio_em.saturating_add(r.duracao_ms) {
+                *g = None;
+            }
+        }
+        g.clone()
+    };
     // 标注过期后收掉滚轮跟随的钩子（没有标注也没有其他鼠标功能时不再挂着全局钩子）
     crate::mouse_atalhos::atualizar_gancho();
-    if list.is_empty() && pon.is_none() {
+    if list.is_empty() && pon.is_none() && replay_ativo.is_none() {
         esconde();
         return;
     }
@@ -1000,6 +1092,9 @@ fn redesenha_impl() {
                 let brush: Option<ID2D1SolidColorBrush> = rt.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None).ok();
                 if let Some(br) = brush.as_ref() {
                     draw_all(&rt, br, &list, vx, vy, vw, vh);
+                    if let Some(r) = replay_ativo.as_ref() {
+                        desenhar_replay(&rt, br, r, vx, vy, vw, vh, agora);
+                    }
                 }
                 let _ = rt.EndDraw(None, None);
             }
@@ -1021,6 +1116,14 @@ fn redesenha_impl() {
         }
         if let Some(p) = pon {
             prox = prox.min(p.expira_em);
+            // 入场/退场阶段用较密的帧（90ms）做弹性与淡出，中段放慢到 350ms（保留延迟帧开销：每帧都是整屏合成）
+            let passado = agora.saturating_sub(p.inicio_em);
+            let resta = p.expira_em.saturating_sub(agora);
+            let intervalo = if passado < 420 || resta < 300 { 90 } else { 350 };
+            prox = prox.min(agora.saturating_add(intervalo));
+        }
+        if replay_ativo.is_some() {
+            prox = prox.min(agora.saturating_add(50));
         }
         let _ = KillTimer(None, TIMER_EXPIRA);
         if prox != u64::MAX {
@@ -1133,20 +1236,219 @@ fn draw_all(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, list: &[Marca], v
     }
     if let Some(p) = *trava_ponteiro() {
         let e = list.first().map(|m| m.estilo.clone()).unwrap_or_default();
+        desenha_ponteiro(rt, br, &p, &e, vx, vy, agora_ms());
+    }
+    }
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+fn ease_out_back(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let c1 = 1.70158f32;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+/// 自绘指针环动画：从上个位置滑入 + 弹性入场 + 双重涟漪 + 旋转强调弧 + 点击十字刻度 + 末尾淡出
+fn desenha_ponteiro(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, p: &Ponteiro, e: &Estilo, vx: i32, vy: i32, agora: u64) {
+    unsafe {
         let px = (p.x - vx) as f32;
         let py = (p.y - vy) as f32;
         let tam = (e.ponteiro_tam * e.escala).clamp(8.0, 48.0);
-        let op = e.opacidade;
+        let passado = agora.saturating_sub(p.inicio_em) as f32;
+        let resta = p.expira_em.saturating_sub(agora) as f32;
+        let fade = (resta / 380.0).clamp(0.0, 1.0);
+        let intro = ease_out_back((passado / 300.0).clamp(0.0, 1.0));
+        let escala = (0.60 + 0.40 * intro).max(0.1);
+        let op = e.opacidade.clamp(0.2, 1.0) * fade;
+        if op <= 0.01 {
+            return;
+        }
         let pc = e.ponteiro_cor;
-        let _ = br.SetColor(&pc.cor(op * 0.18));
-        rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: py }, radiusX: tam + 6.0, radiusY: tam + 6.0 }, br, 6.0, None);
-        let _ = br.SetColor(&pc.cor(op));
-        rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: py }, radiusX: tam, radiusY: tam }, br, 2.6, None);
-        let _ = br.SetColor(&e.cor.cor(op));
-        rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: py }, radiusX: (tam * 0.55).max(3.0), radiusY: (tam * 0.55).max(3.0) }, br, 2.0, None);
+        // 从上个指针位置滑入（多步动作时看得到“从哪儿来”）
+        let dx = (p.de_x - vx) as f32;
+        let dy = (p.de_y - vy) as f32;
+        let tg = ease_out_cubic((passado / 220.0).clamp(0.0, 1.0));
+        let cx = dx + (px - dx) * tg;
+        let cy = dy + (py - dy) * tg;
+        if (dx - px).abs() + (dy - py).abs() > 1.0 {
+            let _ = br.SetColor(&pc.cor(op * 0.26 * (1.0 - 0.5 * tg)));
+            rt.DrawLine(D2D_POINT_2F { x: dx, y: dy }, D2D_POINT_2F { x: cx, y: cy }, br, 2.0, None);
+            for k in [0.25f32, 0.55, 0.85] {
+                let t = tg * k;
+                let qx = dx + (px - dx) * t;
+                let qy = dy + (py - dy) * t;
+                let _ = br.SetColor(&pc.cor(op * 0.20 * (1.0 - k * 0.6)));
+                rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: qx, y: qy }, radiusX: 2.2, radiusY: 2.2 }, br);
+            }
+        }
+        // 双重涟漪：生命周期内持续扩散、淡出
+        for defasagem in [0.0f32, 0.5] {
+            let ciclo = if p.forte { 900.0 } else { 1150.0 };
+            let u = ((passado + defasagem * ciclo) % ciclo) / ciclo;
+            let r = tam * escala * (1.05 + 1.15 * u);
+            let a = op * 0.40 * (1.0 - u).powi(2) * if passado < 90.0 { passado / 90.0 } else { 1.0 };
+            let _ = br.SetColor(&pc.cor(a));
+            rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: r, radiusY: r }, br, 1.8, None);
+        }
+        // 外发光 + 主环
+        let _ = br.SetColor(&pc.cor(op * 0.16));
+        rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: tam * escala * 1.32, radiusY: tam * escala * 1.32 }, br, 6.0, None);
+        let _ = br.SetColor(&pc.cor(op * 0.96));
+        rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: tam * escala, radiusY: tam * escala }, br, 2.8, None);
+        // 旋转强调弧（用短线段拼出平滑弧）
+        let r_arco = tam * escala * 0.84;
+        let base = (passado / 1000.0) * 2.4 - std::f32::consts::FRAC_PI_2;
+        let span = if p.forte { 2.0 } else { 1.15 };
+        let segs = 14;
+        for k in 0..segs {
+            let t0 = k as f32 / segs as f32;
+            let t1 = (k + 1) as f32 / segs as f32;
+            let a0 = base + span * t0;
+            let a1 = base + span * t1;
+            let _ = br.SetColor(&e.cor.cor(op * (0.22 + 0.74 * t0)));
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx + r_arco * a0.cos(), y: cy + r_arco * a0.sin() },
+                D2D_POINT_2F { x: cx + r_arco * a1.cos(), y: cy + r_arco * a1.sin() },
+                br,
+                3.0,
+                None,
+            );
+        }
+        // 内环 + 中心脉动圆点
+        let _ = br.SetColor(&e.cor.cor(op * 0.58));
+        rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: (tam * escala * 0.52).max(3.0), radiusY: (tam * escala * 0.52).max(3.0) }, br, 1.8, None);
+        let pulso = 3.0 + 0.9 * ((passado / 140.0).sin() * 0.5 + 0.5);
         let _ = br.SetColor(&col(1.0, 1.0, 1.0, op));
-        rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: py }, radiusX: 3.0, radiusY: 3.0 }, br);
+        rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: pulso, radiusY: pulso }, br);
+        // 点击类动作：四向十字刻度，强调精确落点
+        if p.forte {
+            let gap = tam * escala + 5.0;
+            let comp = if passado < 260.0 { 10.0 * ((passado / 260.0).sin().abs()) } else { 5.0 };
+            let _ = br.SetColor(&col(1.0, 1.0, 1.0, op * 0.92));
+            for (ux, uy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                rt.DrawLine(
+                    D2D_POINT_2F { x: cx + ux * gap, y: cy + uy * gap },
+                    D2D_POINT_2F { x: cx + ux * (gap + comp), y: cy + uy * (gap + comp) },
+                    br,
+                    2.2,
+                    None,
+                );
+            }
+        }
     }
+}
+
+/// 逐区域回放画面：顶部进度胶囊 + 当前区域高亮（角标 + 脉冲光晕）+ 说明气泡
+fn desenhar_replay(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, r: &Replay, vx: i32, vy: i32, vw: i32, vh: i32, agora: u64) {
+    unsafe {
+        let decorrido = agora.saturating_sub(r.inicio_em).min(r.duracao_ms) as f32;
+        let dur = r.duracao_ms.max(1) as f32;
+        let prog = (decorrido / dur).clamp(0.0, 1.0);
+        let mut idx = 0usize;
+        for (i, q) in r.quadros.iter().enumerate() {
+            if decorrido >= q.inicio as f32 {
+                idx = i;
+            } else {
+                break;
+            }
+        }
+        let Some(q) = r.quadros.get(idx) else { return };
+        let accent = Rgb { r: 0.39, g: 0.82, b: 1.0 };
+        let azul = Rgb { r: 0.04, g: 0.52, b: 1.0 };
+        // 顶部进度条
+        let bw = (vw as f32 * 0.42).clamp(320.0, 560.0);
+        let bh = 42.0;
+        let bx = vx as f32 + (vw as f32 - bw) / 2.0;
+        let by = vy as f32 + 24.0;
+        let bg = rr(rf(bx, by, bx + bw, by + bh), 21.0, 21.0);
+        let _ = br.SetColor(&col(0.06, 0.07, 0.09, 0.82));
+        rt.FillRoundedRectangle(&bg, br);
+        let _ = br.SetColor(&col(1.0, 1.0, 1.0, 0.16));
+        rt.DrawRoundedRectangle(&bg, br, 1.0, None);
+        let pw = (bw - 16.0) * prog;
+        if pw > 1.0 {
+            let _ = br.SetColor(&accent.cor(0.62));
+            rt.FillRoundedRectangle(&rr(rf(bx + 8.0, by + bh - 9.0, bx + 8.0 + pw, by + bh - 5.0), 2.0, 2.0), br);
+        }
+        if let Some(tf) = format_texto("", 14.0, false) {
+            let _ = br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
+            let rotulo = format!("演示回放  {:.1}s / {:.0}s  ·  区域 {}/{}", decorrido / 1000.0, dur / 1000.0, idx + 1, r.quadros.len());
+            rt.DrawText(&w(&rotulo), &tf, &rf(bx + 18.0, by + 8.0, bx + bw - 16.0, by + 32.0), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+        // 当前区域高亮
+        let pad = 8.0;
+        let rx = (q.x - vx) as f32 - pad;
+        let ry = (q.y - vy) as f32 - pad;
+        let rw = (q.w as f32 + pad * 2.0).max(8.0);
+        let rh = (q.h as f32 + pad * 2.0).max(8.0);
+        let local = (decorrido - q.inicio as f32).max(0.0);
+        let a_in = (local / 220.0).clamp(0.0, 1.0);
+        let pulso = ((decorrido / 300.0).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+        let rect = rr(rf(rx, ry, rx + rw, ry + rh), 10.0, 10.0);
+        let _ = br.SetColor(&accent.cor(0.09 * a_in + 0.04 * pulso));
+        rt.FillRoundedRectangle(&rect, br);
+        glow_rr(rt, br, &rect, 2.4, 10.0, accent, a_in * (0.72 + 0.28 * pulso));
+        // 四角角标
+        let c = 14.0;
+        let _ = br.SetColor(&col(1.0, 1.0, 1.0, 0.85 * a_in));
+        let corners = [
+            (rx, ry, 1.0, 1.0),
+            (rx + rw, ry, -1.0, 1.0),
+            (rx, ry + rh, 1.0, -1.0),
+            (rx + rw, ry + rh, -1.0, -1.0),
+        ];
+        for (px, py, sx, sy) in corners {
+            rt.DrawLine(D2D_POINT_2F { x: px, y: py }, D2D_POINT_2F { x: px + sx * c, y: py }, br, 2.4, None);
+            rt.DrawLine(D2D_POINT_2F { x: px, y: py }, D2D_POINT_2F { x: px, y: py + sy * c }, br, 2.4, None);
+        }
+        // 左上角序号胶囊
+        let badge = format!("{}/{}", idx + 1, r.quadros.len());
+        if let Some(tf) = format_texto("", 13.0, false) {
+            let bwid = 34.0;
+            let bht = 22.0;
+            let bxx = rx;
+            let byy = (ry - bht - 4.0).max(vy as f32 + 8.0);
+            let brc = rr(rf(bxx, byy, bxx + bwid, byy + bht), 11.0, 11.0);
+            let _ = br.SetColor(&col(0.06, 0.07, 0.09, 0.88 * a_in));
+            rt.FillRoundedRectangle(&brc, br);
+            let _ = br.SetColor(&azul.cor(0.85 * a_in));
+            rt.DrawRoundedRectangle(&brc, br, 1.2, None);
+            let _ = br.SetColor(&col(1.0, 1.0, 1.0, 0.95 * a_in));
+            rt.DrawText(&w(&badge), &tf, &rf(bxx + 6.0, byy + 3.0, bxx + bwid - 2.0, byy + bht - 2.0), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+        // 说明气泡（区域下方，放不下就放到上方）
+        let texto = q.texto.trim();
+        if !texto.is_empty() {
+            let curto: String = texto.chars().take(90).collect();
+            let marca = Marca {
+                tipo: "text".into(),
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+                to_x: 0.0,
+                to_y: 0.0,
+                texto: curto,
+                rotulo: String::new(),
+                ancora: "manual".into(),
+                centro: false,
+                estilo: {
+                    let mut e = Estilo::default();
+                    e.cor = azul;
+                    e.cor2 = accent;
+                    e.opacidade = a_in;
+                    e
+                },
+                expira_em: u64::MAX,
+                grade: None,
+            };
+            let acima = ry + rh + 44.0 > vy as f32 + vh as f32;
+            desenha_bolha(rt, br, &marca, &marca.texto, rx, if acima { ry - 4.0 } else { ry + rh }, vx as f32, vy as f32, vw as f32, vh as f32, acima);
+        }
     }
 }
 
@@ -1492,6 +1794,27 @@ mod tests {
         let g2 = m2.grade.unwrap();
         assert_eq!((g2.ox, g2.oy), (10.0, 20.0));
         assert!(!g2.linhas);
+    }
+
+    #[test]
+    fn passos_replay_distribuem_sem_sobrepor_e_respeitam_duracao() {
+        let (inicios, dur) = passos_replay(5, 20_000);
+        assert_eq!(inicios.len(), 5);
+        assert_eq!(inicios[0], 0);
+        for w in inicios.windows(2) {
+            assert!(w[1] - w[0] >= 380, "cada região precisa de tempo mínimo de leitura");
+        }
+        assert!(dur >= 20_000);
+        assert!(*inicios.last().unwrap() < dur);
+        // 很多区域时自动拉长总时长，避免一闪而过
+        let (ini24, dur24) = passos_replay(24, 4_000);
+        assert_eq!(ini24.len(), 24);
+        assert!(dur24 > 4_000);
+        assert!(ini24[23] + 380 <= dur24);
+        // 0 项：返回空且不改时长
+        let (vazio, d) = passos_replay(0, 5_000);
+        assert!(vazio.is_empty());
+        assert_eq!(d, 5_000);
     }
 
     #[test]

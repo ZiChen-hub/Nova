@@ -2840,6 +2840,42 @@ pub(crate) fn ferramenta_watch(args: &str) -> String {
     let segs = v.get("seconds").and_then(|x| x.as_i64()).unwrap_or(20).clamp(3, 120) as u64;
     let filtro = v.get("query").and_then(|x| x.as_str()).map(normal).unwrap_or_default();
     let agora = agora_ms();
+    // 可视化回放（演示张力）：action=replay / replay=true / visual=true 播放最近变化区域的逐区域动画；action=stop 停止
+    let acao = v.get("action").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
+    if acao == "stop" || acao == "parar" {
+        crate::anotacao::parar_replay();
+        return "watch: visual replay stopped".into();
+    }
+    let quer_replay = acao == "replay" || acao == "play"
+        || v.get("replay").and_then(|x| x.as_bool()).unwrap_or(false)
+        || v.get("visual").and_then(|x| x.as_bool()).unwrap_or(false);
+    if quer_replay {
+        let itens: Vec<(i32, i32, i32, i32, String)> = {
+            let rq = replay_q().lock().unwrap();
+            rq.iter()
+                .filter(|it| agora.saturating_sub(it.ts) <= segs * 1000)
+                .filter(|it| filtro.is_empty() || normal(&it.ocr).contains(&filtro) || normal(&it.fg).contains(&filtro))
+                .map(|it| {
+                    let rot = if it.ocr.trim().is_empty() {
+                        format!("窗口：{}（区域无文字）", it.fg)
+                    } else {
+                        format!("{}：{}", it.fg, it.ocr.trim())
+                    };
+                    (it.regiao.0, it.regiao.1, it.regiao.2, it.regiao.3, rot)
+                })
+                .collect()
+        };
+        if itens.is_empty() {
+            return format!("watch: no changed regions in the last {segs}s to replay (the screen observer captures regions when the screen changes; try a larger seconds window or make sure the screen actually changed)");
+        }
+        let n = itens.len();
+        let dur = (segs * 1000).clamp(4_000, 20_000);
+        if crate::anotacao::iniciar_replay(itens, dur) {
+            registra_acao(&format!("drive_watch replay {n} regions over {}ms", dur));
+            return format!("watch: visual replay started for {n} changed regions over {:.1}s (the overlay highlights each region in order with its text; action=stop to end early)", dur as f64 / 1000.0);
+        }
+        return "watch: could not start visual replay (no valid region sizes)".into();
+    }
     let q = obs_q().lock().unwrap();
     let mut s = format!("watch last {segs}s (screen changes / foreground / OCR timeline):\n");
     let mut n = 0;
