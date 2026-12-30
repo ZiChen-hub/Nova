@@ -624,6 +624,42 @@ fn repetida_reset() {
         g.0.clear();
         g.1 = 0;
     }
+    estado_reset();
+}
+// ---- 实时链路的任务状态（计划层）：这一步走到第几步、连续失败几次、最近一次失败是什么。
+// 实时会话的系统提示只在开头发一次，所以状态跟着“工具返回”一起回去，模型不用另开一轮就能看见。
+static ESTADO_PASSOS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static ESTADO_FALHAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static ESTADO_ULTIMA: Mutex<String> = Mutex::new(String::new());
+fn estado_reset() {
+    ESTADO_PASSOS.store(0, Ordering::Relaxed);
+    ESTADO_FALHAS.store(0, Ordering::Relaxed);
+    if let Ok(mut g) = ESTADO_ULTIMA.lock() {
+        g.clear();
+    }
+}
+/// 工具结果后面附一行状态（失败时一定附；成功时每 5 步附一次，避免噪声）
+fn estado_sufixo(nome: &str, falhou: bool, saida: &str) -> String {
+    let passos = ESTADO_PASSOS.fetch_add(1, Ordering::Relaxed) + 1;
+    let falhas = if falhou { ESTADO_FALHAS.fetch_add(1, Ordering::Relaxed) + 1 } else { ESTADO_FALHAS.store(0, Ordering::Relaxed); 0 };
+    if falhou {
+        if let Ok(mut g) = ESTADO_ULTIMA.lock() {
+            *g = format!("{nome}: {}", saida.chars().take(120).collect::<String>());
+        }
+    }
+    if !falhou && passos % 5 != 0 {
+        return String::new();
+    }
+    let ultima = ESTADO_ULTIMA.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut s = format!("\n[STATE step={passos} consec_fail={falhas}");
+    if !ultima.is_empty() {
+        s.push_str(&format!(" last_failure=\"{}\"", ultima.chars().take(120).collect::<String>()));
+    }
+    s.push(']');
+    if falhas >= 2 {
+        s.push_str(" This call already failed twice: do NOT repeat it — re-read the screen/page (see / read / browser_read), change the target or use another strategy, or tell the user what is blocking you.");
+    }
+    s
 }
 /// 只对“点击/输入”这类动作做重复拦截：连续滚动、暂停是合法的重复
 fn repetivel_bloqueavel(args: &str) -> bool {
@@ -1058,6 +1094,18 @@ impl Brain for Cerebro {
         let dur = registro_t0.elapsed().as_millis() as u64;
         let ok = !saida.trim_start().starts_with("ERROR") && !saida.trim_start().starts_with("CANCELLED") && !saida.trim_start().starts_with("USER_TOOK_OVER");
         crate::registro_live::passo(nome, args, &saida, ok, dur);
+        // 实时会话没有“每一步都重发系统提示”的机会：把任务状态跟着工具结果带回去（失败必带，成功每 5 步带一次）
+        let falhou = !ok
+            || saida.contains("verify=failed")
+            || saida.contains("verify=mismatch")
+            || saida.contains("no_visible_change")
+            || saida.contains("page_changed=no")
+            || saida.contains("REPEATED");
+        let sufixo = estado_sufixo(nome, falhou, &saida);
+        let mut saida = saida;
+        if !sufixo.is_empty() {
+            saida.push_str(&sufixo);
+        }
         saida
     }
 
@@ -1742,7 +1790,25 @@ pub fn teste(saida: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::colapsa_repeticao;
-    use super::{intencao_abrir_ultima, transcricao_sem_conteudo};
+    use super::{estado_reset, estado_sufixo, intencao_abrir_ultima, transcricao_sem_conteudo};
+
+    #[test]
+    fn estado_do_passo_avisa_depois_de_duas_falhas() {
+        estado_reset();
+        let s1 = estado_sufixo("browser_act", true, "ERROR: no DOM element matching \"查询\"");
+        assert!(s1.contains("step=1") && s1.contains("consec_fail=1"));
+        assert!(!s1.contains("failed twice"), "1 falha ainda não pede troca de estratégia");
+        let s2 = estado_sufixo("browser_act", true, "ERROR: no DOM element matching \"查询\"");
+        assert!(s2.contains("consec_fail=2"));
+        assert!(s2.contains("failed twice"), "2 falhas seguidas devem exigir mudar de estratégia");
+        assert!(s2.contains("last_failure="));
+        // um sucesso zera a contagem de falhas e não imprime nada (só a cada 5 passos)
+        let s3 = estado_sufixo("drive_act", false, "clicked 10,20");
+        assert!(s3.is_empty());
+        let s4 = estado_sufixo("drive_act", true, "ERROR: x");
+        assert!(s4.contains("consec_fail=1"));
+        estado_reset();
+    }
 
     #[test]
     fn descarta_transcricao_de_ruido() {

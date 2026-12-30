@@ -18,7 +18,8 @@ $casos = @(
     @('-p', 'nova-shell', '--bin', 'NovaShell', 'anotacao::tests'),
     @('-p', 'nova-shell', '--bin', 'NovaShell', 'cdp::testes'),
     @('-p', 'nova-shell', '--bin', 'NovaShell', 'mcp::testes'),
-    @('-p', 'nova-shell', '--bin', 'NovaShell', 'registro_live::tests')
+    @('-p', 'nova-shell', '--bin', 'NovaShell', 'registro_live::tests'),
+    @('-p', 'nova-shell', '--bin', 'NovaShell', 'ilha_live::tests')
 )
 $falhas = 0
 foreach ($c in $casos) {
