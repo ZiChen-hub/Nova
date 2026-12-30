@@ -497,6 +497,10 @@ struct ElemDom {
     label: String,
     selector: String,
     href: String,
+    /// 输入框/下拉框/可编辑区域的当前值（勾选框是 [checked]/[unchecked]）
+    valor: String,
+    /// disabled / readOnly / aria-disabled
+    off: bool,
     x: i32,
     y: i32,
     w: i32,
@@ -609,8 +613,17 @@ const JS_SNAPSHOT: &str = r##"(() => {
     let label = etiqueta(el);
     if ((tag === 'input') && !label) label = el.getAttribute('type') || '';
     const href = (el.getAttribute('href') || '').slice(0, 160);
+    // 当前值（输入框/下拉框/可编辑区域）与不可用状态：填表时用来断言真的填进去了
+    let val = '';
+    try {
+      if (el.type === 'checkbox' || el.type === 'radio') val = (el.checked ? '[checked]' : '[unchecked]');
+      else if (el.isContentEditable) val = String(el.innerText || '');
+      else if ('value' in el) val = String(el.value || '');
+    } catch (e) {}
+    val = val.replace(/\s+/g, ' ').trim().slice(0, 60);
+    const off = !!(el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true');
     els.push({
-      tag, role, label, href,
+      tag, role, label, href, val, off,
       x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
       sel: sel(el)
     });
@@ -699,11 +712,13 @@ fn dom_de_snap(snap: &Value) -> Vec<ElemDom> {
             let label = e.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let href = e.get("href").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let sel = e.get("sel").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let valor = e.get("val").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let off = e.get("off").and_then(|x| x.as_bool()).unwrap_or(false);
             let x = e.get("x").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             let y = e.get("y").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             let w = e.get("w").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             let h = e.get("h").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-            itens.push(ElemDom { id, tag, role, label, selector: sel, href, x, y, w, h });
+            itens.push(ElemDom { id, tag, role, label, selector: sel, href, valor, off, x, y, w, h });
         }
     }
     itens
@@ -768,6 +783,7 @@ fn acao_clique(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
     let (sel, rotulo) = resolver_alvo(cdp, v)?;
     // 如果是文本命中，把 data-nova-hit 转成真正选择器
     let sel2 = if sel == "[data-nova-hit=\"1\"]" { sel.clone() } else { sel };
+    let antes = pagina_assinatura(cdp).unwrap_or_default();
     let r = cdp.eval_json(&elemento_por_js(&sel2))?;
     if r.get("ok").and_then(|x| x.as_bool()) != Some(true) {
         limpar_hit(cdp);
@@ -790,8 +806,55 @@ fn acao_clique(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
     );
     limpar_hit(cdp);
     std::thread::sleep(Duration::from_millis(260));
+    // 点击后回读页面状态：URL/标题/可交互元素签名有变化才算“真的点动了”，没有变化就提示换策略
+    let depois = pagina_assinatura(cdp).unwrap_or_default();
+    let mudou = antes != depois;
     let base = format!("clicked [{rotulo}] at {x:.0},{y:.0} (tag={})", r.get("tag").and_then(|x| x.as_str()).unwrap_or("?"));
-    Ok(if texto.is_empty() { base } else { format!("{base} \"{texto}\"") })
+    let mut out = if texto.is_empty() { base } else { format!("{base} \"{texto}\"") };
+    if mudou {
+        out.push_str(" | page_changed=yes");
+    } else {
+        out.push_str(" | page_changed=no (nothing visible changed: if a dialog or navigation was expected, wait a moment and call browser_read; otherwise try another target)");
+    }
+    Ok(out)
+}
+
+/// 页面状态的紧凑签名（URL + 标题 + 可交互元素数量与文字长度和）：点击/输入后用来断言页面真的变了
+fn pagina_assinatura(cdp: &mut Cdp) -> Result<String, String> {
+    const JS: &str = r#"(() => {
+  const nodes = document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=tab]');
+  let sig = nodes.length;
+  for (const el of nodes) { sig += (el.innerText || '').length + String(el.value || '').length; }
+  return JSON.stringify({url: location.href, title: document.title, count: nodes.length, sig});
+})()"#;
+    let r = cdp.eval_json(JS)?;
+    Ok(format!(
+        "{}|{}|{}|{}",
+        r.get("url").and_then(|x| x.as_str()).unwrap_or(""),
+        r.get("title").and_then(|x| x.as_str()).unwrap_or(""),
+        r.get("count").and_then(|x| x.as_u64()).unwrap_or(0),
+        r.get("sig").and_then(|x| x.as_u64()).unwrap_or(0)
+    ))
+}
+
+/// 读回某个字段的当前值（输入/选择之后断言用）
+fn ler_valor_campo(cdp: &mut Cdp, sel: &str) -> Option<String> {
+    let js = format!(
+        r#"(() => {{
+  try {{
+    const el = document.querySelector({sel});
+    if (!el) return JSON.stringify({{ok:false}});
+    const v = el.isContentEditable ? String(el.innerText || '') : ('value' in el ? String(el.value || '') : '');
+    return JSON.stringify({{ok:true, v}});
+  }} catch (e) {{ return JSON.stringify({{ok:false}}); }}
+}})()"#,
+        sel = js_str(sel)
+    );
+    let r = cdp.eval_json(&js).ok()?;
+    if r.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+        return None;
+    }
+    Some(r.get("v").and_then(|x| x.as_str()).unwrap_or("").to_string())
 }
 
 fn acao_digitar(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
@@ -835,7 +898,83 @@ fn acao_digitar(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
         let _ = cdp.eval(&ev);
     }
     std::thread::sleep(Duration::from_millis(140));
-    Ok(format!("typed {} characters{}", texto.chars().count(), if sel.is_some() { "" } else { " into focused element" }))
+    // 断言：读回字段值，确认真的填进去了（有些站点会格式化/限制输入、或字段是只读的）
+    let mut verif = String::new();
+    if let Some(sel) = sel.as_ref() {
+        if let Some(cur) = ler_valor_campo(cdp, sel) {
+            let ok = if texto.is_empty() { cur.is_empty() } else { cur.contains(texto) || cur.contains(texto.trim()) };
+            if ok {
+                verif = format!(" | verify=ok value=\"{}\"", cur.chars().take(60).collect::<String>());
+            } else {
+                verif = format!(
+                    " | verify=mismatch expected=\"{}\" got=\"{}\" (the field may be read-only, formatted by the page, or a masked input; do not retype blindly — re-read with browser_read and check the field)",
+                    texto.chars().take(60).collect::<String>(),
+                    cur.chars().take(60).collect::<String>()
+                );
+            }
+        }
+    }
+    let mut res = format!(
+        "typed {} characters{}{verif}",
+        texto.chars().count(),
+        if sel.is_some() { "" } else { " into focused element" }
+    );
+    // submit:true：输完直接回车（搜索框/登录表单常用），省掉一次单独的 press 调用
+    if v.get("submit").and_then(|x| x.as_bool()).unwrap_or(false) {
+        match acao_tecla(cdp, &json!({"key":"Enter"})) {
+            Ok(_) => res.push_str(" | submitted (Enter)"),
+            Err(e) => res.push_str(&format!(" | could not press Enter: {e}")),
+        }
+    }
+    Ok(res)
+}
+
+/// 一次性填多个字段（表单）：{fields:[{target_id|selector|target, value}], submit:true}
+/// 每个字段都走“聚焦→清空→输入→回读”，逐个汇报，出错就停在这一格并说明原因
+fn acao_preencher(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
+    let campos = v.get("fields").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if campos.is_empty() {
+        return Err("fill_form needs fields:[{\"target_id\":\"b2\",\"value\":\"金华\"}, ...] (submit:true to press Enter at the end)".into());
+    }
+    let mut out = String::new();
+    let mut preenchidos = 0usize;
+    for (i, c) in campos.iter().enumerate() {
+        let valor = c.get("value").or_else(|| c.get("text")).and_then(|x| x.as_str()).unwrap_or("");
+        let mut alvo = serde_json::Map::new();
+        for k in ["target_id", "selector", "target"] {
+            if let Some(x) = c.get(k) {
+                alvo.insert(k.to_string(), x.clone());
+            }
+        }
+        if alvo.is_empty() {
+            out.push_str(&format!("field {}: ERROR: needs target_id/selector/target\n", i + 1));
+            break;
+        }
+        alvo.insert("value".into(), json!(valor));
+        match acao_digitar(cdp, &Value::Object(alvo)) {
+            Ok(t) => {
+                preenchidos += 1;
+                out.push_str(&format!("field {}: {t}\n", i + 1));
+                if t.contains("verify=mismatch") {
+                    out.push_str("(stopped at this field: the page did not accept the text; re-read the page before continuing)\n");
+                    break;
+                }
+            }
+            Err(e) => {
+                out.push_str(&format!("field {}: ERROR: {e}\n", i + 1));
+                out.push_str("(stopped: fix this field's target with browser_read before filling the rest)\n");
+                break;
+            }
+        }
+    }
+    let mut resumo = format!("filled {preenchidos}/{} fields\n{out}", campos.len());
+    if v.get("submit").and_then(|x| x.as_bool()).unwrap_or(false) {
+        match acao_tecla(cdp, &json!({"key":"Enter"})) {
+            Ok(_) => resumo.push_str("submitted (Enter pressed) | verify=submitted\n"),
+            Err(e) => resumo.push_str(&format!("could not press Enter: {e}\n")),
+        }
+    }
+    Ok(resumo)
 }
 
 fn acao_tecla(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
@@ -889,9 +1028,17 @@ fn acao_sel(cdp: &mut Cdp, v: &Value) -> Result<String, String> {
     );
     let r = cdp.eval(&js)?;
     match r.as_str() {
-        Some("ok") => Ok(format!("selected \"{valor}\"")),
+        Some("ok") => {
+            // 断言：读回下拉框当前值，确认选中的确实是这一项
+            let atual = ler_valor_campo(cdp, &sel).unwrap_or_default();
+            if atual == valor || atual.to_lowercase() == valor.to_lowercase() {
+                Ok(format!("selected \"{valor}\" | verify=ok"))
+            } else {
+                Ok(format!("selected \"{valor}\" | verify=partial current=\"{atual}\" (the page may map labels to internal values)") )
+            }
+        }
         Some("missing") => Err(format!("select element {sel} not found")),
-        Some("option-missing") => Err(format!("option \"{valor}\" not found in select")),
+        Some("option-missing") => Err(format!("option \"{valor}\" not found in select; call browser_read to see the select's current value")),
         other => Err(format!("select failed: {other:?}")),
     }
 }
@@ -936,6 +1083,98 @@ fn layout_browser_note() -> String {
     format!("CDP endpoint=http://127.0.0.1:{} (Nova profile: {})", achar_porta().unwrap_or(porta_configurada()), pasta_perfil().to_string_lossy())
 }
 
+/// 无障碍树（CDP Accessibility 域）：给只看得到可访问名称的控件（自定义组件、图标按钮、表单）补上名字，
+/// 并把它们和 b1..bN 编号对应起来，便于 browser_act target_id 直接操作。
+fn elementos_ax(cdp: &mut Cdp) -> Result<Vec<ElemDom>, String> {
+    let _ = cdp.chamar("Accessibility.enable", json!({}));
+    let arvore = cdp.chamar("Accessibility.getFullAXTree", json!({}))?;
+    let Some(nodes) = arvore.get("nodes").and_then(|x| x.as_array()) else {
+        return Err("Accessibility.getFullAXTree returned no nodes".into());
+    };
+    const PAIS: [&str; 15] = [
+        "button", "link", "textbox", "combobox", "checkbox", "radio", "tab", "menuitem", "searchbox", "option", "switch", "slider", "spinbutton", "listbox", "menubar",
+    ];
+    let mut escolhidos: Vec<(i64, String, String)> = Vec::new();
+    for n in nodes {
+        if n.get("ignored").and_then(|x| x.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let role = n.get("role").and_then(|r| r.get("value")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let nome = n.get("name").and_then(|r| r.get("value")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        if !PAIS.contains(&role.as_str()) || nome.is_empty() {
+            continue;
+        }
+        let Some(backend) = n.get("backendDOMNodeId").and_then(|x| x.as_i64()) else { continue };
+        escolhidos.push((backend, role, nome.chars().take(100).collect()));
+        if escolhidos.len() >= 80 {
+            break;
+        }
+    }
+    if escolhidos.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 先清掉上次的标记，再把本轮的节点逐个打上 data-nova-ax="序号"
+    let _ = cdp.eval("document.querySelectorAll('[data-nova-ax]').forEach(e=>e.removeAttribute('data-nova-ax')); 'ok'");
+    let ids: Vec<i64> = escolhidos.iter().map(|(b, _, _)| *b).collect();
+    let pushed = cdp.chamar("DOM.pushNodesByBackendIdsToFrontend", json!({"backendNodeIds": ids}))?;
+    let node_ids = pushed.get("nodeIds").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    for (i, nid) in node_ids.iter().enumerate() {
+        if let Some(nid) = nid.as_i64() {
+            let _ = cdp.chamar("DOM.setAttributeValue", json!({"nodeId": nid, "name": "data-nova-ax", "value": i.to_string()}));
+        }
+    }
+    // 收集几何信息与选择器（选择器统一用标记本身，最稳）
+    let js = r#"(() => {
+  const out = [];
+  document.querySelectorAll('[data-nova-ax]').forEach(el => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    const i = parseInt(el.getAttribute('data-nova-ax'), 10);
+    let val = '';
+    try {
+      if (el.type === 'checkbox' || el.type === 'radio') val = el.checked ? '[checked]' : '[unchecked]';
+      else if (el.isContentEditable) val = String(el.innerText || '');
+      else if ('value' in el) val = String(el.value || '');
+    } catch (e) {}
+    out.push({i, tag: el.tagName.toLowerCase(), val: val.replace(/\s+/g, ' ').trim().slice(0, 60),
+              off: !!(el.disabled || el.readOnly), x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height)});
+  });
+  return JSON.stringify(out);
+})()"#;
+    let geo = cdp.eval_json(js)?;
+    let Some(arr) = geo.as_array() else { return Ok(Vec::new()) };
+    // 按 AX 顺序编号，保证 b1..bN 与无障碍树里读到的顺序一致
+    let mut por_indice: std::collections::HashMap<i64, &Value> = std::collections::HashMap::new();
+    for g in arr {
+        if let Some(i) = g.get("i").and_then(|x| x.as_i64()) {
+            por_indice.insert(i, g);
+        }
+    }
+    let mut itens = Vec::new();
+    for (i, (_, role, nome)) in escolhidos.iter().enumerate() {
+        let Some(g) = por_indice.get(&(i as i64)) else { continue };
+        let id = format!("b{}", itens.len() + 1);
+        itens.push(ElemDom {
+            id,
+            tag: g.get("tag").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            role: role.clone(),
+            label: nome.clone(),
+            selector: format!("[data-nova-ax=\"{i}\"]"),
+            href: String::new(),
+            valor: g.get("val").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            off: g.get("off").and_then(|x| x.as_bool()).unwrap_or(false),
+            x: g.get("x").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+            y: g.get("y").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+            w: g.get("w").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+            h: g.get("h").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        });
+        if itens.len() >= 80 {
+            break;
+        }
+    }
+    Ok(itens)
+}
+
 fn ferramenta_ler(args: &str) -> String {
     let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
     let (porta, alvos) = match garantir(false) {
@@ -948,6 +1187,47 @@ fn ferramenta_ler(args: &str) -> String {
         Ok(c) => c,
         Err(e) => return format!("ERROR: cannot attach to browser page: {e}"),
     };
+    // ax=true：用无障碍树（可访问名称）列控件，自定义组件/图标按钮/表单比 innerText 更准；失败则回退 DOM 快照
+    if v.get("ax").and_then(|x| x.as_bool()).unwrap_or(false) {
+        if let Ok(itens) = elementos_ax(&mut cdp) {
+            if !itens.is_empty() {
+                let mut out = format!(
+                    "browser page (accessibility): id={} title=\"{}\" url={} port={}\n",
+                    alvo.id,
+                    alvo.titulo.chars().take(100).collect::<String>(),
+                    alvo.url.chars().take(200).collect::<String>(),
+                    porta
+                );
+                out.push_str(&format!(
+                    "AX interactive elements ({} found, roles/names from CDP Accessibility; use browser_act target_id=bN):\n",
+                    itens.len()
+                ));
+                for e in &itens {
+                    out.push_str(&format!(
+                        "{} [{}] \"{}\"{}{} rect={},{} {}x{} selector={}\n",
+                        e.id,
+                        e.role,
+                        e.label.chars().take(80).collect::<String>().replace('\n', " "),
+                        if e.valor.is_empty() { String::new() } else { format!(" value=\"{}\"", e.valor.chars().take(60).collect::<String>()) },
+                        if e.off { " [disabled]" } else { "" },
+                        e.x,
+                        e.y,
+                        e.w,
+                        e.h,
+                        e.selector
+                    ));
+                }
+                cache_guardar(&alvo.id, itens.clone());
+                crate::visao::registra_acao(&format!(
+                    "browser_read ax {} title=\"{}\" elements={}",
+                    alvo.url.chars().take(90).collect::<String>(),
+                    alvo.titulo.chars().take(60).collect::<String>(),
+                    itens.len()
+                ));
+                return out;
+            }
+        }
+    }
     let snap = match cdp.eval_json(JS_SNAPSHOT) {
         Ok(x) => x,
         Err(e) => return format!("ERROR: browser_read failed: {e}"),
@@ -972,23 +1252,31 @@ fn ferramenta_ler(args: &str) -> String {
             let label = e.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let href = e.get("href").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let sel = e.get("sel").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let valor = e.get("val").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let off = e.get("off").and_then(|x| x.as_bool()).unwrap_or(false);
             let x = e.get("x").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             let y = e.get("y").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             let w = e.get("w").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             let h = e.get("h").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             out.push_str(&format!(
-                "{} [{}] \"{}\"{} rect={},{} {}x{} selector={}\n",
+                "{} [{}] \"{}\"{}{}{} rect={},{} {}x{} selector={}\n",
                 id,
                 role,
                 label.chars().take(80).collect::<String>().replace('\n', " "),
                 if href.is_empty() { String::new() } else { format!(" href={}", href.chars().take(120).collect::<String>()) },
+                // 已经填了值的字段要显示出来：模型据此判断“要不要先清空”以及是否已经填对
+                if valor.is_empty() { String::new() } else { format!(" value=\"{}\"", valor.chars().take(60).collect::<String>()) },
+                if off { " [disabled]" } else { "" },
                 x,
                 y,
                 w,
                 h,
                 sel.chars().take(100).collect::<String>()
             ));
-            itens.push(ElemDom { id, tag, role, label, selector: sel, href, x, y, w, h });
+            itens.push(ElemDom { id, tag, role, label, selector: sel, href, valor, off, x, y, w, h });
+        }
+        if arr.len() < 8 {
+            out.push_str("Few interactive elements: for custom widgets or icon buttons try browser_read {\"ax\":true} (accessibility tree, roles/accessible names).\n");
         }
     }
     cache_guardar(&alvo.id, itens);
@@ -1071,6 +1359,7 @@ fn ferramenta_acao(args: &str) -> String {
         }
         "click" | "tap" => acao_clique(&mut cdp, &v),
         "type" | "fill" | "input" => acao_digitar(&mut cdp, &v),
+        "fill_form" | "form" | "preencher" => acao_preencher(&mut cdp, &v),
         "press" | "key" | "keys" => acao_tecla(&mut cdp, &v),
         "select" => acao_sel(&mut cdp, &v),
         "scroll" => {
@@ -1189,7 +1478,7 @@ fn ferramenta_acao(args: &str) -> String {
             Err(e) => Err(e),
         },
         "state" => Ok(ferramenta_estado("{}")),
-        outro => Err(format!("unknown browser_act action \"{outro}\" (use open/navigate/click/type/press/select/scroll/back/forward/reload/close/eval/wait/screenshot)")),
+        outro => Err(format!("unknown browser_act action \"{outro}\" (use open/navigate/click/type/fill_form/press/select/scroll/back/forward/reload/close/eval/wait/screenshot/state)")),
         }
     })();
     let texto = match r {
@@ -1226,8 +1515,46 @@ fn b64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn ultima_slot() -> &'static Mutex<(String, u32)> {
+    static U: OnceLock<Mutex<(String, u32)>> = OnceLock::new();
+    U.get_or_init(|| Mutex::new((String::new(), 0)))
+}
+
+/// 同一动作 + 同一参数连续失败两次后，第三次直接拒绝：逼模型先 browser_read 或换策略，
+/// 而不是把同样的调用重复到步数耗尽（记录里最常见的浪费）。
+fn bloqueio_repeticao(nome: &str, args: &str) -> Option<String> {
+    let chave = format!("{nome}|{}", args.trim());
+    let g = ultima_slot().lock().ok()?;
+    if g.0 == chave && g.1 >= 2 {
+        return Some(format!(
+            "BLOCKED: the same {nome} call already failed twice in a row with identical arguments. Do NOT repeat it: call browser_read to refresh the page (new b1..bN ids), pick a different target_id/selector or a different action (press/wait/scroll), or tell the user what is blocking you."
+        ));
+    }
+    None
+}
+
+/// 记下这次的结果：连续失败的相同调用累加，成功或换调用就清零
+fn registra_resultado(nome: &str, args: &str, saida: &str) {
+    let chave = format!("{nome}|{}", args.trim());
+    let falhou = saida.starts_with("ERROR") || saida.starts_with("BLOCKED") || saida.starts_with("NOT RUN") || saida.contains("verify=mismatch");
+    if let Ok(mut g) = ultima_slot().lock() {
+        if g.0 == chave {
+            g.1 = if falhou { g.1.saturating_add(1) } else { 0 };
+        } else {
+            *g = (chave, if falhou { 1 } else { 0 });
+        }
+    }
+}
+
 /// 工具入口：browser_state / browser_read / browser_act（含别名 browser_open / browser_navigate 等）
 pub(crate) fn executar(nome: &str, args: &str) -> String {
+    // 只对“会改变页面”的动作做重复拦截；read/state 反复读是正常的
+    let guardar = matches!(nome, "browser_act" | "browser" | "browser_open" | "browser_navigate" | "browser_click" | "browser_type");
+    if guardar {
+        if let Some(msg) = bloqueio_repeticao(nome, args) {
+            return msg;
+        }
+    }
     let r = match nome {
         "browser_state" => ferramenta_estado(args),
         "browser_read" | "browser_dom" => ferramenta_ler(args),
@@ -1251,11 +1578,10 @@ pub(crate) fn executar(nome: &str, args: &str) -> String {
         }
         _ => format!("ERROR: unknown browser tool {nome}"),
     };
-    if r.starts_with("ERROR") {
-        r
-    } else {
-        r
+    if guardar {
+        registra_resultado(nome, args, &r);
     }
+    r
 }
 
 /// --teste-cdp=<out>：真实启动/连接浏览器，验证 CDP 读取 DOM、点击、输入、导航闭环（供自检）
@@ -1274,7 +1600,7 @@ pub(crate) fn teste(saida: &str) -> i32 {
     out.push_str(&format!("type: {r4}\n"));
     let r5 = ferramenta_acao("{\"action\":\"eval\",\"expression\":\"JSON.stringify({title:document.title,val:document.querySelector('#name').value,text:document.body.innerText})\"}");
     out.push_str(&format!("verify: {r5}\n"));
-    let ok = r4.starts_with("typed") && r5.contains("CLICKED_OK") && r5.contains("Nova测试");
+    let ok = r4.starts_with("typed") && r4.contains("verify=ok") && r5.contains("CLICKED_OK") && r5.contains("Nova测试");
     out.push_str(&format!("RESULT={}\n", if ok { "OK" } else { "FAIL" }));
     // 关闭测试标签页，让临时无头浏览器退出
     if let Some(p) = achar_porta() {
@@ -1317,13 +1643,33 @@ mod testes {
     #[test]
     fn cache_dom_por_id_e_texto() {
         let itens = vec![
-            ElemDom { id: "b1".into(), tag: "a".into(), role: "link".into(), label: "Sign in".into(), selector: "#login".into(), href: "/login".into(), x: 1, y: 2, w: 3, h: 4 },
-            ElemDom { id: "b2".into(), tag: "button".into(), role: "button".into(), label: "Search".into(), selector: "button.search".into(), href: "".into(), x: 5, y: 6, w: 7, h: 8 },
+            ElemDom { id: "b1".into(), tag: "a".into(), role: "link".into(), label: "Sign in".into(), selector: "#login".into(), href: "/login".into(), valor: String::new(), off: false, x: 1, y: 2, w: 3, h: 4 },
+            ElemDom { id: "b2".into(), tag: "button".into(), role: "button".into(), label: "Search".into(), selector: "button.search".into(), href: "".into(), valor: String::new(), off: false, x: 5, y: 6, w: 7, h: 8 },
         ];
         cache_guardar("page-1", itens);
         assert_eq!(cache_por_id("b1").unwrap().selector, "#login");
         assert_eq!(cache_por_id("#2").unwrap().label, "Search");
         assert_eq!(cache_por_texto("sign").unwrap().selector, "#login");
         assert!(cache_por_texto("nope").is_none());
+    }
+
+    #[test]
+    fn bloqueia_a_terceira_chamada_identica_que_falhou() {
+        // 用独有的参数，避免与其它测试共用全局计数
+        let nome = "browser_act";
+        let args = r#"{"action":"click","target_id":"bZ9","__teste":1}"#;
+        assert!(bloqueio_repeticao(nome, args).is_none());
+        registra_resultado(nome, args, "ERROR: unknown target_id bZ9");
+        assert!(bloqueio_repeticao(nome, args).is_none());
+        registra_resultado(nome, args, "ERROR: unknown target_id bZ9");
+        // 同样的调用已经失败两次：第三次必须被拦住
+        let b = bloqueio_repeticao(nome, args);
+        assert!(b.is_some(), "a terceira chamada identica deveria ser bloqueada");
+        assert!(b.unwrap().contains("browser_read"));
+        // 成功一次就清零，之后的重复点击不再被拦（例如连按三次方向键）
+        let ok_args = r#"{"action":"press","key":"ArrowDown","__teste":1}"#;
+        registra_resultado(nome, ok_args, "pressed ArrowDown");
+        registra_resultado(nome, ok_args, "pressed ArrowDown");
+        assert!(bloqueio_repeticao(nome, ok_args).is_none());
     }
 }

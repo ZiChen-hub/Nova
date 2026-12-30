@@ -447,6 +447,30 @@ fn altura_sidebar(l: &Lay, st: &St) -> f32 {
     h
 }
 
+/// 当前筛选结果的量化统计（评测用）：成功率、平均步数、平均耗时；没有记录时返回 None
+fn stats_texto(st: &St) -> Option<String> {
+    let n = st.vis.len();
+    if n == 0 {
+        return None;
+    }
+    let mut ok = 0usize;
+    let mut passos = 0usize;
+    let mut dur = 0u64;
+    for i in &st.vis {
+        let c = &st.todos[*i];
+        if !c.erro() && !c.cancelada() {
+            ok += 1;
+        }
+        passos += c.passos.len();
+        dur += c.dur_ms;
+    }
+    let pct = ok * 100 / n;
+    Some(tr_pick(
+        &format!("成功 {pct}% · 均 {:.1} 步 · 均 {:.1}s", passos as f32 / n as f32, dur as f32 / 1000.0 / n as f32),
+        &format!("{pct}% ok · {:.1} steps avg · {:.1}s avg", passos as f32 / n as f32, dur as f32 / 1000.0 / n as f32),
+    ))
+}
+
 fn aviso(msg: &str) {
     a().aviso = (msg.to_string(), Some(Instant::now()));
     invalidate();
@@ -766,6 +790,10 @@ fn paint() {
             linha += &tr_pick(&format!(" · 已选 {} 条", st.multi.len()), &format!(" · {} selected", st.multi.len()));
         }
         text(&linha, &f_mini, rf(PAD, st_h - 22.0, l.sb - PAD, st_h - 6.0), if st.multi.is_empty() { tinta(escuro, 0.45) } else { rgb(10, 132, 255, 0.95) });
+        // 当前筛选的量化统计：成功率 / 平均步数 / 平均耗时（改动前后可以直接对比）
+        if let Some(s) = stats_texto(st) {
+            text(&s, &f_mini, rf(PAD, st_h - 38.0, l.sb - PAD, st_h - 24.0), tinta(escuro, 0.38));
+        }
     }
 
     // ---------- 顶部工具条
@@ -1030,8 +1058,28 @@ fn paint_passo(x0: f32, y: f32, largura: f32, p: &Passo, i: usize, aberto: bool,
     if hot || aberto {
         fill(cab, if hot { cartao(escuro) } else { rgb(0, 0, 0, 0.028) }, 7.0);
     }
-    let linha = format!("{} {} · {} ms", if p.ok { "●" } else { "✕" }, p.nome, p.dur_ms);
-    text(&linha, &f_nome, rf(x0 + 4.0, y + 5.0, x0 + largura - 110.0, y + 21.0), if p.ok { tinta(escuro, 0.82) } else { cor_erro() });
+    let linha = format!(
+        "{} {} · {} ms",
+        if !p.ok {
+            "✕"
+        } else if p.saida.contains("verify=mismatch") || p.saida.contains("verify=failed") || p.saida.contains("no_visible_change") || p.saida.contains("page_changed=no") {
+            "⚠"
+        } else if p.saida.contains("verify=ok") || p.saida.contains("page_changed=yes") {
+            "✓"
+        } else {
+            "●"
+        },
+        p.nome,
+        p.dur_ms
+    );
+    let cor_nome = if !p.ok {
+        cor_erro()
+    } else if p.saida.contains("verify=mismatch") || p.saida.contains("verify=failed") || p.saida.contains("no_visible_change") || p.saida.contains("page_changed=no") {
+        cor_cancel()
+    } else {
+        tinta(escuro, 0.82)
+    };
+    text(&linha, &f_nome, rf(x0 + 4.0, y + 5.0, x0 + largura - 110.0, y + 21.0), cor_nome);
     // 相对时间靠右，窄窗口也不会被裁掉
     let f_dir = fmt_wa(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
     text(&format!("+{} ms", p.t_ms), &f_dir, rf(x0 + largura - 108.0, y + 6.0, x0 + largura - 20.0, y + 20.0), tinta(escuro, 0.38));
