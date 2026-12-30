@@ -58,6 +58,17 @@ fn resultado_assinatura(nome: &str, saida: &str) -> String {
     let limpo: String = saida.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("{nome}|{}", limpo.chars().take(160).collect::<String>())
 }
+/// 纯观察类工具：同参数重复调用只会拿到同样的画面/状态（屏幕/窗口信息已在每步上下文里）
+fn ferramenta_observacao(nome: &str) -> bool {
+    matches!(
+        nome,
+        "drive_see" | "drive_zoom" | "drive_windows" | "drive_state" | "drive_tree" | "drive_recall" | "drive_find" | "browser_state" | "browser_read"
+    )
+}
+/// 签名规范化：压缩空白并转小写（与评测的重复率统计一致）
+fn norm_assinatura(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
 /// 在最近结果窗口里统计同一指纹出现次数并登记当前这次；返回当前累计次数
 fn detectar_resultado_repetido(hist: &mut std::collections::VecDeque<String>, fp: &str) -> usize {
     let n = hist.iter().filter(|x| x.as_str() == fp).count() + 1;
@@ -490,6 +501,10 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
     let mut chamadas_feitas: u32 = 0;
     let mut ultima_falha = String::new();
     let ag_passos = ag_passos_max();
+    // 本轮内"工具+规范化参数"的出现次数（最多留最近 64 个不同签名）：重复调用拦截与 TASK STATE 提醒都靠它
+    let mut contagem_sigs: std::collections::VecDeque<(String, u32)> = std::collections::VecDeque::new();
+    // 本轮观察类调用总数（读屏/读窗口/读树），太长还没进展就该停下来报告或直接行动
+    let mut total_observacoes: u32 = 0;
     for passo in 0..=ag_passos {
         if cancel() {
             return (String::new(), true);
@@ -507,7 +522,7 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
         }
         // 任务状态清单：替换上一步的那份，保持只有一份
         msgs.retain(|m| !m.starts_with("{\"role\":\"user\",\"content\":\"[TASK STATE"));
-        let estado = format!(
+        let mut estado = format!(
             "[TASK STATE - maintained by Nova, refreshed each step]\ngoal=\"{}\"\nstep={}/{} tool_calls={}{}\nRules: keep ONE short numbered plan (2-4 steps per chunk); after each chunk re-check the screen and adjust - never commit to a long blind sequence; a step only counts as done when a tool result confirmed it (verify/screen block); never repeat a call that already failed twice - change the target or the strategy; if blocked, say exactly what is missing instead of looping.{}",
             q.chars().take(160).collect::<String>(),
             passo,
@@ -524,6 +539,22 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 ""
             }
         );
+        // 本轮里已经重复过的调用，直接点名提醒（同一工具+同一参数再调一次通常拿不到新信息）
+        {
+            let mut rep: Vec<(String, u32)> = contagem_sigs.iter().filter(|(_, n)| *n >= 2).cloned().collect();
+            rep.sort_by(|a, b| b.1.cmp(&a.1));
+            rep.truncate(3);
+            if !rep.is_empty() {
+                let lista: Vec<String> = rep.iter().map(|(k, n)| format!("{} x{n}", k.chars().take(90).collect::<String>())).collect();
+                estado.push_str(&format!(
+                    "\nrepeated_calls (already executed in this task - do NOT call them again with the same arguments): {}",
+                    lista.join(" | ")
+                ));
+            }
+        }
+        if total_observacoes >= 24 {
+            estado.push_str("\n[OBSERVATION BUDGET] You already made many observation calls without progress. If the target/button the user mentioned does not exist on screen, answer directly what is missing and stop; otherwise act on the information you already have instead of inspecting again.");
+        }
         msgs.push(format!("{{\"role\":\"user\",\"content\":{}}}", sr::jstr(&estado)));
         // na última rodada, sem ferramentas: ele tem de responder com o que já fez
         let stream_flag = if quer_stream { ",\"stream\":true" } else { "" };
@@ -689,7 +720,9 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
             let cmd = a.as_ref().and_then(|a| a.campo("command")).and_then(|c| c.texto()).unwrap_or("").to_string();
             let confirmado = matches!(a.as_ref().and_then(|a| a.campo("user_confirmed")), Some(Jv::Bool(true)));
             let mut imagem: Option<(String, u32, u32, String)> = None;
-            // 重复调用拦截：连续 3 次完全相同的调用（滚动/等待/暂停这类天然可重复动作除外）
+            // 重复调用拦截：连续 3 次完全相同的调用（滚动/等待/暂停这类天然可重复动作除外）；
+            // 另外按"本轮内同一工具+同一参数"累计：动作类第 2 次、观察类第 3 次起直接拦下
+            // （观察类重复读屏/读窗口拿不到新信息，状态已在每步的 LIVE CONTEXT 与 TASK STATE 里）
             let assinatura = format!("{nome}:{args}");
             if assinatura == ultima_assinatura {
                 repetidas += 1;
@@ -697,19 +730,42 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 ultima_assinatura = assinatura.clone();
                 repetidas = 1;
             }
+            let sig_norm = format!("{nome}:{}", norm_assinatura(args));
+            let vezes = match contagem_sigs.iter_mut().find(|(k, _)| k == &sig_norm) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n
+                }
+                None => {
+                    contagem_sigs.push_front((sig_norm.clone(), 1));
+                    if contagem_sigs.len() > 64 {
+                        contagem_sigs.pop_back();
+                    }
+                    1
+                }
+            };
+            let observacao = ferramenta_observacao(nome);
+            if observacao {
+                total_observacoes += 1;
+            }
             let repetivel = nome == "drive_wait"
                 || (nome == "drive_act" && {
                     let act = a.as_ref().and_then(|x| x.campo("action")).and_then(|x| x.texto()).unwrap_or("");
                     matches!(act, "scroll" | "pause" | "hover" | "move" | "mouse_down" | "mouse_up" | "hold" | "release")
                 });
             let falhas_mesma = assinaturas_falhas.iter().filter(|x| **x == assinatura).count();
-            let bloqueio_repeticao = if !repetivel && (repetidas >= 3 || falhas_mesma >= 2) {
+            let limite_vezes = if observacao { 3 } else { 2 };
+            let bloqueio_repeticao = if !repetivel && (repetidas >= 3 || falhas_mesma >= 2 || vezes >= limite_vezes) {
                 let motivo = if repetidas >= 3 {
                     format!("the exact same call ({nome}) was already executed {repetidas} times in a row with the same arguments")
-                } else {
+                } else if falhas_mesma >= 2 {
                     format!("the exact same call ({nome}) already failed {falhas_mesma} times in recent steps")
+                } else if observacao {
+                    format!("{nome} was already called {vezes} times in this task with the same arguments; what it returned is already in your context (plus LIVE CONTEXT and TASK STATE), reading it again will not change anything")
+                } else {
+                    format!("this exact call ({nome}) was already executed earlier in this task with the same arguments")
                 };
-                Some(format!("BLOCKED: {motivo}. Do NOT repeat it: inspect the current state (drive_see/drive_zoom/drive_tree/browser_read) and change your approach, or explain the blocker to the user."))
+                Some(format!("BLOCKED: {motivo}. Do NOT repeat it: use what you already have and change your approach (different target/parameters/tool), or answer directly with what is missing or what was already done."))
             } else {
                 None
             };
@@ -907,6 +963,15 @@ mod teste_agente_api {
         assert_eq!(normaliza_args("```json\n{\"a\":1,}\n```"), "{\"a\":1}");
         assert_eq!(normaliza_args("  {\"steps\":[1,2,]} "), "{\"steps\":[1,2]}");
         assert_eq!(normaliza_args(""), "{}");
+    }
+
+    #[test]
+    fn observacao_e_assinatura_normalizada() {
+        assert!(ferramenta_observacao("drive_windows"));
+        assert!(ferramenta_observacao("browser_state"));
+        assert!(!ferramenta_observacao("drive_act"));
+        assert!(!ferramenta_observacao("run_powershell"));
+        assert_eq!(norm_assinatura("{\"a\": 1,  \"B\": 2}"), "{\"a\": 1, \"b\": 2}");
     }
 
     #[test]
