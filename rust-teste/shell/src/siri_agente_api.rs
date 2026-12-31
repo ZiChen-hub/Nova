@@ -69,12 +69,13 @@ fn ferramenta_observacao(nome: &str) -> bool {
 fn norm_assinatura(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
-/// PowerShell 脚本是不是"只看不写"的查询（枚举 UI 树、找控件、列进程/文件、读剪贴板）。
-/// 这类脚本和 drive_see/drive_windows 一样只是把已知信息再读一遍，同样要吃观察预算。
+/// PowerShell 脚本是不是"只看不写"的查询：枚举 UI 树、查媒体会话/音频峰值、列进程/文件、读剪贴板等。
+/// 判法反过来：**只要脚本里没有写操作/动作动词，就当只读观察**——内联 C# 的 WinRT/CoreAudio 探测
+/// （Add-Type、ComImport、MMDeviceEnumerator）以前一条关键词都不沾，观察预算拦不住，T14 正是这样转成死循环。
 fn comando_observacao(cmd: &str) -> bool {
     let l = cmd.to_lowercase();
-    // 有写操作就不是纯观察（写文件、启动/结束进程、改设置）
-    if [
+    // 写文件、起停进程、切窗口/发键、改注册表/服务、网络请求、休眠等待：都不算观察
+    const ESCRITA: &[&str] = &[
         "set-content",
         "add-content",
         "out-file",
@@ -83,35 +84,48 @@ fn comando_observacao(cmd: &str) -> bool {
         "copy-item",
         "move-item",
         "rename-item",
-        "start-process",
-        "stop-process",
         "set-itemproperty",
+        "new-itemproperty",
         "new-psdrive",
+        "set-clipboard",
         "invoke-webrequest",
         "invoke-restmethod",
-    ]
-    .iter()
-    .any(|w| l.contains(w))
-    {
+        "invoke-item",
+        "start-process",
+        "stop-process",
+        "taskkill",
+        "start-sleep",
+        "start-timeout",
+        "stop-service",
+        "start-service",
+        "restart-service",
+        "schtasks",
+        "reg add",
+        "reg delete",
+        "shutdown",
+        "restart-computer",
+        "stop-computer",
+        "sendkeys",
+        "sendwait",
+        "sendinput",
+        "keybd_event",
+        "mouse_event",
+        "setcursorpos",
+        "setforegroundwindow",
+        "showwindow",
+        "setwindowpos",
+        "movewindow",
+        "sendmessage",
+        "postmessage",
+        "setmute",
+        "setmastervolume",
+        "setdefault",
+        "explorer.exe",
+    ];
+    if ESCRITA.iter().any(|w| l.contains(w)) {
         return false;
     }
-    [
-        "uiautomation",
-        "automationelement",
-        "findall(",
-        "get-process",
-        "get-childitem",
-        "select-string",
-        "get-clipboard",
-        "test-path",
-        "get-item",
-        "get-content",
-        "get-window",
-        "enumwindows",
-        "treewalker",
-    ]
-    .iter()
-    .any(|w| l.contains(w))
+    true
 }
 /// 在最近结果窗口里统计同一指纹出现次数并登记当前这次；返回当前累计次数
 fn detectar_resultado_repetido(hist: &mut std::collections::VecDeque<String>, fp: &str) -> usize {
@@ -551,8 +565,10 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
     let ag_passos = ag_passos_max();
     // 本轮内"工具+规范化参数"的出现次数（最多留最近 64 个不同签名）：重复调用拦截与 TASK STATE 提醒都靠它
     let mut contagem_sigs: std::collections::VecDeque<(String, u32)> = std::collections::VecDeque::new();
-    // 本轮观察类调用总数（读屏/读窗口/读树），太长还没进展就该停下来报告或直接行动
+    // 本轮观察类调用总数（读屏/读窗口/读树/只读 PowerShell），太长还没进展就该停下来报告或直接行动
     let mut total_observacoes: u32 = 0;
+    // 连续多少次工具调用都是只读观察（中间没有真正动作）：连读太多说明在反复确认同一件事
+    let mut observacoes_seguidas: u32 = 0;
     for passo in 0..=ag_passos {
         if cancel() {
             return (String::new(), true);
@@ -602,6 +618,11 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
         }
         if total_observacoes >= AVISO_OBSERVACOES {
             estado.push_str("\n[OBSERVATION BUDGET] You already made many observation calls without progress. If the target/button the user mentioned does not exist on screen, answer directly what is missing and stop; otherwise act on the information you already have instead of inspecting again.");
+        }
+        if observacoes_seguidas >= 10 {
+            estado.push_str(&format!(
+                "\n[OBSERVATION BUDGET] You already made {observacoes_seguidas} inspection calls in a row without taking any action. If the answer is already clear from what you have (e.g. nothing is playing / the button does not exist), answer NOW; only continue if something is genuinely still unknown."
+            ));
         }
         if total_observacoes >= LIMITE_OBSERVACOES.saturating_sub(2) {
             estado.push_str("\n[BUDGET EXHAUSTED] No tools will be provided from the next step on. Answer NOW: say what you checked, what is actually on screen, and what is missing or what you already did.");
@@ -800,9 +821,12 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                     1
                 }
             };
-            let observacao = ferramenta_observacao(nome);
+            let observacao = ferramenta_observacao(nome) || (nome == "run_powershell" && comando_observacao(&cmd));
             if observacao {
                 total_observacoes += 1;
+                observacoes_seguidas += 1;
+            } else {
+                observacoes_seguidas = 0;
             }
             let repetivel = nome == "drive_wait"
                 || (nome == "drive_act" && {
@@ -950,10 +974,6 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 || saida.contains("verify=failed");
             falhas = if ruim { falhas + 1 } else { 0 };
             chamadas_feitas += 1;
-            // 只读 PowerShell（枚举 UI 树、找窗口/进程/文件）同样只是"再看一遍"，计入观察预算
-            if nome == "run_powershell" && comando_observacao(&cmd) {
-                total_observacoes += 1;
-            }
             let mut saida_modelo = saida.clone();
             if ruim {
                 ultima_falha = format!("{nome}: {}", saida.chars().take(160).collect::<String>());
@@ -1042,12 +1062,17 @@ mod teste_agente_api {
         assert!(comando_observacao("Get-ChildItem C:\\Users\\x\\Downloads | Sort-Object LastWriteTime"));
         assert!(comando_observacao("Select-String -Path a.txt -Pattern x"));
         assert!(comando_observacao("Get-Clipboard -Raw"));
+        // T14「暂停音乐」里那类 WinRT/CoreAudio 探测脚本：没有写操作，也算观察（以前一条关键词都不沾，预算拦不住）
+        assert!(comando_observacao("Add-Type -AssemblyName System.Runtime.WindowsRuntime\n$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]"));
+        assert!(comando_observacao("$src = @'\nusing System; using System.Runtime.InteropServices;\npublic class Aud { [ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumerator {} }\n'@\nAdd-Type $src"));
         // 真正会改变机器状态的脚本不算观察
         assert!(!comando_observacao("Set-Content -Path a.txt -Value b"));
         assert!(!comando_observacao("$x | Out-File a.txt"));
         assert!(!comando_observacao("Start-Process notepad"));
         assert!(!comando_observacao("Remove-Item a.txt"));
         assert!(!comando_observacao("Get-Process | Stop-Process"));
+        assert!(!comando_observacao("Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait('a')"));
+        assert!(!comando_observacao("Start-Sleep -Seconds 2"));
     }
 
     #[test]
