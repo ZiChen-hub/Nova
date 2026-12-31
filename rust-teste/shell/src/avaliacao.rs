@@ -10,6 +10,52 @@ use comum::avaliacao::Preparo;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+const ES_CONTINUOUS: u32 = 0x8000_0000;
+const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+/// 评测全程要靠读屏判断结果：让显示器保持常亮，否则空闲关屏后截图全黑、任务会假失败
+fn mantem_tela_ligada() {
+    unsafe {
+        let _ = SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
+}
+
+/// 屏幕是否锁着：锁屏时截图拿不到可见文字，任务会成片假失败，先别跑。
+/// 不能看进程是否存在——LockApp.exe 平时也常驻；要看前台窗口是不是锁屏界面。
+fn tela_bloqueada() -> bool {
+    use comum::windows::Win32::Foundation::CloseHandle;
+    use comum::windows::Win32::System::Threading::*;
+    use comum::windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut b = [0u16; 512];
+        let mut n = b.len() as u32;
+        let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, comum::windows::core::PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(ph);
+        if !ok {
+            return false;
+        }
+        let s = String::from_utf16_lossy(&b[..n as usize]);
+        let exe = s.rsplit('\\').next().unwrap_or("").to_lowercase();
+        exe == "lockapp.exe" || exe == "logonui.exe"
+    }
+}
+
 const SISTEMA: &str = "You are Jarvis, the built-in assistant of Nova on the user's Windows PC. Do what the user asks on this PC using the available tools, then confirm in one short sentence in Chinese.";
 /// 单个任务子进程的最长时间（秒）
 const LIMITE_TAREFA: Duration = Duration::from_secs(180);
@@ -108,6 +154,7 @@ pub fn cli(saida: &str, desde_ms: u64) -> i32 {
 /// 子进程入口：--avaliacao-tarefa=T03 --avaliacao-tarefa-saida=<文件>
 /// 把结果写成三行：OK/ERRO、耗时毫秒、答复摘要；返回 0=完成 1=失败 2=不认识的 id
 pub fn tarefa(id: &str, saida: &str) -> i32 {
+    mantem_tela_ligada();
     if !saida.is_empty() {
         let log = format!("{saida}.log");
         let _ = std::fs::remove_file(&log);
@@ -132,6 +179,7 @@ pub fn tarefa(id: &str, saida: &str) -> i32 {
 
 /// 父进程：逐个任务 spawn 独立子进程，统计本次运行，写报告；全量（20 条都跑）时才更新基线
 pub fn executar(saida: &str, ids_txt: &str, pausa_ms: u64) -> i32 {
+    mantem_tela_ligada();
     let ids = separa_ids(ids_txt);
     let prog = format!("{saida}.progresso");
     let _ = std::fs::remove_file(&prog);
@@ -141,6 +189,10 @@ pub fn executar(saida: &str, ids_txt: &str, pausa_ms: u64) -> i32 {
     }
     if !crate::siri::agente_api_ativo() {
         anexa_linha(&prog, "ERRO 代理模式未开启：需要 ilha_ia_agente=1、ilha_ia_agente_api=1，并选择 OpenAI 兼容服务商（如 DeepSeek）。");
+        return 1;
+    }
+    if tela_bloqueada() {
+        anexa_linha(&prog, "ERRO 屏幕已锁定（检测到 LogonUI/LockApp）：评测靠读屏判断结果，请先解锁桌面再运行。");
         return 1;
     }
     let alvo: Vec<&comum::avaliacao::Tarefa> = comum::avaliacao::TAREFAS

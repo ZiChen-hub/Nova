@@ -69,6 +69,50 @@ fn ferramenta_observacao(nome: &str) -> bool {
 fn norm_assinatura(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
+/// PowerShell 脚本是不是"只看不写"的查询（枚举 UI 树、找控件、列进程/文件、读剪贴板）。
+/// 这类脚本和 drive_see/drive_windows 一样只是把已知信息再读一遍，同样要吃观察预算。
+fn comando_observacao(cmd: &str) -> bool {
+    let l = cmd.to_lowercase();
+    // 有写操作就不是纯观察（写文件、启动/结束进程、改设置）
+    if [
+        "set-content",
+        "add-content",
+        "out-file",
+        "new-item",
+        "remove-item",
+        "copy-item",
+        "move-item",
+        "rename-item",
+        "start-process",
+        "stop-process",
+        "set-itemproperty",
+        "new-psdrive",
+        "invoke-webrequest",
+        "invoke-restmethod",
+    ]
+    .iter()
+    .any(|w| l.contains(w))
+    {
+        return false;
+    }
+    [
+        "uiautomation",
+        "automationelement",
+        "findall(",
+        "get-process",
+        "get-childitem",
+        "select-string",
+        "get-clipboard",
+        "test-path",
+        "get-item",
+        "get-content",
+        "get-window",
+        "enumwindows",
+        "treewalker",
+    ]
+    .iter()
+    .any(|w| l.contains(w))
+}
 /// 在最近结果窗口里统计同一指纹出现次数并登记当前这次；返回当前累计次数
 fn detectar_resultado_repetido(hist: &mut std::collections::VecDeque<String>, fp: &str) -> usize {
     let n = hist.iter().filter(|x| x.as_str() == fp).count() + 1;
@@ -107,6 +151,10 @@ const AG_LIMITE_CMD: u64 = 60;
 const AG_LIMITE_PC: u64 = 120;
 /// quanto da saída de um script volta para o serviço
 const AG_SAIDA_MAX: usize = 6000;
+
+/// 观察类调用（读屏/读窗口/读树/只读 PowerShell）累计到这个数就先提醒，再往上就不再给工具
+const AVISO_OBSERVACOES: u32 = 24;
+const LIMITE_OBSERVACOES: u32 = 32;
 
 /// o modo agente vale para o serviço escolhido agora (as duas chaves ligadas e um serviço no formato da OpenAI)
 pub fn agente_api_ativo() -> bool {
@@ -552,13 +600,21 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 ));
             }
         }
-        if total_observacoes >= 24 {
+        if total_observacoes >= AVISO_OBSERVACOES {
             estado.push_str("\n[OBSERVATION BUDGET] You already made many observation calls without progress. If the target/button the user mentioned does not exist on screen, answer directly what is missing and stop; otherwise act on the information you already have instead of inspecting again.");
+        }
+        if total_observacoes >= LIMITE_OBSERVACOES.saturating_sub(2) {
+            estado.push_str("\n[BUDGET EXHAUSTED] No tools will be provided from the next step on. Answer NOW: say what you checked, what is actually on screen, and what is missing or what you already did.");
         }
         msgs.push(format!("{{\"role\":\"user\",\"content\":{}}}", sr::jstr(&estado)));
         // na última rodada, sem ferramentas: ele tem de responder com o que já fez
         let stream_flag = if quer_stream { ",\"stream\":true" } else { "" };
-        let body = if passo < ag_passos {
+        // 观察预算用尽：不再给工具，逼它用已经掌握的信息收尾（目标根本不存在时尤其重要）
+        let sem_ferramentas = passo >= ag_passos || total_observacoes >= LIMITE_OBSERVACOES;
+        if sem_ferramentas && total_observacoes >= LIMITE_OBSERVACOES && passo < ag_passos {
+            log!("siri agente: {total_observacoes} 次观察调用，进入强制收尾");
+        }
+        let body = if !sem_ferramentas {
             format!("{{\"model\":{},\"messages\":[{}],\"tools\":{ferramentas},\"tool_choice\":\"auto\"{stream_flag}}}", sr::jstr(modelo), msgs.join(","))
         } else {
             format!("{{\"model\":{},\"messages\":[{}]{stream_flag}}}", sr::jstr(modelo), msgs.join(","))
@@ -894,6 +950,10 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 || saida.contains("verify=failed");
             falhas = if ruim { falhas + 1 } else { 0 };
             chamadas_feitas += 1;
+            // 只读 PowerShell（枚举 UI 树、找窗口/进程/文件）同样只是"再看一遍"，计入观察预算
+            if nome == "run_powershell" && comando_observacao(&cmd) {
+                total_observacoes += 1;
+            }
             let mut saida_modelo = saida.clone();
             if ruim {
                 ultima_falha = format!("{nome}: {}", saida.chars().take(160).collect::<String>());
@@ -972,6 +1032,22 @@ mod teste_agente_api {
         assert!(!ferramenta_observacao("drive_act"));
         assert!(!ferramenta_observacao("run_powershell"));
         assert_eq!(norm_assinatura("{\"a\": 1,  \"B\": 2}"), "{\"a\": 1, \"b\": 2}");
+    }
+
+    #[test]
+    fn separa_powershell_de_leitura_do_de_escrita() {
+        // 枚举 UI 树、找窗口、列进程/文件：只是把已知信息再读一遍
+        assert!(comando_observacao("Add-Type -AssemblyName UIAutomationClient\n$root=[System.Windows.Automation.AutomationElement]::RootElement"));
+        assert!(comando_observacao("Get-Process | Where-Object {$_.MainWindowTitle}"));
+        assert!(comando_observacao("Get-ChildItem C:\\Users\\x\\Downloads | Sort-Object LastWriteTime"));
+        assert!(comando_observacao("Select-String -Path a.txt -Pattern x"));
+        assert!(comando_observacao("Get-Clipboard -Raw"));
+        // 真正会改变机器状态的脚本不算观察
+        assert!(!comando_observacao("Set-Content -Path a.txt -Value b"));
+        assert!(!comando_observacao("$x | Out-File a.txt"));
+        assert!(!comando_observacao("Start-Process notepad"));
+        assert!(!comando_observacao("Remove-Item a.txt"));
+        assert!(!comando_observacao("Get-Process | Stop-Process"));
     }
 
     #[test]
