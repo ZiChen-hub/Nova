@@ -28,7 +28,7 @@ fn mantem_tela_ligada() {
 
 /// 屏幕是否锁着：锁屏时截图拿不到可见文字，任务会成片假失败，先别跑。
 /// 不能看进程是否存在——LockApp.exe 平时也常驻；要看前台窗口是不是锁屏界面。
-fn tela_bloqueada() -> bool {
+pub fn tela_bloqueada() -> bool {
     use comum::windows::Win32::Foundation::CloseHandle;
     use comum::windows::Win32::System::Threading::*;
     use comum::windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -84,6 +84,38 @@ fn apaga_arquivo(rel: &str) -> bool {
     std::fs::remove_file(std::path::PathBuf::from(home).join(rel)).is_ok()
 }
 
+/// 新版记事本会把上次的标签存在这里：不清掉，所谓的"空白记事本"会带着上轮的标签
+fn limpa_sessao_notepad() {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    for sub in ["TabState", "WindowState"] {
+        let d = std::path::Path::new(&base).join("Packages").join("Microsoft.WindowsNotepad_8wekyb3d8bbwe").join("LocalState").join(sub);
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// 内容固定的本地页面：读页面/滚动类任务每次读到的都是同一份文字
+fn pagina_fixa() -> String {
+    let p = std::env::temp_dir().join("nova-avaliacao-pagina.html");
+    let html = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>Nova 评测固定页面</title></head>\
+<body><h1>Nova 评测固定页面</h1>\
+<p>本页用于量化评测，每次内容都相同。</p>\
+<p>第一段：这是一段用于测试浏览器读取能力的固定文字。</p>\
+<p>第二段：页面标题是「Nova 评测固定页面」，正文包含三段固定内容。</p>"
+        .to_string()
+        + &"<p>第三段：填充文字，用于让页面可以向下滚动。</p>".repeat(60)
+        + "<p id=\"fim\">最后一行：本页到此结束，末尾标记 NOVA-EVAL-END。</p></body></html>";
+    let _ = std::fs::write(&p, html);
+    p.to_string_lossy().into_owned()
+}
+
 /// 每条任务开始前把它要的环境复位做掉（关残留窗口、删临时产物、备一个空白记事本），
 /// 这样每版跑同一批任务时的起点一致，步数/耗时才有可比性
 fn aplica_preparo(t: &comum::avaliacao::Tarefa) -> Vec<String> {
@@ -102,9 +134,16 @@ fn aplica_preparo(t: &comum::avaliacao::Tarefa) -> Vec<String> {
             Preparo::NotepadLimpo => {
                 fecha_processo("notepad.exe");
                 std::thread::sleep(Duration::from_millis(400));
+                limpa_sessao_notepad();
                 let _ = std::process::Command::new("notepad.exe").spawn();
                 std::thread::sleep(Duration::from_millis(1600));
-                feitos.push("重置为空白记事本".to_string());
+                feitos.push("重置为空白记事本（含标签会话）".to_string());
+            }
+            Preparo::PaginaFixa => {
+                let p = pagina_fixa();
+                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &p]).spawn();
+                std::thread::sleep(Duration::from_millis(3000));
+                feitos.push("打开固定评测页面".to_string());
             }
         }
     }
@@ -207,6 +246,20 @@ pub fn executar(saida: &str, ids_txt: &str, pausa_ms: u64) -> i32 {
     let pasta = format!("{saida}.tarefas");
     let _ = std::fs::create_dir_all(&pasta);
     let exe = std::env::current_exe().unwrap_or_default();
+    // 记忆回滚：T10 每轮都会写一条偏好，跨轮累积会让 T11 越来越慢（已见过同名偏好叠到 5 条）。
+    // 全量运行时先把记忆文件备份，跑完再放回去，用户真实数据不受影响。
+    let memoria = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Shell").join("assistente.bin");
+    let memoria_bak = format!("{saida}.assistente.bak");
+    let full = alvo.len() == comum::avaliacao::TAREFAS.len();
+    let tem_backup = if full && memoria.exists() {
+        let ok = std::fs::copy(&memoria, &memoria_bak).is_ok();
+        if ok {
+            anexa_linha(&prog, "[记忆] 已备份 assistente.bin，跑完恢复（避免每轮累积偏好条目）");
+        }
+        ok
+    } else {
+        false
+    };
     anexa_linha(&prog, &format!("开始评测：{} 个任务（记录起始 {}）", alvo.len(), inicio));
     for (i, t) in alvo.iter().enumerate() {
         // 环境复位：保证每条任务的起点与上一版一致（否则残留窗口会把步数/耗时带偏）
@@ -312,10 +365,17 @@ pub fn executar(saida: &str, ids_txt: &str, pausa_ms: u64) -> i32 {
     }
     txt.push_str(&format!("\n基线：{}\n", comum::avaliacao::linha_resumo(&atual)));
     let _ = std::fs::write(saida, &txt);
-    if alvo.len() == comum::avaliacao::TAREFAS.len() {
+    if full {
         let _ = std::fs::write(&base, comum::avaliacao::linha_resumo(&atual));
     } else {
         anexa_linha(&prog, &format!("子集运行（{} 条），未更新基线文件。", alvo.len()));
+    }
+    // 记忆回滚：把评测前那份放回去，T10 写的偏好不留到下一轮
+    if tem_backup {
+        match std::fs::copy(&memoria_bak, &memoria) {
+            Ok(_) => anexa_linha(&prog, "[记忆] 已恢复评测前的 assistente.bin"),
+            Err(e) => anexa_linha(&prog, &format!("[记忆] 恢复失败（{e}），备份留在 {memoria_bak}")),
+        }
     }
     anexa_linha(&prog, &format!("DONE 报告已写入 {saida}"));
     0

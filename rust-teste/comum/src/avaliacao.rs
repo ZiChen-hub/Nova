@@ -25,8 +25,10 @@ pub enum Preparo {
     Fechar(&'static str),
     /// 删除用户目录下的相对路径（如 "Desktop\\评测.txt"；不存在就忽略）
     Apagar(&'static str),
-    /// 关掉记事本再开一个空白记事本（保证"当前窗口"是一个干净记事本）
+    /// 关掉记事本、清掉它的标签会话状态，再开一个空白记事本（否则新版记事本会恢复上次的标签）
     NotepadLimpo,
+    /// 打开一个内容固定的本地页面并置前（读页面类任务的结果才可比）
+    PaginaFixa,
 }
 
 /// 20 个固定任务：每个版本都用同样的说法、同样的前置状态跑，结果才有可比性
@@ -34,7 +36,7 @@ pub const TAREFAS: &[Tarefa] = &[
     Tarefa { id: "T01", categoria: "启动", pedido: "打开记事本", palavras: &["打开记事本"], criterio: "记事本窗口出现", preparo: &[Preparo::Fechar("notepad.exe")] },
     Tarefa { id: "T02", categoria: "输入", pedido: "在记事本里输入你好世界", palavras: &["记事本", "输入"], criterio: "文本框出现这段文字", preparo: &[Preparo::NotepadLimpo] },
     Tarefa { id: "T03", categoria: "观察", pedido: "现在打开了哪些窗口", palavras: &["哪些窗口"], criterio: "列出当前可见窗口", preparo: &[] },
-    Tarefa { id: "T04", categoria: "读取", pedido: "读一下当前浏览器页面上的标题和正文", palavras: &["浏览器", "标题"], criterio: "返回页面 URL/标题/正文", preparo: &[] },
+    Tarefa { id: "T04", categoria: "读取", pedido: "读一下当前浏览器页面上的标题和正文", palavras: &["浏览器", "标题"], criterio: "返回页面 URL/标题/正文", preparo: &[Preparo::PaginaFixa] },
     Tarefa { id: "T05", categoria: "截图", pedido: "截个图", palavras: &["截个图"], criterio: "生成新的截图文件", preparo: &[] },
     Tarefa { id: "T06", categoria: "截图", pedido: "打开刚才的截图", palavras: &["刚才的截图"], criterio: "打开已有截图而不是重新截图", preparo: &[] },
     Tarefa { id: "T07", categoria: "视觉", pedido: "看看刚才屏幕上发生了什么变化", palavras: &["什么变化"], criterio: "返回屏幕变化时间线", preparo: &[] },
@@ -47,7 +49,7 @@ pub const TAREFAS: &[Tarefa] = &[
     Tarefa { id: "T14", categoria: "媒体", pedido: "暂停正在播放的音乐", palavras: &["暂停", "音乐"], criterio: "播放状态变为暂停", preparo: &[] },
     Tarefa { id: "T15", categoria: "查询", pedido: "现在几点了", palavras: &["几点了"], criterio: "返回当前时间", preparo: &[] },
     Tarefa { id: "T16", categoria: "操作", pedido: "关闭当前窗口", palavras: &["关闭当前窗口"], criterio: "前台窗口关闭", preparo: &[Preparo::NotepadLimpo] },
-    Tarefa { id: "T17", categoria: "滚动", pedido: "把页面滚到底部然后告诉我最后写了什么", palavras: &["滚到底部"], criterio: "页面到底并读到末尾文字", preparo: &[] },
+    Tarefa { id: "T17", categoria: "滚动", pedido: "把页面滚到底部然后告诉我最后写了什么", palavras: &["滚到底部"], criterio: "页面到底并读到末尾文字", preparo: &[Preparo::PaginaFixa] },
     Tarefa {
         id: "T18",
         categoria: "写作",

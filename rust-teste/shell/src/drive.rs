@@ -412,7 +412,8 @@ pub fn executar(tool: &str, args: &str) -> String {
                 None => "(none)".to_string(),
             };
             format!(
-                "state={estado} screen={}x{} virtual={}x{}@{},{} cursor={},{} foreground_window={} {}",
+                "state={estado} locked={} screen={}x{} virtual={}x{}@{},{} cursor={},{} foreground_window={} {}\n(locked=0 表示桌面可用：LogonUI/LockApp 进程平时也常驻，不要据此判断锁屏)",
+                crate::avaliacao::tela_bloqueada() as u8,
                 tela.0, tela.1, tela.4, tela.5, tela.2, tela.3, mx, my, frente, crate::visao::resumo_estado()
             )
         }
