@@ -62,7 +62,7 @@ fn resultado_assinatura(nome: &str, saida: &str) -> String {
 fn ferramenta_observacao(nome: &str) -> bool {
     matches!(
         nome,
-        "drive_see" | "drive_zoom" | "drive_windows" | "drive_state" | "drive_tree" | "drive_recall" | "drive_find" | "browser_state" | "browser_read"
+        "drive_see" | "drive_zoom" | "drive_windows" | "drive_state" | "drive_tree" | "drive_recall" | "drive_find" | "browser_state" | "browser_read" | "drive_wait"
     )
 }
 /// 签名规范化：压缩空白并转小写（与评测的重复率统计一致）
@@ -94,8 +94,6 @@ fn comando_observacao(cmd: &str) -> bool {
         "start-process",
         "stop-process",
         "taskkill",
-        "start-sleep",
-        "start-timeout",
         "stop-service",
         "start-service",
         "restart-service",
@@ -169,6 +167,21 @@ const AG_SAIDA_MAX: usize = 6000;
 /// 观察类调用（读屏/读窗口/读树/只读 PowerShell）累计到这个数就先提醒，再往上就不再给工具
 const AVISO_OBSERVACOES: u32 = 24;
 const LIMITE_OBSERVACOES: u32 = 32;
+/// 连续只读观察（中间没有任何动作）的强提醒与硬上限：
+/// T14「暂停正在播放的音乐」在没有播放器的环境里会连续 20+ 次只读探测，单轮拖到 180 秒被超时终止；
+/// 正常任务读/做交替，观察计数会被动作清零，不会误伤。
+const AVISO_OBSERVACOES_SEGUIDAS: u32 = 12;
+const LIMITE_OBSERVACOES_SEGUIDAS: u32 = 18;
+/// 连续只读观察拖太久的时间兜底（秒）：次数没到硬上限也别把整轮拖进超时
+const TEMPO_OBSERVACOES_SEGUIDAS: u64 = 150;
+
+/// 观察预算状态：返回 (是否提醒收尾, 是否强制收尾不再给工具)
+fn estado_observacao(total: u32, seguidas: u32, elapsed_secs: u64) -> (bool, bool) {
+    let tempo_esgotado = seguidas >= 10 && elapsed_secs >= TEMPO_OBSERVACOES_SEGUIDAS;
+    let avisar = total >= AVISO_OBSERVACOES || seguidas >= AVISO_OBSERVACOES_SEGUIDAS || tempo_esgotado;
+    let forcar = total >= LIMITE_OBSERVACOES || seguidas >= LIMITE_OBSERVACOES_SEGUIDAS || tempo_esgotado;
+    (avisar, forcar)
+}
 
 /// o modo agente vale para o serviço escolhido agora (as duas chaves ligadas e um serviço no formato da OpenAI)
 pub fn agente_api_ativo() -> bool {
@@ -569,6 +582,7 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
     let mut total_observacoes: u32 = 0;
     // 连续多少次工具调用都是只读观察（中间没有真正动作）：连读太多说明在反复确认同一件事
     let mut observacoes_seguidas: u32 = 0;
+    let inicio_agente = std::time::Instant::now();
     for passo in 0..=ag_passos {
         if cancel() {
             return (String::new(), true);
@@ -616,6 +630,8 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 ));
             }
         }
+        let tempo_obs_esgotado = observacoes_seguidas >= 10 && inicio_agente.elapsed().as_secs() >= TEMPO_OBSERVACOES_SEGUIDAS;
+        let (avisa_obs, forca_obs) = estado_observacao(total_observacoes, observacoes_seguidas, inicio_agente.elapsed().as_secs());
         if total_observacoes >= AVISO_OBSERVACOES {
             estado.push_str("\n[OBSERVATION BUDGET] You already made many observation calls without progress. If the target/button the user mentioned does not exist on screen, answer directly what is missing and stop; otherwise act on the information you already have instead of inspecting again.");
         }
@@ -624,16 +640,27 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                 "\n[OBSERVATION BUDGET] You already made {observacoes_seguidas} inspection calls in a row without taking any action. If the answer is already clear from what you have (e.g. nothing is playing / the button does not exist), answer NOW; only continue if something is genuinely still unknown."
             ));
         }
-        if total_observacoes >= LIMITE_OBSERVACOES.saturating_sub(2) {
+        if observacoes_seguidas >= AVISO_OBSERVACOES_SEGUIDAS {
+            estado.push_str(&format!(
+                "\n[OBSERVATION BUDGET] {observacoes_seguidas} read-only checks in a row with ZERO actions. STOP inspecting NOW: if the requested item is absent (no music playing / no such button), reply with that conclusion and what you checked; do not run more probes."
+            ));
+        }
+        if forca_obs {
+            if observacoes_seguidas >= LIMITE_OBSERVACOES_SEGUIDAS || tempo_obs_esgotado {
+                estado.push_str("\n[BUDGET EXHAUSTED] Too many consecutive read-only checks without any action. No tools are provided now: answer directly with your conclusion (e.g. nothing is playing / no such button), what you checked and what is missing.");
+            } else {
+                estado.push_str("\n[BUDGET EXHAUSTED] No tools will be provided from the next step on. Answer NOW: say what you checked, what is actually on screen, and what is missing or what you already did.");
+            }
+        } else if avisa_obs && (total_observacoes >= LIMITE_OBSERVACOES.saturating_sub(2) || observacoes_seguidas >= LIMITE_OBSERVACOES_SEGUIDAS.saturating_sub(2)) {
             estado.push_str("\n[BUDGET EXHAUSTED] No tools will be provided from the next step on. Answer NOW: say what you checked, what is actually on screen, and what is missing or what you already did.");
         }
         msgs.push(format!("{{\"role\":\"user\",\"content\":{}}}", sr::jstr(&estado)));
         // na última rodada, sem ferramentas: ele tem de responder com o que já fez
         let stream_flag = if quer_stream { ",\"stream\":true" } else { "" };
         // 观察预算用尽：不再给工具，逼它用已经掌握的信息收尾（目标根本不存在时尤其重要）
-        let sem_ferramentas = passo >= ag_passos || total_observacoes >= LIMITE_OBSERVACOES;
-        if sem_ferramentas && total_observacoes >= LIMITE_OBSERVACOES && passo < ag_passos {
-            log!("siri agente: {total_observacoes} 次观察调用，进入强制收尾");
+        let sem_ferramentas = passo >= ag_passos || forca_obs;
+        if sem_ferramentas && forca_obs && passo < ag_passos {
+            log!("siri agente: 观察预算收尾（总 {total_observacoes} 次，连续 {observacoes_seguidas} 次，已用 {} 秒），进入强制收尾", inicio_agente.elapsed().as_secs());
         }
         let body = if !sem_ferramentas {
             format!("{{\"model\":{},\"messages\":[{}],\"tools\":{ferramentas},\"tool_choice\":\"auto\"{stream_flag}}}", sr::jstr(modelo), msgs.join(","))
@@ -821,7 +848,12 @@ fn pergunta_agente_api(pv: &sr::Provedor, modelo: &str, cab: &str, sistema: &str
                     1
                 }
             };
-            let observacao = ferramenta_observacao(nome) || (nome == "run_powershell" && comando_observacao(&cmd));
+            // 只读查询类调用：读屏/读窗口/读树/只读脚本/等待，以及 drive_task 的 history/list/replay 查询；
+            // 只有真正改变状态的动作才会清零“连续只读”计数（否则 history 这类查询会被当成动作，循环探测就绕过了收尾上限）
+            let act_task = a.as_ref().and_then(|x| x.campo("action")).and_then(|x| x.texto()).unwrap_or("");
+            let observacao = ferramenta_observacao(nome)
+                || (nome == "run_powershell" && comando_observacao(&cmd))
+                || (nome == "drive_task" && matches!(act_task, "history" | "list" | "replay" | "again"));
             if observacao {
                 total_observacoes += 1;
                 observacoes_seguidas += 1;
@@ -1049,9 +1081,26 @@ mod teste_agente_api {
     fn observacao_e_assinatura_normalizada() {
         assert!(ferramenta_observacao("drive_windows"));
         assert!(ferramenta_observacao("browser_state"));
+        assert!(ferramenta_observacao("drive_wait"));
         assert!(!ferramenta_observacao("drive_act"));
         assert!(!ferramenta_observacao("run_powershell"));
         assert_eq!(norm_assinatura("{\"a\": 1,  \"B\": 2}"), "{\"a\": 1, \"b\": 2}");
+    }
+
+    #[test]
+    fn orcamento_de_observacao_para_loop_so_de_leitura() {
+        // 正常观察：不提醒不强制
+        assert_eq!(estado_observacao(3, 3, 10), (false, false));
+        // 连续只读 12 次开始强提醒，但还允许继续
+        assert_eq!(estado_observacao(12, 12, 30), (true, false));
+        // 连续只读 18 次硬收尾（T14 这类没有播放器却反复探测的场景）
+        assert_eq!(estado_observacao(18, 18, 60), (true, true));
+        // 次数没到 18，但连续只读已拖过 150 秒：时间兜底强制收尾
+        assert_eq!(estado_observacao(14, 14, 151), (true, true));
+        // 读/做交替（连续计数被动作清零）时，时间兜底不触发
+        assert_eq!(estado_observacao(14, 2, 300), (false, false));
+        // 总量到 32 仍然硬收尾
+        assert_eq!(estado_observacao(32, 1, 10), (true, true));
     }
 
     #[test]
@@ -1072,7 +1121,10 @@ mod teste_agente_api {
         assert!(!comando_observacao("Remove-Item a.txt"));
         assert!(!comando_observacao("Get-Process | Stop-Process"));
         assert!(!comando_observacao("Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait('a')"));
-        assert!(!comando_observacao("Start-Sleep -Seconds 2"));
+        // 等待本身不是动作：探测脚本里常见 Start-Sleep 等结果，不能因此把只读探测当成动作（T14 就靠这个绕过了连续只读上限）
+        assert!(comando_observacao("Start-Sleep -Milliseconds 200; Get-Process"));
+        // 但等待之后再写文件仍然是动作
+        assert!(!comando_observacao("Start-Sleep -Seconds 2; Set-Content a.txt b"));
     }
 
     #[test]
