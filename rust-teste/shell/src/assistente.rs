@@ -79,6 +79,10 @@ pub fn dados() -> &'static mut Dados {
         // as fotos (guia, GitHub) não leem as tarefas, lembretes e memória reais: só o que o modo foto põe de exemplo
         if !crate::shell::foto() {
             carrega(d);
+            // 旧数据里同一条偏好被不同措辞反复写入（如 6 条“喜欢深色模式”）：加载时合并并落盘
+            if deduplica_memorias(d) {
+                salva();
+            }
         }
     }
     d
@@ -257,13 +261,14 @@ pub fn lembrar(texto: &str) -> String {
         return "ERROR: remember needs text".into();
     }
     let d = dados();
-    if !d.memoria.iter().any(|m| m == &t) {
+    let ja = d.memoria.iter().any(|m| mem_duplicada(m.trim_start_matches(MARCA_AUTO), &t)) || d.memorias.iter().any(|m| mem_duplicada(&m.texto, &t));
+    if !ja {
         d.memoria.push(t.clone());
+        if d.memoria.len() > 200 {
+            d.memoria.remove(0);
+        }
+        salva();
     }
-    if d.memoria.len() > 200 {
-        d.memoria.remove(0);
-    }
-    salva();
     format!("已记住：{t}")
 }
 
@@ -285,14 +290,25 @@ pub fn lembrar_estruturado(texto: &str, tipo: &str, tags: &str, expira: &str) ->
     let exp_valida = if exp.len() >= 10 && exp.as_bytes()[4] == b'-' && exp.as_bytes()[7] == b'-' { exp.chars().take(10).collect::<String>() } else { String::new() };
     let tag_list: Vec<String> = tags.split([',', '，', ';', ' ']).map(|s| limpo(s)).filter(|s| !s.is_empty()).take(12).collect();
     let d = dados();
-    let ja = d.memorias.iter().any(|m| mem_norm(&m.texto) == mem_norm(&t)) || d.memoria.iter().any(|m| mem_norm(m.trim_start_matches(MARCA_AUTO)) == mem_norm(&t));
-    if !ja {
-        d.memorias.push(Memoria { texto: t.clone(), tipo: tipo_norm.to_string(), criado: hoje(), expira: exp_valida.clone(), tags: tag_list });
-        if d.memorias.len() > 150 {
-            d.memorias.remove(0);
+    let nova = Memoria { texto: t.clone(), tipo: tipo_norm.to_string(), criado: hoje(), expira: exp_valida.clone(), tags: tag_list };
+    // 与已有结构化记忆近似重复（同一条偏好被换措辞重复说）：合并到已有条目，保留更完整的文本并合并标签
+    if let Some(pos) = d.memorias.iter().position(|m| mem_duplicada(&m.texto, &t)) {
+        let mudou = mem_mescla_em(&mut d.memorias[pos], &nova);
+        if mudou {
+            salva();
         }
-        salva();
+        let final_txt = d.memorias[pos].texto.clone();
+        return format!("已记住（{}）：{}{}（已合并到已有记忆）", tipo_norm, final_txt, if exp_valida.is_empty() { String::new() } else { format!("（有效期至 {exp_valida}）") });
     }
+    // 与简单记忆列表重复：不再重复写结构化条目
+    if d.memoria.iter().any(|m| mem_duplicada(m.trim_start_matches(MARCA_AUTO), &t)) {
+        return format!("已记住（{}）：{}（已有相同记忆）", tipo_norm, t);
+    }
+    d.memorias.push(nova);
+    if d.memorias.len() > 150 {
+        d.memorias.remove(0);
+    }
+    salva();
     format!("已记住（{}）：{}{}", tipo_norm, t, if exp_valida.is_empty() { String::new() } else { format!("（有效期至 {exp_valida}）") })
 }
 
@@ -512,9 +528,146 @@ fn mem_norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
 }
 
+/// 去重键：只取第一分句（括号/逗号/句号等之前），去掉开头的人称主语与常见偏好动词后归一化。
+/// 例：「用户喜欢深色模式（暗色主题）」「用户喜欢深色模式（dark mode），界面优先深色」→ 同一个键「深色模式」。
+/// 「不喜欢深色模式」不会被剥成「深色模式」，避免把相反偏好误合并。
+fn mem_chave(s: &str) -> String {
+    let t = s.trim();
+    let corte = t.find(['（', '(', '，', ',', '。', '.', ';', '；', '：', ':', '！', '!', '？', '?', '\n']).unwrap_or(t.len());
+    let mut n = mem_norm(t[..corte].trim());
+    const SUJEITOS: &[&str] = &["theuser", "用户", "使用者", "我", "user"];
+    const VERBOS: &[&str] = &["喜欢", "偏好", "偏爱", "希望", "想要", "要求", "习惯", "常用", "使用", "likes", "like", "prefers", "prefer", "wants", "want", "uses", "use"];
+    for _ in 0..3 {
+        let mut mudou = false;
+        for p in SUJEITOS {
+            if let Some(r) = n.strip_prefix(p) {
+                if !r.is_empty() {
+                    n = r.to_string();
+                    mudou = true;
+                }
+                break;
+            }
+        }
+        if !mudou {
+            for p in VERBOS {
+                if let Some(r) = n.strip_prefix(p) {
+                    if !r.is_empty() {
+                        n = r.to_string();
+                        mudou = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if !mudou {
+            break;
+        }
+    }
+    n
+}
+
+/// 字符二元组 Dice 相似度（0..1）
+fn mem_dice(a: &str, b: &str) -> f32 {
+    let ca: Vec<char> = a.chars().collect();
+    let cb: Vec<char> = b.chars().collect();
+    if ca.len() < 2 || cb.len() < 2 {
+        return if a == b { 1.0 } else { 0.0 };
+    }
+    let ga: Vec<(char, char)> = ca.windows(2).map(|w| (w[0], w[1])).collect();
+    let gb: Vec<(char, char)> = cb.windows(2).map(|w| (w[0], w[1])).collect();
+    let inter = ga.iter().filter(|g| gb.contains(g)).count();
+    (2.0 * inter as f32) / (ga.len() + gb.len()) as f32
+}
+
+/// 两条记忆是不是同一条：归一化相等、去重键相同，或整句/键高度相似
+fn mem_duplicada(a: &str, b: &str) -> bool {
+    let na = mem_norm(a);
+    let nb = mem_norm(b);
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    if na == nb {
+        return true;
+    }
+    let ka = mem_chave(a);
+    let kb = mem_chave(b);
+    if !ka.is_empty() && ka == kb {
+        return true;
+    }
+    if ka.chars().count() >= 4 && kb.chars().count() >= 4 && mem_dice(&ka, &kb) >= 0.8 {
+        return true;
+    }
+    let (sa, sb) = (na.chars().count(), nb.chars().count());
+    sa >= 8 && sb >= 8 && mem_dice(&na, &nb) >= 0.85
+}
+
+/// 把新条目合并进已有重复条目：保留更完整的文本，合并标签，补全类型与过期日
+fn mem_mescla_em(existente: &mut Memoria, nova: &Memoria) -> bool {
+    let mut mudou = false;
+    if nova.texto.chars().count() > existente.texto.chars().count() {
+        existente.texto = nova.texto.clone();
+        mudou = true;
+    }
+    if existente.tipo == "fact" && !nova.tipo.is_empty() && nova.tipo != "fact" {
+        existente.tipo = nova.tipo.clone();
+        mudou = true;
+    }
+    if existente.expira.is_empty() && !nova.expira.is_empty() {
+        existente.expira = nova.expira.clone();
+        mudou = true;
+    }
+    for t in &nova.tags {
+        if !existente.tags.contains(t) {
+            existente.tags.push(t.clone());
+            mudou = true;
+        }
+    }
+    mudou
+}
+
+/// 合并重复记忆：结构化列表内近似重复保留信息最完整的一条；简单列表与结构化重复的去重；简单列表内部近似重复也合并
+fn deduplica_memorias(d: &mut Dados) -> bool {
+    let mut mudou = false;
+    let mut saida: Vec<Memoria> = Vec::with_capacity(d.memorias.len());
+    for m in d.memorias.drain(..) {
+        if let Some(pos) = saida.iter().position(|x| mem_duplicada(&x.texto, &m.texto)) {
+            mem_mescla_em(&mut saida[pos], &m);
+            mudou = true;
+        } else {
+            saida.push(m);
+        }
+    }
+    d.memorias = saida;
+    let estruturadas: Vec<String> = d.memorias.iter().map(|m| m.texto.clone()).collect();
+    let antes = d.memoria.len();
+    d.memoria.retain(|m| !estruturadas.iter().any(|e| mem_duplicada(m.trim_start_matches(MARCA_AUTO), e)));
+    if d.memoria.len() != antes {
+        mudou = true;
+    }
+    let mut simples: Vec<String> = Vec::with_capacity(d.memoria.len());
+    for m in d.memoria.drain(..) {
+        let base = m.trim_start_matches(MARCA_AUTO);
+        if let Some(pos) = simples.iter().position(|x| mem_duplicada(x.trim_start_matches(MARCA_AUTO), base)) {
+            let antigo = simples[pos].clone();
+            if base.chars().count() > antigo.trim_start_matches(MARCA_AUTO).chars().count() {
+                let auto = antigo.starts_with(MARCA_AUTO) && m.starts_with(MARCA_AUTO);
+                simples[pos] = if auto { format!("{MARCA_AUTO}{base}") } else { base.to_string() };
+            }
+            mudou = true;
+        } else {
+            simples.push(m);
+        }
+    }
+    d.memoria = simples;
+    mudou
+}
+
 fn ja_na_memoria(d: &Dados, texto: &str) -> bool {
     let n = mem_norm(texto);
     if n.chars().count() < 4 {
+        return true;
+    }
+    if d.memorias.iter().any(|m| mem_duplicada(&m.texto, texto)) {
         return true;
     }
     d.memoria.iter().any(|m| {
@@ -1229,6 +1382,86 @@ pub fn prazo_texto(p: &str, feita: bool) -> (String, bool) {
         return (if hora.is_empty() { tr("hoje") } else { hora }, false);
     }
     (format!("{}/{}{}", &p[8..10], &p[5..7], if hora.is_empty() { String::new() } else { format!(" {hora}") }), false)
+}
+
+#[cfg(test)]
+mod memoria_tests {
+    use super::*;
+
+    fn mem(texto: &str, tipo: &str, tags: &[&str]) -> Memoria {
+        Memoria { texto: texto.into(), tipo: tipo.into(), criado: "2026-01-01".into(), expira: String::new(), tags: tags.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn chave_ignora_explicacoes_e_pessoas() {
+        assert_eq!(mem_chave("用户喜欢深色模式（暗色主题）"), "深色模式");
+        assert_eq!(mem_chave("我喜欢深色模式，界面优先深色"), "深色模式");
+        assert_eq!(mem_chave("用户偏好深色模式（Dark Mode）。在可选主题里默认深色"), "深色模式");
+        assert_eq!(mem_chave("the user prefers dark mode (night theme)"), "darkmode");
+        assert_ne!(mem_chave("用户喜欢深色模式"), mem_chave("用户不喜欢深色模式"));
+    }
+
+    #[test]
+    fn reconhece_preferencia_repetida_com_variacoes() {
+        let variacoes = [
+            "用户喜欢深色模式（暗色主题）",
+            "用户喜欢深色模式（dark mode），界面/应用/网页优先使用深色主题。",
+            "用户喜欢深色模式（网页、应用界面优先使用深色主题）",
+            "用户喜欢深色模式（dark mode），在界面、主题、应用外观等场景优先使用深色主题",
+            "用户喜欢深色模式（Dark Mode）。在可选主题/外观的应用或网页里默认使用深色主题，新装或需要设置外观的软件可主动询问/切换为深色。",
+            "用户喜欢深色模式（深色主题/夜间模式），界面和应用的显示偏好优先用深色。",
+        ];
+        for i in 0..variacoes.len() {
+            for j in (i + 1)..variacoes.len() {
+                assert!(mem_duplicada(variacoes[i], variacoes[j]), "应视为重复: {} <> {}", variacoes[i], variacoes[j]);
+            }
+        }
+        assert!(mem_duplicada("用户偏好深色模式", "用户喜欢深色模式（暗色主题）"));
+        assert!(mem_duplicada("用户使用 Chrome", "用户常用 Chrome"));
+    }
+
+    #[test]
+    fn nao_mescla_preferencias_diferentes() {
+        let distintos = [
+            ("用户希望助手说话慢一点", "用户希望助手说话更热情一点"),
+            ("用户喜欢深色模式", "用户不喜欢深色模式"),
+            ("用户喜欢猫", "用户喜欢猫粮"),
+            ("用户使用 Chrome", "用户使用微信"),
+            ("用户希望被称呼为“老大”，而不是“子辰”。", "用户希望被称呼“老大”，但不需要每条回复都加上这个称呼。"),
+        ];
+        for (a, b) in distintos {
+            assert!(!mem_duplicada(a, b), "不应视为重复: {} <> {}", a, b);
+        }
+    }
+
+    #[test]
+    fn deduplica_dados_existentes_preserva_mais_completo() {
+        let mut d = Dados::default();
+        d.memorias = vec![
+            mem("用户喜欢深色模式（暗色主题）", "preference", &["外观", "主题"]),
+            mem("用户喜欢深色模式（dark mode），界面/应用/网页优先使用深色主题。", "preference", &["深色模式", "dark"]),
+            mem("用户喜欢深色模式（Dark Mode）。在可选主题/外观的应用或网页里默认使用深色主题，新装或需要设置外观的软件可主动询问/切换为深色。", "preference", &["偏好"]),
+            mem("用户使用微信", "fact", &["社交"]),
+        ];
+        d.memoria = vec!["[auto] 用户喜欢深色模式（暗色主题）".into(), "用户叫子辰。".into()];
+        assert!(deduplica_memorias(&mut d));
+        assert_eq!(d.memorias.len(), 2, "偏好合并为 1 条 + 微信 1 条");
+        let pref = d.memorias.iter().find(|m| m.texto.contains("深色模式")).unwrap();
+        assert!(pref.texto.contains("主动询问"), "保留最完整的文本: {}", pref.texto);
+        assert!(pref.tags.contains(&"外观".to_string()) && pref.tags.contains(&"偏好".to_string()));
+        assert_eq!(d.memoria, vec!["用户叫子辰。".to_string()], "简单列表里与结构化重复的被清掉");
+        assert!(!deduplica_memorias(&mut d), "再次去重不再有改动");
+    }
+
+    #[test]
+    fn merge_mantem_texto_mais_completo_e_tags() {
+        let mut existente = mem("用户喜欢深色模式（暗色主题）", "fact", &["外观"]);
+        let nova = mem("用户喜欢深色模式（深色主题/夜间模式），界面和应用的显示偏好优先用深色。", "preference", &["主题", "偏好"]);
+        assert!(mem_mescla_em(&mut existente, &nova));
+        assert!(existente.texto.contains("夜间模式"));
+        assert_eq!(existente.tipo, "preference");
+        assert!(existente.tags.contains(&"外观".to_string()) && existente.tags.contains(&"偏好".to_string()));
+    }
 }
 
 #[cfg(test)]

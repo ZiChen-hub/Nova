@@ -217,7 +217,7 @@ pub const TODAS: &[Ferramenta] = &[
         aliases: &[],
         grupo: Grupo::Extra,
         permissao: Permissao::Livre,
-        descricao: r#"Save a durable user preference or fact the user asks you to remember."#,
+        descricao: r#"Save a durable user preference or fact the user asks you to remember. Use concise canonical wording; near-duplicate entries (same preference rephrased, with or without parenthetical explanations) are merged into one existing memory automatically — never re-add the same preference. Use action=list to review saved memories."#,
         parametros: r#"{"type":"object","properties":{"text":{"type":"string"},"action":{"type":"string"},"kind":{"type":"string"},"tags":{"type":"string"},"expires":{"type":"string"},"query":{"type":"string"}},"required":["text"]}"#,
     },
     Ferramenta {
